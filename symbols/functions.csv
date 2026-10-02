@@ -1119,8 +1119,8 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800883E0,func_800883E0,ours,0,,recomp,,,
 0x800883F0,func_800883F0,ours,0,,rust_verified,unit_diff,high,empty (game::libultra)
 0x800883F8,func_800883F8,ours,0,,rust_verified,unit_diff,high,"microseconds to samples, rounded, then down to a multiple of 16 (guess) (game::libultra)"
-0x80088450,func_80088450,ours,1,,recomp,,,
-0x80088488,func_80088488,ours,1,,recomp,,,
+0x80088450,func_80088450,ours,1,,rust_verified,unit_diff,high,_freePVoice by shape: a voice onto the lame list (game::libultra)
+0x80088488,func_80088488,ours,1,,rust_verified,unit_diff,high,_collectPVoices by shape: lame list onto the free list (game::libultra)
 0x800884E8,func_800884E8,ours,0,,rust_verified,unit_diff,high,push a record onto the audio free list [[0x800A6990] + 0x2C] (game::libultra)
 0x80088500,func_80088500,ours,0,,rust_verified,unit_diff,high,pop a record from the audio free list [[0x800A6990] + 0x2C] (game::libultra)
 0x80088530,func_80088530,ours,0,,rust_verified,unit_diff,high,empty (game::libultra)
@@ -1138,7 +1138,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80089288,func_80089288,ours,0,,rust_verified,unit_diff,high,empty (game::libultra)
 0x80089290,func_80089290,ours,0,,rust_verified,unit_diff,high,bank patching (alBnkfNew's helpers) (game::libultra)
 0x8008937C,func_8008937C,ours,0,,rust_verified,unit_diff,high,empty (game::libultra)
-0x80089384,alBnkfNew,libultra,1,,recomp,,med,checks bank magic 0x4231 ('B1')
+0x80089384,alBnkfNew,libultra,1,,rust_verified,unit_diff,high,"alBnkfNew: bank file offsets to pointers, banks and instruments patched once (game::libultra)"
 0x80089488,func_80089488,ours,0,,rust_verified,unit_diff,high,offset table patching (game::libultra)
 0x800894D0,func_800894D0,ours,0,,rust_verified,unit_diff,high,alSndpAllocate (by shape) (game::libultra)
 0x80089570,func_80089570,ours,0,,rust_verified,unit_diff,high,the current record's +0x28 (game::libultra)
@@ -1160,9 +1160,9 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80089E50,func_80089E50,ours,10,,recomp,,,
 0x80089F70,func_80089F70,ours,10,,recomp,,,
 0x8008A150,func_8008A150,ours,10,,recomp,,,
-0x8008A2F0,func_8008A2F0,ours,1,,recomp,,,
-0x8008A360,func_8008A360,ours,1,,recomp,,,
-0x8008A3B0,func_8008A3B0,ours,1,,recomp,,,
+0x8008A2F0,func_8008A2F0,ours,1,,rust_verified,unit_diff,high,osViSetMode by shape (game::libultra)
+0x8008A360,func_8008A360,ours,1,,rust_verified,unit_diff,high,osViSwapBuffer by shape (game::libultra)
+0x8008A3B0,func_8008A3B0,ours,1,,rust_verified,unit_diff,high,osViBlack by shape (game::libultra)
 0x8008A420,func_8008A420,ours,11,,recomp,,,
 0x8008A5F8,func_8008A5F8,ours,0,,rust_verified,unit_diff,high,__osPfsReleasePages by shape: free an inode page chain (game::libultra)
 0x8008A690,func_8008A690,ours,1,,recomp,,,
@@ -1182,7 +1182,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008AD74,__ll_rshift,libultra,0,os,rust_verified,unit_diff,high,ll.c (game::libultra)
 0x8008ADA0,osAiGetLength,libultra,0,,recomp,,high,AI_LEN_REG 0xA450000C
 0x8008ADB0,func_8008ADB0,ours,1,,recomp,,,
-0x8008AE30,func_8008AE30,ours,1,,recomp,,,
+0x8008AE30,func_8008AE30,ours,1,,rust_verified,unit_diff,high,osSetEventMesg by shape (game::libultra)
 0x8008AEA0,func_8008AEA0,ours,2,,recomp,,,
 0x8008AFBC,func_8008AFBC,ours,3,,recomp,,,
 0x8008B14C,func_8008B14C,ours,1,,recomp,,,
@@ -1191,7 +1191,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008B318,func_8008B318,ours,1,,recomp,,,
 0x8008B424,osPfsInitPak,libultra,9,,recomp,,med,"OSPfs: +4 queue +8 channel, status +0"
 0x8008B580,__osInitialize_common,libultra,2,,recomp,,high,FCR31 = 0x01000800 (FS|EV); Status |= CU1
-0x8008B810,func_8008B810,ours,1,,recomp,,,
+0x8008B810,func_8008B810,ours,1,,rust_verified,unit_diff,high,osCreateThread by shape (game::libultra)
 0x8008B960,func_8008B960,ours,3,,recomp,,,
 0x8008BAB0,func_8008BAB0,ours,4,,recomp,,,
 0x8008BC30,func_8008BC30,ours,6,,recomp,,,
@@ -1199,14 +1199,14 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008BDC0,osCreatePiManager,libultra,6,os,recomp,,high,
 0x8008BF3C,func_8008BF3C,ours,0,,recomp,,,
 0x8008BFB0,func_8008BFB0,ours,3,,recomp,,,
-0x8008C090,func_8008C090,ours,1,,recomp,,,libultra range?
+0x8008C090,func_8008C090,ours,1,,rust_verified,unit_diff,high,osViSetEvent by shape (game::libultra)
 0x8008C100,func_8008C100,ours,8,,recomp,,,libultra range?
 0x8008C190,func_8008C190,ours,8,,recomp,,,libultra range?
 0x8008C280,func_8008C280,ours,7,,recomp,,,libultra range?
 0x8008C2F0,func_8008C2F0,ours,0,,rust_verified,unit_diff,high,memcpy (game::libultra)
 0x8008C31C,func_8008C31C,ours,0,,rust_verified,unit_diff,high,strlen (game::libultra)
 0x8008C344,func_8008C344,ours,0,,rust_verified,unit_diff,high,strchr (game::libultra)
-0x8008C390,func_8008C390,ours,1,,recomp,,,libultra range?
+0x8008C390,func_8008C390,ours,1,,rust_verified,unit_diff,high,osViSetSpecialFeatures by shape (game::libultra)
 0x8008C550,osGetCount,libultra,0,,recomp,,high,mfc0 Count
 0x8008C560,func_8008C560,ours,0,,recomp,,,libultra range?
 0x8008C57C,func_8008C57C,ours,0,,recomp,,,libultra range?
@@ -1216,7 +1216,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008C6EC,func_8008C6EC,ours,0,,recomp,,,libultra range?
 0x8008C704,func_8008C704,ours,0,,recomp,,,libultra range?
 0x8008C738,func_8008C738,ours,0,,recomp,,,libultra range?
-0x8008C770,func_8008C770,ours,1,,recomp,,,libultra range?
+0x8008C770,func_8008C770,ours,1,,rust_verified,unit_diff,high,osViGetCurrentFramebuffer by shape (game::libultra)
 0x8008C7B0,osJamMesg,libultra,4,,recomp,,high,first = (first + msgCount - 1) % msgCount
 0x8008C900,osPiGetCmdQueue,libultra,0,os,recomp,,high,libultra range?
 0x8008C930,osSendMesg,libultra,4,,recomp,,high,index (first + validCount) % msgCount
@@ -1234,12 +1234,12 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008D410,func_8008D410,ours,0,,rust_verified,unit_diff,high,[p] = 0 (guess alSynDelete) (game::libultra)
 0x8008D420,func_8008D420,ours,0,,recomp,,,libultra range?
 0x8008D450,func_8008D450,ours,0,,recomp,,,libultra range?; privileged instrs; runtime-provided
-0x8008D510,func_8008D510,ours,1,,recomp,,,libultra range?
-0x8008D554,func_8008D554,ours,1,,recomp,,,libultra range?
-0x8008D5A8,func_8008D5A8,ours,1,,recomp,,,libultra range?
+0x8008D510,func_8008D510,ours,1,,rust_verified,unit_diff,high,alSaveNew by shape (game::libultra)
+0x8008D554,func_8008D554,ours,1,,rust_verified,unit_diff,high,alMainBusNew by shape (game::libultra)
+0x8008D5A8,func_8008D5A8,ours,1,,rust_verified,unit_diff,high,alAuxBusNew by shape (game::libultra)
 0x8008D5FC,func_8008D5FC,ours,1,,recomp,,,libultra range?
 0x8008D684,func_8008D684,ours,1,,recomp,,,libultra range?
-0x8008D72C,func_8008D72C,ours,1,,recomp,,,libultra range?
+0x8008D72C,func_8008D72C,ours,1,,rust_verified,unit_diff,high,alEnvmixerNew by shape (game::libultra)
 0x8008D7D0,func_8008D7D0,ours,0,,recomp,,,libultra range?
 0x8008D870,func_8008D870,ours,1,,recomp,,,libultra range?
 0x8008DCB0,func_8008DCB0,ours,2,,recomp,,,libultra range?
@@ -1266,9 +1266,9 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008FBCC,func_8008FBCC,ours,1,,rust_verified,unit_diff,high,alEvtqFlush (game::libultra)
 0x8008FC3C,func_8008FC3C,ours,1,,rust_verified,unit_diff,high,"alEvtqPostEvent by shape: a free item gets the event and goes into the delta list, under osSetIntMask (game::libultra)"
 0x8008FD60,func_8008FD60,ours,1,,rust_verified,unit_diff,high,"alEvtqNextEvent by shape: the first event item moves to the free list, its delta returned (game::libultra)"
-0x8008FDEC,func_8008FDEC,ours,1,,recomp,,,libultra range?
+0x8008FDEC,func_8008FDEC,ours,1,,rust_verified,unit_diff,high,alEvtqNew by shape (game::libultra)
 0x8008FE60,func_8008FE60,ours,1,,rust_verified,unit_diff,high,alSynAddPlayer (game::libultra)
-0x8008FEB0,func_8008FEB0,ours,1,,recomp,,,libultra range?
+0x8008FEB0,func_8008FEB0,ours,1,,rust_verified,unit_diff,high,"_allocPVoice by shape: lame, free, or the voice to steal (game::libultra)"
 0x8008FF98,func_8008FF98,ours,2,,recomp,,,libultra range?
 0x800900E0,func_800900E0,ours,1,,recomp,,,libultra range?
 0x80090170,func_80090170,ours,1,,recomp,,,libultra range?
@@ -1328,7 +1328,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80093DB0,func_80093DB0,ours,0,,rust_verified,unit_diff,high,"__osTimerServicesInit by shape: clear the time words, empty timer list (game::libultra)"
 0x80093E3C,func_80093E3C,ours,5,,recomp,,,libultra range?
 0x80093FB4,func_80093FB4,ours,1,,recomp,,,libultra range?
-0x80094028,func_80094028,ours,1,,recomp,,,libultra range?
+0x80094028,func_80094028,ours,1,,rust_verified,unit_diff,high,__osInsertTimer by shape (game::libultra)
 0x800941B0,func_800941B0,ours,0,,rust_verified,unit_diff,high,osGetThreadPri by shape (game::libultra)
 0x800941D0,func_800941D0,ours,0,,rust_verified,unit_diff,high,returns [0x800A7F50] (guess __osViGetCurrentContext) (game::libultra)
 0x800941E0,func_800941E0,ours,2,,recomp,,,libultra range?
@@ -1365,11 +1365,11 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80097400,func_80097400,ours,2,,recomp,,,libultra range?
 0x80097950,func_80097950,ours,0,,recomp,,,libultra range?
 0x80097980,func_80097980,ours,0,,recomp,,,libultra range?; privileged instrs; runtime-provided
-0x80097990,func_80097990,ours,1,,recomp,,,libultra range?
+0x80097990,func_80097990,ours,1,,rust_verified,unit_diff,high,__osResetGlobalIntMask by shape (game::libultra)
 0x800979F0,func_800979F0,ours,0,,recomp,,,libultra range?
 0x80097B80,func_80097B80,ours,0,,recomp,,,libultra range?
-0x80097D20,func_80097D20,ours,1,,recomp,,,libultra range?
+0x80097D20,func_80097D20,ours,1,,rust_verified,unit_diff,high,__osSetGlobalIntMask by shape (game::libultra)
 0x80097D70,func_80097D70,ours,3,,recomp,,,libultra range?
 0x80097DC0,func_80097DC0,ours,1,,recomp,,,libultra range?
-0x80097E60,func_80097E60,ours,1,,recomp,,,libultra range?
+0x80097E60,func_80097E60,ours,1,,rust_verified,unit_diff,high,lldiv by shape (game::libultra)
 0x80097F60,func_80097F60,ours,0,,recomp,,,libultra range?

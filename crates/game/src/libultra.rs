@@ -229,6 +229,91 @@ pub unsafe extern "C" fn func_800883F8(rdram: *mut u8, ctx: *mut RecompContext) 
     g[V0] = g[T8];
 }
 
+/// `func_80088450(drvr, pv)` (by shape libaudio's `_freePVoice`): moves the
+/// physical voice `pv` onto the synthesizer's lame list:
+/// [`func_80088020`]`(pv)` (`alUnlink`), [`func_80088050`]`(pv, drvr +
+/// 0x14)` (`alLink`).
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14` (restored sign-extended); `drvr`,
+/// `pv` spilled to their home slots `+0x18`, `+0x1C` and re-read. Leaves the
+/// callees' registers.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80088450(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    sw(m, g[SP], 0x18, g[A0]);
+    sw(m, g[SP], 0x1C, g[A1]);
+    g[A0] = g[A1];
+    call(imports::func_80088020, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A1] = lw(m, g[SP], 0x18);
+    g[A0] = lw(m, g[SP], 0x1C);
+    g[A1] = addu(g[A1], 0x14);
+    call(imports::func_80088050, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
+}
+
+/// `func_80088488(drvr)` (by shape libaudio's `_collectPVoices`): while the
+/// lame list `[drvr + 0x14]` has a first voice, it is unlinked
+/// ([`func_80088020`]) and linked onto the free list at `drvr + 4`
+/// ([`func_80088050`]).
+///
+/// Frame (`sp - 0x28`): `ra`, `s2`, `s1`, `s0` at `+0x24..+0x18`, restored
+/// sign-extended (`s1 = drvr`, `s2 = drvr + 4`, `s0` the voice). Leaves
+/// the callees' registers.
+///
+/// Domain: a finite lame list, the callees' domains.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80088488(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x24, g[RA]);
+    sw(m, g[SP], 0x20, g[S2]);
+    sw(m, g[SP], 0x1C, g[S1]);
+    sw(m, g[SP], 0x18, g[S0]);
+    g[S0] = lw(m, g[A0], 0x14);
+    g[S1] = g[A0];
+    g[S2] = addu(g[A0], 4);
+    if g[S0] == 0 {
+        g[RA] = lw(m, g[SP], 0x24);
+    } else {
+        loop {
+            let g = &mut ctx.gpr;
+            g[A0] = g[S0];
+            call(imports::func_80088020, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A0] = g[S0];
+            g[A1] = g[S2];
+            call(imports::func_80088050, m, ctx);
+            let g = &mut ctx.gpr;
+            g[S0] = lw(m, g[S1], 0x14);
+            if g[S0] == 0 {
+                break;
+            }
+        }
+        let g = &mut ctx.gpr;
+        g[RA] = lw(m, g[SP], 0x24);
+    }
+    let g = &mut ctx.gpr;
+    g[S0] = lw(m, g[SP], 0x18);
+    g[S1] = lw(m, g[SP], 0x1C);
+    g[S2] = lw(m, g[SP], 0x20);
+    g[SP] = addu(g[SP], 0x28);
+}
+
 /// `func_800884E8(p)` (**guess**: return a parameter record to the audio
 /// free list): with `G = [0x800A6990]`, `[p] = [G + 0x2C]`, then `[G +
 /// 0x2C] = p` (the reverse of [`func_80088500`]).
@@ -496,6 +581,125 @@ pub unsafe extern "C" fn func_80089290(rdram: *mut u8, ctx: *mut RecompContext) 
 /// # Safety
 /// N64Recomp entry point: see [`crate::recomp::enter`].
 pub unsafe extern "C" fn func_8008937C(_rdram: *mut u8, _ctx: *mut RecompContext) {}
+
+/// `func_80089384(file, table)` (libultra's `alBnkfNew`): if the halfword
+/// `[file]` is `0x4231` (`'B1'`), for each `i` below the halfword `h[file +
+/// 2]` (signed, re-read after each) the bank offset `[file + 4 + 4i]` becomes
+/// `+= file` (a pointer); for a nonzero bank whose byte `+2` (the patched
+/// flag) is 0: the flag is set to 1, its percussion offset `[bank + 8]`,
+/// if nonzero, becomes a pointer and is patched by [`func_80089290`]`(inst,
+/// file, _, table)`, then each of its `h[bank]` (signed, re-read)
+/// instrument offsets `[bank + 0xC + 4j]` becomes a pointer (`+= file`) and,
+/// if nonzero, is patched the same way.
+///
+/// Frame (`sp - 0x30`): `ra`, `s4`..`s0` at `+0x2C..+0x18`, restored
+/// sign-extended. Leaves `t3`, `t4`, `t5`, `t7`..`t9`, `at`, `a0`, `a1`,
+/// `a3`, `v0` from the walk and the callee's registers.
+///
+/// QUIRK (as libultra's source): a zero bank offset becomes `file` itself,
+/// which is then patched as a bank (its count's high byte is the "patched"
+/// flag); a zero instrument offset likewise becomes `file`.
+///
+/// Domain: nonzero bank and instrument offsets leading into RDRAM, the
+/// callee's domain.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80089384(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x30i64) as u64);
+    sw(m, g[SP], 0x2C, g[RA]);
+    sw(m, g[SP], 0x28, g[S4]);
+    sw(m, g[SP], 0x24, g[S3]);
+    sw(m, g[SP], 0x20, g[S2]);
+    sw(m, g[SP], 0x1C, g[S1]);
+    sw(m, g[SP], 0x18, g[S0]);
+    g[T6] = lh(m, g[A0], 0);
+    g[AT] = 0x4231;
+    g[S0] = g[A0];
+    g[S1] = g[A1];
+    if g[T6] == g[AT] {
+        g[T7] = lh(m, g[A0], 2);
+        g[S3] = 0;
+        g[S2] = g[A0];
+        g[S4] = 1;
+        if (g[T7] as i64) > 0 {
+            g[T8] = lw(m, g[S2], 4);
+            loop {
+                let g = &mut ctx.gpr;
+                'b_80089454: {
+                    g[T9] = addu(g[T8], g[S0]);
+                    sw(m, g[S2], 4, g[T9]);
+                    if g[T9] != 0 {
+                        g[T6] = lbu(m, g[T9], 2);
+                        g[T5] = g[T9];
+                        if g[T6] != 0 {
+                            g[T8] = lh(m, g[S0], 2);
+                            break 'b_80089454;
+                        }
+                        g[V0] = lw(m, g[T9], 8);
+                        sb(m, g[T9], 2, g[S4]);
+                        g[T4] = 0;
+                        g[A0] = addu(g[V0], g[S0]);
+                        if g[V0] != 0 {
+                            sw(m, g[T9], 8, g[A0]);
+                            g[A1] = g[S0];
+                            g[A3] = g[S1];
+                            call(imports::func_80089290, m, ctx);
+                        }
+                        let g = &mut ctx.gpr;
+                        g[T8] = lh(m, g[T5], 0);
+                        g[T3] = g[T5];
+                        if (g[T8] as i64) <= 0 {
+                            g[T8] = lh(m, g[S0], 2);
+                            break 'b_80089454;
+                        }
+                        g[T9] = lw(m, g[T3], 0xC);
+                        loop {
+                            let g = &mut ctx.gpr;
+                            g[A1] = g[S0];
+                            g[A0] = addu(g[T9], g[S0]);
+                            sw(m, g[T3], 0xC, g[A0]);
+                            if g[A0] != 0 {
+                                g[A3] = g[S1];
+                                call(imports::func_80089290, m, ctx);
+                            }
+                            let g = &mut ctx.gpr;
+                            g[T7] = lh(m, g[T5], 0);
+                            g[T4] = addu(g[T4], 1);
+                            g[T3] = addu(g[T3], 4);
+                            g[AT] = slt(g[T4], g[T7]);
+                            if g[AT] == 0 {
+                                break;
+                            }
+                            g[T9] = lw(m, g[T3], 0xC);
+                        }
+                    }
+                    let g = &mut ctx.gpr;
+                    g[T8] = lh(m, g[S0], 2);
+                }
+                let g = &mut ctx.gpr;
+                g[S3] = addu(g[S3], 1);
+                g[S2] = addu(g[S2], 4);
+                g[AT] = slt(g[S3], g[T8]);
+                if g[AT] == 0 {
+                    break;
+                }
+                g[T8] = lw(m, g[S2], 4);
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x2C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[S1] = lw(m, g[SP], 0x1C);
+    g[S2] = lw(m, g[SP], 0x20);
+    g[S3] = lw(m, g[SP], 0x24);
+    g[S4] = lw(m, g[SP], 0x28);
+    g[SP] = addu(g[SP], 0x30);
+}
 
 /// `func_80089488(t, base)` (by shape a table's offsets made pointers):
 /// for each `i` below the halfword `h[t + 2]` (signed, re-read after each),
@@ -936,6 +1140,140 @@ pub unsafe extern "C" fn func_80089CC0(rdram: *mut u8, ctx: *mut RecompContext) 
     g[T8] = 0xFE;
     sb(m, g[V0], 0, g[T8]);
     g[SP] = addu(g[SP], 0x18);
+}
+
+/// `func_8008A2F0(mode)` (by shape libultra's `osViSetMode`): with
+/// interrupts disabled ([`func_8008CA80`] (`__osDisableInt`) ... [`func_8008CAA0`]
+/// (`__osRestoreInt`) with the saved mask), `__osViNext`
+/// (`[0x800A7F54]`, re-read for each store) gets `modep` (`+8`) `= mode`,
+/// the state halfword (`+0`) `= 1` (`VI_STATE_MODE_UPDATED`) and the control
+/// word `+0xC = [mode + 4]` (`comRegs.ctrl`, through the re-read `modep`).
+///
+/// Frame (`sp - 0x28`): `ra`, `s0` at `+0x1C`, `+0x18` (`s0` the mask);
+/// `mode` spilled to its home slot `+0x28`. Leaves `t6`..`t9`, `t0`..`t2`
+/// and the callees' registers.
+///
+/// Domain: `__osViNext` and the mode in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008A2F0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x28, g[A0]);
+    sw(m, g[SP], 0x18, g[S0]);
+    call(imports::func_8008CA80, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T7] = li(0x800A_0000);
+    g[T7] = lw(m, g[T7], 0x7F54);
+    g[T6] = lw(m, g[SP], 0x28);
+    g[T9] = li(0x800A_0000);
+    g[T8] = 1;
+    sw(m, g[T7], 8, g[T6]);
+    g[T9] = lw(m, g[T9], 0x7F54);
+    g[T0] = li(0x800A_0000);
+    g[S0] = g[V0];
+    sh(m, g[T9], 0, g[T8]);
+    g[T0] = lw(m, g[T0], 0x7F54);
+    g[A0] = g[S0];
+    g[T1] = lw(m, g[T0], 8);
+    g[T2] = lw(m, g[T1], 4);
+    sw(m, g[T0], 0xC, g[T2]);
+    call(imports::func_8008CAA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x28);
+}
+
+/// `func_8008A360(fb)` (by shape libultra's `osViSwapBuffer`): with
+/// interrupts disabled ([`func_8008CA80`] (`__osDisableInt`) ... [`func_8008CAA0`]
+/// (`__osRestoreInt`) with the saved mask), `__osViNext->framep`
+/// (`[[0x800A7F54] + 4]`) `= fb` and its state halfword `|= 0x10`
+/// (`VI_STATE_BUFFER_UPDATED`).
+///
+/// Frame (`sp - 0x20`): `ra` at `+0x14`, the mask at `+0x1C`; `fb` spilled
+/// to its home slot `+0x20`. Leaves `t6`..`t9`, `t0` and the callees'
+/// registers.
+///
+/// Domain: `__osViNext` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008A360(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    sw(m, g[SP], 0x20, g[A0]);
+    call(imports::func_8008CA80, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T7] = li(0x800A_0000);
+    g[T7] = lw(m, g[T7], 0x7F54);
+    g[T6] = lw(m, g[SP], 0x20);
+    sw(m, g[SP], 0x1C, g[V0]);
+    g[T8] = li(0x800A_0000);
+    sw(m, g[T7], 4, g[T6]);
+    g[T8] = lw(m, g[T8], 0x7F54);
+    g[T9] = lhu(m, g[T8], 0);
+    g[T0] = g[T9] | 0x10;
+    sh(m, g[T8], 0, g[T0]);
+    g[A0] = lw(m, g[SP], 0x1C);
+    call(imports::func_8008CAA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x20);
+}
+
+/// `func_8008A3B0(active)` (by shape libultra's `osViBlack`): with
+/// interrupts disabled ([`func_8008CA80`] (`__osDisableInt`) ... [`func_8008CAA0`]
+/// (`__osRestoreInt`) with the saved mask), `__osViNext`'s state
+/// halfword gets bit `0x20` (`VI_STATE_BLACK`) set if the low byte of
+/// `active` (from its home slot) is nonzero, else cleared.
+///
+/// Frame (`sp - 0x28`): `ra`, `s0` at `+0x1C`, `+0x18`; `active` spilled to
+/// `+0x28`. Leaves `t6` and the path's `t7`..`t9` or `t0`..`t2`, `at`.
+///
+/// Domain: `__osViNext` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008A3B0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x28, g[A0]);
+    sw(m, g[SP], 0x18, g[S0]);
+    call(imports::func_8008CA80, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T6] = lbu(m, g[SP], 0x2B);
+    g[S0] = g[V0];
+    if g[T6] == 0 {
+        g[T0] = li(0x800A_0000);
+        g[T0] = lw(m, g[T0], 0x7F54);
+        g[AT] = (-0x21i64) as u64;
+        g[T1] = lhu(m, g[T0], 0);
+        g[T2] = g[T1] & g[AT];
+        sh(m, g[T0], 0, g[T2]);
+    } else {
+        g[T7] = li(0x800A_0000);
+        g[T7] = lw(m, g[T7], 0x7F54);
+        g[T8] = lhu(m, g[T7], 0);
+        g[T9] = g[T8] | 0x20;
+        sh(m, g[T7], 0, g[T9]);
+    }
+    g[A0] = g[S0];
+    call(imports::func_8008CAA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x28);
 }
 
 /// `func_8008A5F8(pfs, inode, page, bank, final)` (by shape libultra's
@@ -1462,6 +1800,158 @@ pub unsafe extern "C" fn func_8008AD74(rdram: *mut u8, ctx: *mut RecompContext) 
     ll_result(g);
 }
 
+/// `func_8008AE30(event, mq, msg)` (by shape libultra's `osSetEventMesg`):
+/// with interrupts disabled ([`func_8008CA80`] (`__osDisableInt`) ... [`func_8008CAA0`]
+/// (`__osRestoreInt`) with the saved mask), the entry
+/// `0x80149D00 + 8 event` (`__osEventStateTab`) gets `{mq, msg}` (the
+/// entry's address kept in the frame).
+///
+/// Frame (`sp - 0x28`): `ra`, `s0` at `+0x1C`, `+0x18`, the entry at
+/// `+0x20`; the arguments spilled to their home slots `+0x28..+0x30`.
+///
+/// Domain: canonical `sp`, the entry in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008AE30(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x28, g[A0]);
+    sw(m, g[SP], 0x2C, g[A1]);
+    sw(m, g[SP], 0x30, g[A2]);
+    sw(m, g[SP], 0x18, g[S0]);
+    call(imports::func_8008CA80, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T6] = lw(m, g[SP], 0x28);
+    g[T8] = li(0x8015_0000);
+    g[T0] = lw(m, g[SP], 0x2C);
+    g[T8] = addu(g[T8], (-0x6300i64) as u64);
+    g[T7] = sll(g[T6], 3);
+    g[T9] = addu(g[T7], g[T8]);
+    sw(m, g[SP], 0x20, g[T9]);
+    sw(m, g[T9], 0, g[T0]);
+    g[T2] = lw(m, g[SP], 0x20);
+    g[T1] = lw(m, g[SP], 0x30);
+    g[S0] = g[V0];
+    g[A0] = g[S0];
+    sw(m, g[T2], 4, g[T1]);
+    call(imports::func_8008CAA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x28);
+}
+
+/// `func_8008B810(t, id, entry, arg, sp, pri)` (by shape libultra's
+/// `osCreateThread`; `sp` and `pri` the stack arguments `+0x10`, `+0x14`):
+/// sets `t->id` (`+0x14`), `t->priority` (`+4`), `next = queue = 0`, the
+/// context's `pc` (`+0x11C`) `= entry`, `a0` (`+0x38`, 64-bit) `= (s64)
+/// arg`, `sp` (`+0xF0`, 64-bit) `= (s64) sp - 16` (the high word with the
+/// borrow), `ra` (`+0x100`) `= (s64) 0x8008D400` (`__osCleanupThread`),
+/// `sr` (`+0x118`) `= 0xFF03`, `rcp` (`+0x128`) `= 0x3F`, `fpcsr`
+/// (`+0x12C`) `= 0x01000800`, `fp` (`+0x18`) `= 0`, the halfwords `state`
+/// (`+0x10`) `= 1` (stopped) and `flags` (`+0x12`) `= 0`, in that order;
+/// then with interrupts disabled ([`func_8008CA80`] (`__osDisableInt`) ... [`func_8008CAA0`]
+/// (`__osRestoreInt`) with the saved mask) pushes `t` on
+/// the active queue: `t->tlnext` (`+0xC`) `= [0x800A7BBC]`, `[0x800A7BBC] =
+/// t`.
+///
+/// Frame (`sp - 0x28`): `ra`, `s0` at `+0x1C`, `+0x18`, the mask constant
+/// `0x3FFF01` at `+0x20`; `t`, `id`, `entry`, `arg` spilled to their home
+/// slots `+0x28..+0x34` and re-read for each store.
+///
+/// Domain: `t` (0x130 bytes) in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008B810(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x28, g[A0]);
+    sw(m, g[SP], 0x2C, g[A1]);
+    g[T6] = lw(m, g[SP], 0x2C);
+    g[T7] = lw(m, g[SP], 0x28);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x30, g[A2]);
+    sw(m, g[SP], 0x34, g[A3]);
+    sw(m, g[SP], 0x18, g[S0]);
+    sw(m, g[T7], 0x14, g[T6]);
+    g[T9] = lw(m, g[SP], 0x28);
+    g[T8] = lw(m, g[SP], 0x3C);
+    sw(m, g[T9], 4, g[T8]);
+    g[T0] = lw(m, g[SP], 0x28);
+    sw(m, g[T0], 0, 0);
+    g[T1] = lw(m, g[SP], 0x28);
+    sw(m, g[T1], 8, 0);
+    g[T3] = lw(m, g[SP], 0x28);
+    g[T2] = lw(m, g[SP], 0x30);
+    sw(m, g[T3], 0x11C, g[T2]);
+    g[T4] = lw(m, g[SP], 0x34);
+    g[T5] = lw(m, g[SP], 0x28);
+    g[T7] = g[T4];
+    g[T6] = sra(g[T4], 31);
+    sw(m, g[T5], 0x38, g[T6]);
+    sw(m, g[T5], 0x3C, g[T7]);
+    g[T8] = lw(m, g[SP], 0x38);
+    g[T9] = lw(m, g[SP], 0x28);
+    g[T4] = li(0x8009_0000);
+    g[T1] = g[T8];
+    g[AT] = sltu(g[T1], 0x10);
+    g[T0] = sra(g[T8], 31);
+    g[T2] = subu(g[T0], g[AT]);
+    g[T3] = addu(g[T1], (-0x10i64) as u64);
+    sw(m, g[T9], 0xF4, g[T3]);
+    sw(m, g[T9], 0xF0, g[T2]);
+    g[T5] = lw(m, g[SP], 0x28);
+    g[T4] = addu(g[T4], (-0x2C00i64) as u64);
+    g[T7] = g[T4];
+    g[T6] = sra(g[T4], 31);
+    sw(m, g[T5], 0x100, g[T6]);
+    sw(m, g[T5], 0x104, g[T7]);
+    g[T1] = lw(m, g[SP], 0x28);
+    g[T8] = li(0x3F_FF01);
+    sw(m, g[SP], 0x20, g[T8]);
+    g[T0] = 0xFF03;
+    sw(m, g[T1], 0x118, g[T0]);
+    g[T2] = lw(m, g[SP], 0x20);
+    g[T4] = lw(m, g[SP], 0x28);
+    g[AT] = li(0x3F_0000);
+    g[T3] = g[T2] & g[AT];
+    g[T9] = srl(g[T3], 16);
+    sw(m, g[T4], 0x128, g[T9]);
+    g[T7] = lw(m, g[SP], 0x28);
+    g[T6] = li(0x100_0800);
+    sw(m, g[T7], 0x12C, g[T6]);
+    g[T5] = lw(m, g[SP], 0x28);
+    g[T8] = 1;
+    sw(m, g[T5], 0x18, 0);
+    g[T0] = lw(m, g[SP], 0x28);
+    sh(m, g[T0], 0x10, g[T8]);
+    g[T1] = lw(m, g[SP], 0x28);
+    sh(m, g[T1], 0x12, 0);
+    call(imports::func_8008CA80, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T2] = li(0x800A_0000);
+    g[T2] = lw(m, g[T2], 0x7BBC);
+    g[T3] = lw(m, g[SP], 0x28);
+    g[S0] = g[V0];
+    g[AT] = li(0x800A_0000);
+    sw(m, g[T3], 0xC, g[T2]);
+    g[T9] = lw(m, g[SP], 0x28);
+    g[A0] = g[S0];
+    sw(m, g[AT], 0x7BBC, g[T9]);
+    call(imports::func_8008CAA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x28);
+}
+
 /// `func_8008BD90()`: a function epilogue on its own (**guess**: the tail
 /// of `func_8008BC30`, a thread loop that never returns, split off by the
 /// function boundaries): `ra = [sp + 0x34]`, `s0`..`s7 = [sp + 0x14]` ..
@@ -1485,6 +1975,52 @@ pub unsafe extern "C" fn func_8008BD90(rdram: *mut u8, ctx: *mut RecompContext) 
     g[S6] = lw(m, g[SP], 0x2C);
     g[S7] = lw(m, g[SP], 0x30);
     g[SP] = addu(g[SP], 0x50);
+}
+
+/// `func_8008C090(mq, msg, count)` (by shape libultra's `osViSetEvent`):
+/// with interrupts disabled ([`func_8008CA80`] (`__osDisableInt`) ... [`func_8008CAA0`]
+/// (`__osRestoreInt`) with the saved mask), `__osViNext`
+/// (`[0x800A7F54]`, re-read) gets `msgq` (`+0x10`) `= mq`, `msg` (`+0x14`)
+/// `= msg` and the halfword `retraceCount` (`+2`) `= count`.
+///
+/// Frame (`sp - 0x28`): `ra`, `s0` at `+0x1C`, `+0x18`; the arguments
+/// spilled to their home slots `+0x28..+0x30` and re-read.
+///
+/// Domain: `__osViNext` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008C090(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x28, g[A0]);
+    sw(m, g[SP], 0x2C, g[A1]);
+    sw(m, g[SP], 0x30, g[A2]);
+    sw(m, g[SP], 0x18, g[S0]);
+    call(imports::func_8008CA80, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T7] = li(0x800A_0000);
+    g[T7] = lw(m, g[T7], 0x7F54);
+    g[T6] = lw(m, g[SP], 0x28);
+    g[T9] = li(0x800A_0000);
+    g[T1] = li(0x800A_0000);
+    sw(m, g[T7], 0x10, g[T6]);
+    g[T9] = lw(m, g[T9], 0x7F54);
+    g[T8] = lw(m, g[SP], 0x2C);
+    g[S0] = g[V0];
+    g[A0] = g[S0];
+    sw(m, g[T9], 0x14, g[T8]);
+    g[T1] = lw(m, g[T1], 0x7F54);
+    g[T0] = lw(m, g[SP], 0x30);
+    sh(m, g[T1], 2, g[T0]);
+    call(imports::func_8008CAA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x28);
 }
 
 /// `func_8008C2F0(dst, src, n)` (libultra's `memcpy`): copies `n` bytes
@@ -1581,6 +2117,174 @@ pub unsafe extern "C" fn func_8008C344(rdram: *mut u8, ctx: *mut RecompContext) 
         }
     }
     g[V0] = g[A0];
+}
+
+/// `func_8008C390(func)` (by shape libultra's `osViSetSpecialFeatures`):
+/// with interrupts disabled ([`func_8008CA80`] (`__osDisableInt`) ... [`func_8008CAA0`]
+/// (`__osRestoreInt`) with the saved mask), updates the control
+/// word `+0xC` of `__osViNext` (`[0x800A7F54]`, re-read for each step) by
+/// the bits of `func` (re-read from its home slot): 1 sets 8 (gamma on), 2
+/// clears it; 4 sets 4 (gamma dither on), 8 clears it; 0x10 sets 0x10
+/// (divot on), 0x20 clears it; 0x40 sets 0x10000 (dither filter) and clears
+/// 0x300 (the AA mode); 0x80 clears 0x10000 and puts back the mode's AA
+/// bits (`[[next + 8] + 4] & 0x300`). Then the state halfword `|= 8`
+/// (`VI_STATE_CTRL_UPDATED`).
+///
+/// Frame (`sp - 0x28`): `ra`, `s0` at `+0x1C`, `+0x18`; `func` spilled to
+/// its home slot `+0x28`. Leaves `t0`..`t9`, `at` from the last steps.
+///
+/// Domain: `__osViNext` (and its mode for bit 0x80) in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008C390(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x28, g[A0]);
+    sw(m, g[SP], 0x18, g[S0]);
+    call(imports::func_8008CA80, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T6] = lw(m, g[SP], 0x28);
+    g[S0] = g[V0];
+    g[T7] = g[T6] & 1;
+    if g[T7] != 0 {
+        g[T8] = li(0x800A_0000);
+        g[T8] = lw(m, g[T8], 0x7F54);
+        g[T9] = lw(m, g[T8], 0xC);
+        g[T0] = g[T9] | 8;
+        sw(m, g[T8], 0xC, g[T0]);
+    }
+    g[T1] = lw(m, g[SP], 0x28);
+    g[T2] = g[T1] & 2;
+    if g[T2] != 0 {
+        g[T3] = li(0x800A_0000);
+        g[T3] = lw(m, g[T3], 0x7F54);
+        g[AT] = (-9i64) as u64;
+        g[T4] = lw(m, g[T3], 0xC);
+        g[T5] = g[T4] & g[AT];
+        sw(m, g[T3], 0xC, g[T5]);
+    }
+    g[T6] = lw(m, g[SP], 0x28);
+    g[T7] = g[T6] & 4;
+    if g[T7] != 0 {
+        g[T9] = li(0x800A_0000);
+        g[T9] = lw(m, g[T9], 0x7F54);
+        g[T0] = lw(m, g[T9], 0xC);
+        g[T8] = g[T0] | 4;
+        sw(m, g[T9], 0xC, g[T8]);
+    }
+    g[T1] = lw(m, g[SP], 0x28);
+    g[T2] = g[T1] & 8;
+    if g[T2] != 0 {
+        g[T4] = li(0x800A_0000);
+        g[T4] = lw(m, g[T4], 0x7F54);
+        g[AT] = (-5i64) as u64;
+        g[T5] = lw(m, g[T4], 0xC);
+        g[T3] = g[T5] & g[AT];
+        sw(m, g[T4], 0xC, g[T3]);
+    }
+    g[T6] = lw(m, g[SP], 0x28);
+    g[T7] = g[T6] & 0x10;
+    if g[T7] != 0 {
+        g[T0] = li(0x800A_0000);
+        g[T0] = lw(m, g[T0], 0x7F54);
+        g[T8] = lw(m, g[T0], 0xC);
+        g[T9] = g[T8] | 0x10;
+        sw(m, g[T0], 0xC, g[T9]);
+    }
+    g[T1] = lw(m, g[SP], 0x28);
+    g[T2] = g[T1] & 0x20;
+    if g[T2] != 0 {
+        g[T5] = li(0x800A_0000);
+        g[T5] = lw(m, g[T5], 0x7F54);
+        g[AT] = (-0x11i64) as u64;
+        g[T3] = lw(m, g[T5], 0xC);
+        g[T4] = g[T3] & g[AT];
+        sw(m, g[T5], 0xC, g[T4]);
+    }
+    g[T6] = lw(m, g[SP], 0x28);
+    g[T7] = g[T6] & 0x40;
+    if g[T7] != 0 {
+        g[T8] = li(0x800A_0000);
+        g[T8] = lw(m, g[T8], 0x7F54);
+        g[AT] = li(0x1_0000);
+        g[T1] = li(0x800A_0000);
+        g[T9] = lw(m, g[T8], 0xC);
+        g[T0] = g[T9] | g[AT];
+        sw(m, g[T8], 0xC, g[T0]);
+        g[T1] = lw(m, g[T1], 0x7F54);
+        g[AT] = (-0x301i64) as u64;
+        g[T2] = lw(m, g[T1], 0xC);
+        g[T3] = g[T2] & g[AT];
+        sw(m, g[T1], 0xC, g[T3]);
+    }
+    g[T4] = lw(m, g[SP], 0x28);
+    g[T5] = g[T4] & 0x80;
+    if g[T5] != 0 {
+        g[T6] = li(0x800A_0000);
+        g[T6] = lw(m, g[T6], 0x7F54);
+        g[AT] = li(0xFFFE_FFFF);
+        g[T7] = lw(m, g[T6], 0xC);
+        g[T0] = li(0x800A_0000);
+        g[T9] = g[T7] & g[AT];
+        sw(m, g[T6], 0xC, g[T9]);
+        g[T0] = lw(m, g[T0], 0x7F54);
+        g[T2] = lw(m, g[T0], 8);
+        g[T8] = lw(m, g[T0], 0xC);
+        g[T3] = lw(m, g[T2], 4);
+        g[T1] = g[T3] & 0x300;
+        g[T4] = g[T8] | g[T1];
+        sw(m, g[T0], 0xC, g[T4]);
+    }
+    g[T5] = li(0x800A_0000);
+    g[T5] = lw(m, g[T5], 0x7F54);
+    g[A0] = g[S0];
+    g[T7] = lhu(m, g[T5], 0);
+    g[T9] = g[T7] | 8;
+    sh(m, g[T5], 0, g[T9]);
+    call(imports::func_8008CAA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x28);
+}
+
+/// `func_8008C770()` (by shape libultra's `osViGetCurrentFramebuffer`):
+/// returns `__osViCurr->framep` (`[[0x800A7F50] + 4]`), read with
+/// interrupts disabled ([`func_8008CA80`] (`__osDisableInt`) ... [`func_8008CAA0`]
+/// (`__osRestoreInt`) with the saved mask) and kept in the frame.
+///
+/// Frame (`sp - 0x28`): `ra`, `s0` at `+0x1C`, `+0x18`, the result at
+/// `+0x20`. Leaves `t6`, `t7` and the callees' registers.
+///
+/// Domain: `__osViCurr` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008C770(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x18, g[S0]);
+    call(imports::func_8008CA80, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T6] = li(0x800A_0000);
+    g[T6] = lw(m, g[T6], 0x7F50);
+    g[S0] = g[V0];
+    g[A0] = g[S0];
+    g[T7] = lw(m, g[T6], 4);
+    sw(m, g[SP], 0x20, g[T7]);
+    call(imports::func_8008CAA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[V0] = lw(m, g[SP], 0x20);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x28);
 }
 
 /// `__osDisableInt` (`func_8008CA80`): clear the interrupt-enable bit (IE,
@@ -1721,6 +2425,177 @@ pub unsafe extern "C" fn func_8008D410(rdram: *mut u8, ctx: *mut RecompContext) 
     let m = &mut mem;
     let g = &mut ctx.gpr;
     sw(m, g[A0], 0, 0);
+}
+
+/// `func_8008D510(f)` (by shape libaudio's `alSaveNew`): [`func_80095AA0`]`(f,
+/// 0x8008FA94, 0x8008FA60, 3)` (`alFilterNew` with the save filter's
+/// handler, its `setParam` [`func_8008FA60`] and type 3), then `[f + 0x14]
+/// = 0` (`dramout`) and `[f + 0x18] = 1` (`first`).
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`; `f` spilled to its home slot
+/// `+0x18` and re-read. Leaves `t6 = 1`, `a1`..`a3` as the call left them.
+///
+/// Domain: `f` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008D510(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    g[A1] = li(0x8009_0000);
+    g[A2] = li(0x8008_FA60);
+    g[A1] = addu(g[A1], (-0x56Ci64) as u64);
+    sw(m, g[SP], 0x18, g[A0]);
+    g[A3] = 3;
+    call(imports::func_80095AA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = lw(m, g[SP], 0x18);
+    g[T6] = 1;
+    sw(m, g[A0], 0x14, 0);
+    sw(m, g[A0], 0x18, g[T6]);
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
+}
+
+/// `func_8008D554(m, sources, max)` (by shape libaudio's `alMainBusNew`):
+/// [`func_80095AA0`]`(m, 0x8008DD80, 0x8008DD50, 7)` (`alFilterNew` with the
+/// main bus's handler and `setParam` [`func_8008DD50`]), then `sourceCount`
+/// (`+0x14`) `= 0`, `maxSources` (`+0x18`) `= max`, `sources` (`+0x1C`) `=
+/// sources` (re-read from their home slots).
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`; the arguments spilled to their
+/// home slots `+0x18..+0x20`. Leaves `t6`, `t7`.
+///
+/// Domain: `m` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008D554(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    sw(m, g[SP], 0x1C, g[A1]);
+    sw(m, g[SP], 0x20, g[A2]);
+    sw(m, g[SP], 0x14, g[RA]);
+    g[A2] = li(0x8009_0000);
+    g[A1] = li(0x8008_DD80);
+    g[A2] = addu(g[A2], (-0x22B0i64) as u64);
+    sw(m, g[SP], 0x18, g[A0]);
+    g[A3] = 7;
+    call(imports::func_80095AA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = lw(m, g[SP], 0x18);
+    sw(m, g[A0], 0x14, 0);
+    g[T6] = lw(m, g[SP], 0x20);
+    sw(m, g[A0], 0x18, g[T6]);
+    g[T7] = lw(m, g[SP], 0x1C);
+    sw(m, g[A0], 0x1C, g[T7]);
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
+}
+
+/// `func_8008D5A8(m, sources, max)` (by shape libaudio's `alAuxBusNew`):
+/// as [`func_8008D554`] with the aux bus's handler `0x8008F980`, `setParam`
+/// [`func_8008F950`] and type 6.
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`; the arguments spilled to their
+/// home slots `+0x18..+0x20`. Leaves `t6`, `t7`.
+///
+/// Domain: `m` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008D5A8(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    sw(m, g[SP], 0x1C, g[A1]);
+    sw(m, g[SP], 0x20, g[A2]);
+    sw(m, g[SP], 0x14, g[RA]);
+    g[A2] = li(0x8009_0000);
+    g[A1] = li(0x8008_F980);
+    g[A2] = addu(g[A2], (-0x6B0i64) as u64);
+    sw(m, g[SP], 0x18, g[A0]);
+    g[A3] = 6;
+    call(imports::func_80095AA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = lw(m, g[SP], 0x18);
+    sw(m, g[A0], 0x14, 0);
+    g[T6] = lw(m, g[SP], 0x20);
+    sw(m, g[A0], 0x18, g[T6]);
+    g[T7] = lw(m, g[SP], 0x1C);
+    sw(m, g[A0], 0x1C, g[T7]);
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
+}
+
+/// `func_8008D72C(e, hp)` (by shape libaudio's `alEnvmixerNew`):
+/// [`func_80095AA0`]`(e, 0x8008F3FC, 0x8008EE04, 4)` (`alFilterNew`), then
+/// the state `[e + 0x14]` = [`func_80087FC0`]`(0, 0, hp, 1, 0x50)`
+/// (`alHeapDBAlloc`), and the envelope mixer's fields: `first` (`+0x38`) `=
+/// 1`, `+0x48 = 0`, the halfwords `+0x1A`, `+0x28`, `+0x2E`, `+0x1C`, `+0x1E`
+/// `= 1`, `+0x20`, `+0x22 = 0`, `+0x26 = 1`, `+0x24 = 0`, the words `+0x30`,
+/// `+0x34 = 0`, the halfword `+0x18 = 0`, the words `+0x3C`, `+0x40`,
+/// `+0x44 = 0`, in that order.
+///
+/// Frame (`sp - 0x20`): `ra` at `+0x1C`, the size `0x50` at `+0x10` (the
+/// callee's stack argument); `e`, `hp` spilled to their home slots `+0x20`,
+/// `+0x24`. Leaves `t0 = e`, `v1 = 1`, `t6 = 0x50` and the callees'
+/// registers.
+///
+/// Domain: `e` in RDRAM, the callees' domains.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008D72C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    sw(m, g[SP], 0x24, g[A1]);
+    sw(m, g[SP], 0x1C, g[RA]);
+    g[A1] = li(0x8009_0000);
+    g[A2] = li(0x8008_EE04);
+    g[A1] = addu(g[A1], (-0xC04i64) as u64);
+    sw(m, g[SP], 0x20, g[A0]);
+    g[A3] = 4;
+    call(imports::func_80095AA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T6] = 0x50;
+    sw(m, g[SP], 0x10, g[T6]);
+    g[A0] = 0;
+    g[A1] = 0;
+    g[A2] = lw(m, g[SP], 0x24);
+    g[A3] = 1;
+    call(imports::func_80087FC0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T0] = lw(m, g[SP], 0x20);
+    g[V1] = 1;
+    sw(m, g[T0], 0x14, g[V0]);
+    sw(m, g[T0], 0x38, g[V1]);
+    sw(m, g[T0], 0x48, 0);
+    sh(m, g[T0], 0x1A, g[V1]);
+    sh(m, g[T0], 0x28, g[V1]);
+    sh(m, g[T0], 0x2E, g[V1]);
+    sh(m, g[T0], 0x1C, g[V1]);
+    sh(m, g[T0], 0x1E, g[V1]);
+    sh(m, g[T0], 0x20, 0);
+    sh(m, g[T0], 0x22, 0);
+    sh(m, g[T0], 0x26, g[V1]);
+    sh(m, g[T0], 0x24, 0);
+    sw(m, g[T0], 0x30, 0);
+    sw(m, g[T0], 0x34, 0);
+    sh(m, g[T0], 0x18, 0);
+    sw(m, g[T0], 0x3C, 0);
+    sw(m, g[T0], 0x40, 0);
+    sw(m, g[T0], 0x44, 0);
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[SP] = addu(g[SP], 0x20);
 }
 
 /// `func_8008DD50(bus, id, param)` (by shape libaudio's `alAuxBusParam` or
@@ -2122,6 +2997,61 @@ pub unsafe extern "C" fn func_8008FD60(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x30);
 }
 
+/// `func_8008FDEC(q, items, n)` (by shape libaudio's `alEvtqNew`): the
+/// event queue's words `+0x10` (`eventCount`), `+8`, `+0xC` (the
+/// allocation list), `+0`, `+4` (the free list) become 0, in that order,
+/// then each of the `n` (signed) items of 0x1C bytes from `items` is linked
+/// onto the free list ([`func_80088050`]`(item, q)`).
+///
+/// Frame (`sp - 0x28`): `ra`, `s3`..`s0` at `+0x24..+0x14`, restored
+/// sign-extended (`s2 = q`, `s3 = n`, `s1` the item, `s0` the count).
+///
+/// Domain: canonical `n`, the items in RDRAM, the callee's domain.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008FDEC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x20, g[S3]);
+    sw(m, g[SP], 0x1C, g[S2]);
+    sw(m, g[SP], 0x14, g[S0]);
+    sw(m, g[SP], 0x24, g[RA]);
+    sw(m, g[SP], 0x18, g[S1]);
+    g[S2] = g[A0];
+    g[S3] = g[A2];
+    sw(m, g[A0], 0x10, 0);
+    sw(m, g[A0], 8, 0);
+    sw(m, g[A0], 0xC, 0);
+    sw(m, g[A0], 0, 0);
+    sw(m, g[A0], 4, 0);
+    g[S0] = 0;
+    if (g[A2] as i64) > 0 {
+        g[S1] = g[A1];
+        loop {
+            let g = &mut ctx.gpr;
+            g[A0] = g[S1];
+            g[A1] = g[S2];
+            call(imports::func_80088050, m, ctx);
+            let g = &mut ctx.gpr;
+            g[S0] = addu(g[S0], 1);
+            g[S1] = addu(g[S1], 0x1C);
+            if g[S0] == g[S3] {
+                break;
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x24);
+    g[S0] = lw(m, g[SP], 0x14);
+    g[S1] = lw(m, g[SP], 0x18);
+    g[S2] = lw(m, g[SP], 0x1C);
+    g[S3] = lw(m, g[SP], 0x20);
+    g[SP] = addu(g[SP], 0x28);
+}
+
 /// `func_8008FE60(s, p)` (by shape libaudio's `alSynAddPlayer`): with
 /// interrupts masked (`osSetIntMask(1)`, restored after), the player `p` is
 /// pushed on the synthesizer's list: `[p + 0x10] = [s + 0x20]` (its samples
@@ -2161,6 +3091,106 @@ pub unsafe extern "C" fn func_8008FE60(rdram: *mut u8, ctx: *mut RecompContext) 
     let g = &mut ctx.gpr;
     g[RA] = lw(m, g[SP], 0x14);
     g[SP] = addu(g[SP], 0x18);
+}
+
+/// `func_8008FEB0(drvr, out, pri)` (by shape libaudio's `_allocPVoice`;
+/// `pri` the low halfword of `a2`, signed): takes the first voice of the
+/// lame list `[drvr + 0x14]`, else of the free list `[drvr + 4]`, stores it
+/// to `[out]`, unlinks it ([`func_80088020`]) and links it onto the
+/// allocation list at `drvr + 0xC` ([`func_80088050`]); returns `v0 = 0`.
+/// With both empty, it walks the allocation list from `[drvr + 0xC]`: each
+/// voice `pv` whose virtual voice's priority (`h[[pv + 8] + 0x16]`) is not
+/// above `pri` and whose `offset` (`[pv + 0xD8]`) is 0 is stored to `[out]`
+/// and lowers `pri` to that priority; returns `v0 = 1` if any was (a voice
+/// to steal), else 0.
+///
+/// Frame (`sp - 0x28`): `ra` at `+0x14`; `a2` spilled to its home slot
+/// `+0x30`; `drvr`, the voice and the result kept at `+0x28`, `+0x24`,
+/// `+0x1C` across the calls. Leaves `v1` the result, `a2`, `a3`, `t0`, `t6`,
+/// `t8`..`t2`, `at` from the walk and the callees' registers.
+///
+/// Domain: finite lists in RDRAM, the callees' domains.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008FEB0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    'b_8008FF84: {
+        g[SP] = addu(g[SP], (-0x28i64) as u64);
+        sw(m, g[SP], 0x14, g[RA]);
+        sw(m, g[SP], 0x30, g[A2]);
+        g[A3] = lw(m, g[A0], 0x14);
+        g[T6] = sll(g[A2], 16);
+        g[A2] = sra(g[T6], 16);
+        g[T0] = g[A0];
+        g[V1] = 0;
+        if g[A3] == 0 {
+            g[A3] = lw(m, g[T0], 4);
+            g[A0] = g[A3];
+            if g[A3] == 0 {
+                g[A3] = lw(m, g[T0], 0xC);
+                if g[A3] == 0 {
+                    break 'b_8008FF84;
+                }
+                g[T8] = lw(m, g[A3], 8);
+                loop {
+                    g[T9] = lh(m, g[T8], 0x16);
+                    g[AT] = slt(g[A2], g[T9]);
+                    if g[AT] != 0 {
+                        g[A3] = lw(m, g[A3], 0);
+                    } else {
+                        g[T1] = lw(m, g[A3], 0xD8);
+                        if g[T1] != 0 {
+                            g[A3] = lw(m, g[A3], 0);
+                        } else {
+                            sw(m, g[A1], 0, g[A3]);
+                            g[T2] = lw(m, g[A3], 8);
+                            g[V1] = 1;
+                            g[A2] = lh(m, g[T2], 0x16);
+                            g[A3] = lw(m, g[A3], 0);
+                        }
+                    }
+                    if g[A3] == 0 {
+                        break;
+                    }
+                    g[T8] = lw(m, g[A3], 8);
+                }
+                break 'b_8008FF84;
+            }
+            sw(m, g[A1], 0, g[A3]);
+            sw(m, g[SP], 0x28, g[T0]);
+            sw(m, g[SP], 0x24, g[A3]);
+            sw(m, g[SP], 0x1C, g[V1]);
+            call(imports::func_80088020, m, ctx);
+            let g = &mut ctx.gpr;
+            g[T0] = lw(m, g[SP], 0x28);
+            g[A0] = lw(m, g[SP], 0x24);
+            g[A1] = addu(g[T0], 0xC);
+            call(imports::func_80088050, m, ctx);
+            let g = &mut ctx.gpr;
+            g[V1] = lw(m, g[SP], 0x1C);
+        } else {
+            sw(m, g[A1], 0, g[A3]);
+            sw(m, g[SP], 0x28, g[T0]);
+            sw(m, g[SP], 0x24, g[A3]);
+            sw(m, g[SP], 0x1C, 0);
+            g[A0] = g[A3];
+            call(imports::func_80088020, m, ctx);
+            let g = &mut ctx.gpr;
+            g[T0] = lw(m, g[SP], 0x28);
+            g[A0] = lw(m, g[SP], 0x24);
+            g[A1] = addu(g[T0], 0xC);
+            call(imports::func_80088050, m, ctx);
+            let g = &mut ctx.gpr;
+            g[V1] = lw(m, g[SP], 0x1C);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x28);
+    g[V0] = g[V1];
 }
 
 /// `func_8009094C(channel)` (by shape libultra's
@@ -3025,6 +4055,147 @@ pub unsafe extern "C" fn func_80093DB0(rdram: *mut u8, ctx: *mut RecompContext) 
     sw(m, g[T8], 0x1C, 0);
 }
 
+/// `func_80094028(t)` (by shape libultra's `__osInsertTimer`): with
+/// interrupts disabled ([`func_8008CA80`] (`__osDisableInt`) ... [`func_8008CAA0`]
+/// (`__osRestoreInt`) with the saved mask), inserts the timer `t` into
+/// the circular list whose head is `[0x800A7FC0]` (`__osTimerList`,
+/// re-read): starting at the head's next with `tim = t->value` (the
+/// 64-bit `+0x10`), while the node isn't the head and `tim >` its value
+/// (unsigned 64-bit, compared word by word), `tim -=` it and the walk
+/// moves on. Then `t->value = tim`, the node's value `-= tim` unless it is
+/// the head, and `t` is linked before the node (`t->next`, `t->prev`,
+/// `prev->next`, `node->prev`, each through the frame). Returns `tim` in
+/// `v0:v1` (high word first).
+///
+/// Frame (`sp - 0x38`): `ra` at `+0x14`, `&tim` at `+0x20`, the value's
+/// address at `+0x1C`, the mask at `+0x24`, `tim` at `+0x28`, the node at
+/// `+0x34`; `t` spilled to its home slot `+0x38`. Leaves `t0`..`t9`, `at`
+/// from the last steps and the callees' registers.
+///
+/// Domain: a well-formed circular list in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80094028(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    'b_80094104: {
+        g[SP] = addu(g[SP], (-0x38i64) as u64);
+        sw(m, g[SP], 0x14, g[RA]);
+        sw(m, g[SP], 0x38, g[A0]);
+        call(imports::func_8008CA80, m, ctx);
+        let g = &mut ctx.gpr;
+        g[T6] = li(0x800A_0000);
+        g[T6] = lw(m, g[T6], 0x7FC0);
+        sw(m, g[SP], 0x24, g[V0]);
+        g[T8] = lw(m, g[SP], 0x38);
+        g[T7] = lw(m, g[T6], 0);
+        sw(m, g[SP], 0x34, g[T7]);
+        g[T1] = lw(m, g[T8], 0x14);
+        g[T0] = lw(m, g[T8], 0x10);
+        sw(m, g[SP], 0x2C, g[T1]);
+        sw(m, g[SP], 0x28, g[T0]);
+        if g[T7] != g[T6] {
+            g[T2] = lw(m, g[T7], 0x10);
+            g[T3] = lw(m, g[T7], 0x14);
+            g[AT] = sltu(g[T0], g[T2]);
+            let c0 = g[AT] == 0;
+            g[AT] = sltu(g[T2], g[T0]);
+            if c0 {
+                let c1 = g[AT] == 0;
+                g[AT] = sltu(g[T3], g[T1]);
+                if c1 && g[AT] == 0 {
+                    break 'b_80094104;
+                }
+                loop {
+                    g[T9] = addu(g[SP], 0x28);
+                    g[T8] = lw(m, g[SP], 0x34);
+                    sw(m, g[SP], 0x20, g[T9]);
+                    g[T5] = lw(m, g[T9], 4);
+                    g[T4] = lw(m, g[T9], 0);
+                    g[T7] = lw(m, g[T8], 0x14);
+                    g[T6] = lw(m, g[T8], 0x10);
+                    g[T8] = li(0x800A_0000);
+                    g[AT] = sltu(g[T5], g[T7]);
+                    g[T0] = subu(g[T4], g[T6]);
+                    g[T0] = subu(g[T0], g[AT]);
+                    g[T1] = subu(g[T5], g[T7]);
+                    sw(m, g[T9], 4, g[T1]);
+                    sw(m, g[T9], 0, g[T0]);
+                    g[T2] = lw(m, g[SP], 0x34);
+                    g[T8] = lw(m, g[T8], 0x7FC0);
+                    g[T3] = lw(m, g[T2], 0);
+                    sw(m, g[SP], 0x34, g[T3]);
+                    if g[T3] == g[T8] {
+                        break;
+                    }
+                    g[T4] = lw(m, g[SP], 0x28);
+                    g[T6] = lw(m, g[T3], 0x10);
+                    g[T5] = lw(m, g[SP], 0x2C);
+                    g[T7] = lw(m, g[T3], 0x14);
+                    g[AT] = sltu(g[T6], g[T4]);
+                    if g[AT] == 0 {
+                        g[AT] = sltu(g[T4], g[T6]);
+                        let c2 = g[AT] != 0;
+                        g[AT] = sltu(g[T7], g[T5]);
+                        if c2 {
+                            break 'b_80094104;
+                        }
+                        if g[AT] == 0 {
+                            break 'b_80094104;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[T9] = lw(m, g[SP], 0x38);
+    g[T0] = lw(m, g[SP], 0x28);
+    g[T1] = lw(m, g[SP], 0x2C);
+    g[T8] = li(0x800A_0000);
+    sw(m, g[T9], 0x10, g[T0]);
+    sw(m, g[T9], 0x14, g[T1]);
+    g[T8] = lw(m, g[T8], 0x7FC0);
+    g[T2] = lw(m, g[SP], 0x34);
+    if g[T2] != g[T8] {
+        g[T3] = addu(g[T2], 0x10);
+        sw(m, g[SP], 0x1C, g[T3]);
+        g[T5] = lw(m, g[T2], 0x14);
+        g[T4] = lw(m, g[T2], 0x10);
+        g[T6] = lw(m, g[SP], 0x28);
+        g[T7] = lw(m, g[SP], 0x2C);
+        g[T0] = subu(g[T4], g[T6]);
+        g[AT] = sltu(g[T5], g[T7]);
+        g[T0] = subu(g[T0], g[AT]);
+        g[T1] = subu(g[T5], g[T7]);
+        sw(m, g[T2], 0x14, g[T1]);
+        sw(m, g[T2], 0x10, g[T0]);
+    }
+    g[T9] = lw(m, g[SP], 0x34);
+    g[T8] = lw(m, g[SP], 0x38);
+    sw(m, g[T8], 0, g[T9]);
+    g[T3] = lw(m, g[SP], 0x34);
+    g[T5] = lw(m, g[SP], 0x38);
+    g[T4] = lw(m, g[T3], 4);
+    sw(m, g[T5], 4, g[T4]);
+    g[T7] = lw(m, g[SP], 0x34);
+    g[T6] = lw(m, g[SP], 0x38);
+    g[T0] = lw(m, g[T7], 4);
+    sw(m, g[T0], 0, g[T6]);
+    g[T2] = lw(m, g[SP], 0x34);
+    g[T1] = lw(m, g[SP], 0x38);
+    sw(m, g[T2], 4, g[T1]);
+    g[A0] = lw(m, g[SP], 0x24);
+    call(imports::func_8008CAA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[V0] = lw(m, g[SP], 0x28);
+    g[V1] = lw(m, g[SP], 0x2C);
+    g[SP] = addu(g[SP], 0x38);
+}
+
 /// `func_800941B0(t)` (libultra's `osGetThreadPri`, by shape): `v0` = the
 /// priority (`+4`) of `t`, or of the running thread `[0x800A7BC0]`
 /// (`__osRunningThread`) if `t` is 0 (then `a0` holds it).
@@ -3294,4 +4465,163 @@ pub unsafe extern "C" fn func_80096710(rdram: *mut u8, ctx: *mut RecompContext) 
             break;
         }
     }
+}
+
+/// `func_80097990(mask)` (by shape libultra's `__osResetGlobalIntMask`):
+/// with interrupts disabled ([`func_8008CA80`] (`__osDisableInt`) ... [`func_8008CAA0`]
+/// (`__osRestoreInt`) with the saved mask), `__OSGlobalIntMask`
+/// (`[0x800A7B50]`) `&= !(mask & !0x401)`.
+///
+/// Frame (`sp - 0x28`): `ra`, `s0` at `+0x1C`, `+0x18`; `mask` spilled to
+/// its home slot `+0x28` and re-read. Leaves `t6`..`t9`, `t0`, `at`.
+///
+/// Domain: canonical `sp` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80097990(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x28, g[A0]);
+    sw(m, g[SP], 0x18, g[S0]);
+    call(imports::func_8008CA80, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T7] = lw(m, g[SP], 0x28);
+    g[T6] = li(0x800A_0000);
+    g[T6] = lw(m, g[T6], 0x7B50);
+    g[AT] = (-0x402i64) as u64;
+    g[T8] = g[T7] & g[AT];
+    g[T9] = !g[T8];
+    g[S0] = g[V0];
+    g[AT] = li(0x800A_0000);
+    g[T0] = g[T6] & g[T9];
+    sw(m, g[AT], 0x7B50, g[T0]);
+    g[A0] = g[S0];
+    call(imports::func_8008CAA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x28);
+}
+
+/// `func_80097D20(mask)` (by shape libultra's `__osSetGlobalIntMask`):
+/// with interrupts disabled ([`func_8008CA80`] (`__osDisableInt`) ... [`func_8008CAA0`]
+/// (`__osRestoreInt`) with the saved mask), `__OSGlobalIntMask`
+/// (`[0x800A7B50]`) `|= mask` (re-read from its home slot).
+///
+/// Frame (`sp - 0x28`): `ra`, `s0` at `+0x1C`, `+0x18`; `mask` spilled to
+/// `+0x28`. Leaves `t6`..`t8`, `at`.
+///
+/// Domain: canonical `sp` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80097D20(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x28, g[A0]);
+    sw(m, g[SP], 0x18, g[S0]);
+    call(imports::func_8008CA80, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T6] = li(0x800A_0000);
+    g[T6] = lw(m, g[T6], 0x7B50);
+    g[T7] = lw(m, g[SP], 0x28);
+    g[S0] = g[V0];
+    g[AT] = li(0x800A_0000);
+    g[T8] = g[T6] | g[T7];
+    sw(m, g[AT], 0x7B50, g[T8]);
+    g[A0] = g[S0];
+    call(imports::func_8008CAA0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x28);
+}
+
+/// `func_80097E60(ret, _, num, denom)` (by shape libultra's `lldiv`; `ret`
+/// the hidden result pointer, `num` in `a2:a3`, `denom` the stack argument
+/// pair `+0x10`, `+0x14`): `quot = num / denom` ([`func_8008ABEC`],
+/// `__ll_div`), `rem = num - denom * quot` ([`func_8008AC48`], `__ll_mul`,
+/// then a 64-bit subtraction in words); if `quot < 0` and `rem > 0`, `quot
+/// += 1` and `rem -= denom`. The 16 bytes `{quot, rem}` are copied from the
+/// frame to `ret`; `v0 = ret`.
+///
+/// Frame (`sp - 0x30`): `ra` at `+0x14`, `quot` at `+0x20`, `rem` at
+/// `+0x28`; `ret`, `num` spilled to their home slots `+0x30`, `+0x38`.
+/// Leaves `t0 = sp + 0x20`, `at`, `t3` the last words copied, `t1`, `t6`..`t9`
+/// (and `t2`..`t7` on the adjustment), the callees' registers.
+///
+/// Domain: `denom` nonzero and not `-1` with `num = i64::MIN` (the callee
+/// traps), `ret` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80097E60(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x30i64) as u64);
+    sw(m, g[SP], 0x30, g[A0]);
+    sw(m, g[SP], 0x14, g[RA]);
+    sw(m, g[SP], 0x38, g[A2]);
+    sw(m, g[SP], 0x3C, g[A3]);
+    g[A0] = g[A2];
+    g[A1] = g[A3];
+    g[A3] = lw(m, g[SP], 0x44);
+    g[A2] = lw(m, g[SP], 0x40);
+    call(imports::func_8008ABEC, m, ctx);
+    let g = &mut ctx.gpr;
+    sw(m, g[SP], 0x20, g[V0]);
+    sw(m, g[SP], 0x24, g[V1]);
+    g[A0] = lw(m, g[SP], 0x40);
+    g[A1] = lw(m, g[SP], 0x44);
+    g[A2] = g[V0];
+    g[A3] = g[V1];
+    call(imports::func_8008AC48, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T6] = lw(m, g[SP], 0x38);
+    g[T7] = lw(m, g[SP], 0x3C);
+    g[T0] = lw(m, g[SP], 0x20);
+    g[T8] = subu(g[T6], g[V0]);
+    g[AT] = sltu(g[T7], g[V1]);
+    g[T8] = subu(g[T8], g[AT]);
+    g[T9] = subu(g[T7], g[V1]);
+    sw(m, g[SP], 0x2C, g[T9]);
+    sw(m, g[SP], 0x28, g[T8]);
+    g[T1] = lw(m, g[SP], 0x24);
+    if (g[T0] as i64) < 0 && (g[T8] as i64) >= 0 {
+        g[T3] = addu(g[T1], 1);
+        if (g[T8] as i64) > 0 || g[T9] != 0 {
+            g[T4] = lw(m, g[SP], 0x40);
+            g[T5] = lw(m, g[SP], 0x44);
+            g[AT] = sltu(g[T3], 1);
+            g[T2] = addu(g[T0], g[AT]);
+            g[T6] = subu(g[T8], g[T4]);
+            g[AT] = sltu(g[T9], g[T5]);
+            g[T6] = subu(g[T6], g[AT]);
+            g[T7] = subu(g[T9], g[T5]);
+            sw(m, g[SP], 0x20, g[T2]);
+            sw(m, g[SP], 0x24, g[T3]);
+            sw(m, g[SP], 0x2C, g[T7]);
+            sw(m, g[SP], 0x28, g[T6]);
+        }
+    }
+    g[T0] = addu(g[SP], 0x20);
+    g[V0] = lw(m, g[SP], 0x30);
+    g[AT] = lw(m, g[T0], 0);
+    sw(m, g[V0], 0, g[AT]);
+    g[T3] = lw(m, g[T0], 4);
+    sw(m, g[V0], 4, g[T3]);
+    g[AT] = lw(m, g[T0], 8);
+    sw(m, g[V0], 8, g[AT]);
+    g[T3] = lw(m, g[T0], 0xC);
+    sw(m, g[V0], 0xC, g[T3]);
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x30);
 }
