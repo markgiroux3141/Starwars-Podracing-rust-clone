@@ -1299,10 +1299,10 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80091E34,func_80091E34,ours,10,,recomp,,,libultra range?
 0x80091FD0,func_80091FD0,ours,8,,recomp,,,libultra range?
 0x80092050,func_80092050,ours,7,,recomp,,,libultra range?
-0x80092250,func_80092250,ours,0,,recomp,,,libultra range?
+0x80092250,func_80092250,ours,0,,rust_verified,unit_diff,high,"bcopy by shape: memmove semantics, word blocks when equally aligned (game::libultra)"
 0x80092560,func_80092560,ours,3,,recomp,,,libultra range?
 0x800926A0,func_800926A0,ours,10,,recomp,,,libultra range?
-0x80092850,func_80092850,ours,0,,recomp,,,libultra range?
+0x80092850,func_80092850,ours,0,,rust_verified,unit_diff,high,bzero by shape (game::libultra)
 0x800928F0,func_800928F0,ours,7,,recomp,,,libultra range?
 0x80092B10,func_80092B10,ours,3,,recomp,,,libultra range?
 0x80093180,func_80093180,ours,4,,recomp,,,libultra range?
@@ -1316,30 +1316,30 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80093990,func_80093990,ours,0,,recomp,,,libultra range?
 0x800939D0,func_800939D0,ours,2,,recomp,,,libultra range?
 0x80093A60,func_80093A60,ours,0,,recomp,,,libultra range?
-0x80093A90,func_80093A90,ours,0,,recomp,,,libultra range?
-0x80093B60,func_80093B60,ours,0,,recomp,,,libultra range?
-0x80093C00,func_80093C00,ours,0,,recomp,,,libultra range?
-0x80093C10,func_80093C10,ours,0,,recomp,,,libultra range?
+0x80093A90,func_80093A90,ours,0,,rust_verified,unit_diff,high,__osContAddressCrc by shape: 5-bit CRC of an 11-bit Pak address (game::libultra)
+0x80093B60,func_80093B60,ours,0,,rust_verified,unit_diff,high,__osContDataCrc by shape: 8-bit CRC of 32 bytes (game::libultra)
+0x80093C00,func_80093C00,ours,0,,rust_verified,unit_diff,high,__osSetSR: Status = a0 through the runtime hook (game::libultra)
+0x80093C10,func_80093C10,ours,0,,rust_verified,unit_diff,high,__osGetSR: v0 = Status through the runtime hook (game::libultra)
 0x80093C20,__osSetFpcCsr,libultra,0,,recomp,,high,cfc1 v0; ctc1 a0
 0x80093C30,func_80093C30,ours,1,,recomp,,,libultra range?
 0x80093C80,func_80093C80,ours,1,,recomp,,,libultra range?
 0x80093CD0,func_80093CD0,ours,0,,recomp,,,libultra range?; privileged instrs; runtime-provided
 0x80093D50,func_80093D50,ours,0,,recomp,,,libultra range?; privileged instrs; runtime-provided
-0x80093DB0,func_80093DB0,ours,0,,recomp,,,libultra range?
+0x80093DB0,func_80093DB0,ours,0,,rust_verified,unit_diff,high,"__osTimerServicesInit by shape: clear the time words, empty timer list (game::libultra)"
 0x80093E3C,func_80093E3C,ours,5,,recomp,,,libultra range?
 0x80093FB4,func_80093FB4,ours,1,,recomp,,,libultra range?
 0x80094028,func_80094028,ours,1,,recomp,,,libultra range?
-0x800941B0,func_800941B0,ours,0,,recomp,,,libultra range?
-0x800941D0,func_800941D0,ours,0,,recomp,,,libultra range?
+0x800941B0,func_800941B0,ours,0,,rust_verified,unit_diff,high,osGetThreadPri by shape (game::libultra)
+0x800941D0,func_800941D0,ours,0,,rust_verified,unit_diff,high,returns [0x800A7F50] (guess __osViGetCurrentContext) (game::libultra)
 0x800941E0,func_800941E0,ours,2,,recomp,,,libultra range?
 0x800944E0,__osPiRawStartDma,libultra,2,os,recomp,,high,libultra range?
 0x800945C0,__osEPiRawStartDma,libultra,2,os,recomp,,high,libultra range?
 0x800947F0,func_800947F0,ours,5,,recomp,,,libultra range?
-0x80094C70,func_80094C70,ours,0,,recomp,,,libultra range?
+0x80094C70,func_80094C70,ours,0,,rust_verified,unit_diff,high,an epilogue on its own (game::libultra)
 0x80094C80,func_80094C80,ours,7,,recomp,,,libultra range?
-0x80094E44,func_80094E44,ours,0,,recomp,,,libultra range?
+0x80094E44,func_80094E44,ours,0,,rust_verified,unit_diff,high,__osPackEepReadData by shape (QUIRK: data bytes from the stack) (game::libultra)
 0x80094ED0,func_80094ED0,ours,7,,recomp,,,libultra range?
-0x80095048,func_80095048,ours,0,,recomp,,,libultra range?
+0x80095048,func_80095048,ours,0,,rust_verified,unit_diff,high,__osPackEepWriteData by shape (game::libultra)
 0x800950F4,func_800950F4,ours,5,,recomp,,,libultra range?
 0x800952A0,func_800952A0,ours,3,,recomp,,,libultra range?
 0x80095820,func_80095820,ours,2,,recomp,,,libultra range?
@@ -1352,7 +1352,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80095DA8,func_80095DA8,ours,2,,recomp,,,libultra range?
 0x80095F34,func_80095F34,ours,3,,recomp,,,libultra range?
 0x80096158,func_80096158,ours,1,,recomp,,,libultra range?
-0x800963B4,func_800963B4,ours,0,,recomp,,,libultra range?
+0x800963B4,func_800963B4,ours,0,,rust_verified,unit_diff,high,guess: a filter setParam handling SET_SOURCE only (game::libultra)
 0x800963CC,func_800963CC,ours,4,,recomp,,,libultra range?
 0x80096710,func_80096710,ours,0,,rust_verified,unit_diff,high,"alCopy by shape: forward byte copy of n bytes, unrolled by 4 (game::libultra)"
 0x80096790,func_80096790,ours,7,,recomp,,,libultra range?
