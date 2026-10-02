@@ -149,7 +149,9 @@ recomp_imports! {
     func_80031640, // channel +8 = 0 (self-call)
     func_800319F4, // start channel entry
     func_80031BBC, // stop channel
+    func_800320E0, // stats normalised
     func_800321F0, // stat update
+    func_80032F2C, // stats from parts
     func_80033590, // a point on a node pair
     func_80033878, // place a node pair
     func_80033E08, // Mtx ring next
@@ -184,6 +186,7 @@ recomp_imports! {
     func_8003FA24, // pool broadcast
     func_8003FB78, // pool count and base
     func_8003FBD4, // allocate an element
+    func_8003FC94, // free a pool's elements
     func_8003FD7C, // free an element
     func_8003FDCC, // nearest pool elements
     func_8004110C, // save a pose
@@ -192,6 +195,7 @@ recomp_imports! {
     func_80051FF4, // first zero of four words
     func_80052134, // progress figure
     func_800521C0, // progress figure
+    func_80053220, // menu buttons pressed
     func_8005EEFC, // root
     func_800736AC, // any object of a list stopped or finished
     func_80073C58, // float clamp
@@ -200,6 +204,7 @@ recomp_imports! {
     func_8007B430, // first textured material (self)
     func_8007B544, // set a tree's animations (self)
     func_8007BB28, // transform node
+    func_8008035C, // spline walker value
     func_800811DC, // 64-bit tick count
     func_80081530, // n bytes equal
     func_80081700, // 1 - r / (r + a)

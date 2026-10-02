@@ -769,20 +769,20 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8005058C,func_8005058C,ours,1,,rust_verified,unit_diff,high,"camera transition start (targets, matrix saves) (game::misc)"
 0x8005065C,func_8005065C,ours,1,,rust_verified,unit_diff,high,camera transition step (translations toward targets) (game::misc)
 0x800509E8,func_800509E8,ours,25,,recomp,,,
-0x80050C00,func_80050C00,ours,2,,recomp,,,
+0x80050C00,func_80050C00,ours,2,,rust_verified,unit_diff,high,"move a point toward a target, accelerating and braking; 1 on arrival (game::misc)"
 0x80050F88,func_80050F88,ours,5,,recomp,,,
 0x800511B0,func_800511B0,ours,4,,recomp,,,
-0x800513E0,func_800513E0,ours,2,,recomp,,,
+0x800513E0,func_800513E0,ours,2,,rust_verified,unit_diff,high,"camera point for an object's segment (fixed points or A + 60(c + 3n)), z by [o+0x38] (game::misc)"
 0x8005163C,func_8005163C,ours,3,,recomp,,,
 0x800517D8,func_800517D8,ours,21,,recomp,,,
 0x80051898,func_80051898,ours,17,,recomp,,,
 0x80051934,func_80051934,ours,3,,recomp,,,
 0x80051994,func_80051994,ours,0,,rust_verified,unit_diff,high,swap two words of the table at 0x8011A508 (game::misc)
-0x800519C0,func_800519C0,ours,2,,recomp,,,
-0x80051C80,func_80051C80,ours,2,,recomp,,,
+0x800519C0,func_800519C0,ours,2,,rust_verified,unit_diff,high,"racer stats with the parts, and with one part changed (upgrade preview) (game::misc)"
+0x80051C80,func_80051C80,ours,2,,rust_verified,unit_diff,high,"one-time reset: object table, channels, kind 6, free five pools (game::misc)"
 0x80051D2C,func_80051D2C,ours,8,,recomp,,,
 0x80051FF4,func_80051FF4,ours,0,,rust_verified,unit_diff,high,"index of the first zero of the four words at 0x8011B1BC, or 4 (game::misc)"
-0x80052060,func_80052060,ours,2,,recomp,,,
+0x80052060,func_80052060,ours,2,,rust_verified,unit_diff,high,-1.0 or the first player's spline value (needs a Test element) (game::misc)
 0x800520C8,func_800520C8,ours,0,,rust_verified,unit_diff,high,"index of x among the four words at 0x8011B1BC, or -1 (game::misc)"
 0x80052134,func_80052134,ours,0,,rust_verified,unit_diff,high,wrapped progress figure (game::misc)
 0x800521C0,func_800521C0,ours,1,,rust_verified,unit_diff,high,"progress figure, or K - [p+0x74] with bit 1 (game::misc)"
@@ -791,7 +791,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80052E44,func_80052E44,ours,24,,recomp,,,
 0x800530CC,func_800530CC,ours,6,,recomp,,,
 0x80053220,func_80053220,ours,1,,rust_verified,unit_diff,high,menu buttons pressed by the selected pad (game::misc)
-0x80053300,func_80053300,ours,2,,recomp,,,
+0x80053300,func_80053300,ours,2,,rust_verified,unit_diff,high,[o+0x124] cycles 0..4 or 4..7 on button 0x40 (game::misc)
 0x8005337C,func_8005337C,ours,25,,recomp,,,
 0x80053AD4,func_80053AD4,ours,5,,recomp,,,
 0x80053C08,func_80053C08,ours,20,,recomp,,,
@@ -809,7 +809,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8005B2D0,func_8005B2D0,ours,1,,rust_verified,unit_diff,high,"object active test (box, node bit 3, flags) (game::misc)"
 0x8005B3F0,func_8005B3F0,ours,20,,recomp,,,
 0x8005B708,func_8005B708,ours,22,,recomp,,,
-0x8005B764,func_8005B764,ours,2,,recomp,,,
+0x8005B764,func_8005B764,ours,2,,rust_verified,unit_diff,high,menu buttons 0x200 unless the Jdge element's flags say no (game::misc)
 0x8005B810,func_8005B810,ours,3,,recomp,,,
 0x8005C210,func_8005C210,ours,1,,rust_verified,unit_diff,high,"racers' markers (w = -9999, then h or -h) (game::misc)"
 0x8005C36C,func_8005C36C,ours,21,,recomp,,,
