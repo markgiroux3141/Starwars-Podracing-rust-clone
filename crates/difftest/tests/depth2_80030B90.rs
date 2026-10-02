@@ -510,6 +510,47 @@ fn quarter(x: i32, s: f64) -> u32 {
     fpu::trunc_w_s(fpu::cvt_s_w(t, fpu::NEAREST) * 4.0) & 0xFFF
 }
 
+/// One `func_80086EB4` case: record `i`, the screen halfwords, the
+/// rectangle, the normalisation halfword, the view matrix and ring index
+/// for the projection.
+fn scissor_case(seed: u64, i: u32, screen: (i16, i16), rect: [i32; 4], norm: u16, view: [f32; 16], index: u32) -> Result<(), TestCaseError> {
+    let mut s = state(seed);
+    let r = RECORDS + 0x170 * i;
+    s.randomise_memory(seed ^ 0x6EB4, r, 0x170);
+    for (k, c) in rect.iter().enumerate() {
+        wr(&mut s, r + 0x20 + 4 * k as u32, *c as u32);
+    }
+    wh(&mut s, r + 0x130, norm);
+    wh(&mut s, SCREEN, screen.0 as u16);
+    wh(&mut s, SCREEN + 2, screen.1 as u16);
+    for (k, x) in view.iter().enumerate() {
+        wf(&mut s, VIEW + 4 * k as u32, *x);
+    }
+    wr(&mut s, RING_INDEX, index);
+    wr(&mut s, PP, DL);
+    s.ctx.gpr[A0] = sext(i);
+    let mut w = s.clone();
+    saves(&mut w, &s, 0x18, &[(0x14, RA), (0x18, A0)]);
+    let append = |w: &mut State, a: u32, b: u32| {
+        let dl = word(w, PP);
+        wr(w, PP, dl + 8);
+        wr(w, dl, a);
+        wr(w, dl + 4, b);
+    };
+    append(&mut w, 0xDC08_0008, r + 0x10);
+    let sx = f64::from(half(&w, SCREEN) as i16) / 320.0;
+    let sy = f64::from(half(&w, SCREEN + 2) as i16) / 240.0;
+    let c = |k: u32, sc: f64| quarter(word(&w, r + 0x20 + 4 * k) as i32, sc);
+    let (x0, y0, x1, y1) = (c(0, sx), c(1, sy), c(2, sx), c(3, sy));
+    append(&mut w, 0xED00_0000 | x0 << 12 | y0, x1 << 12 | y1);
+    let n = u32::from(half(&w, r + 0x130));
+    append(&mut w, 0xDB0E_0000, n);
+    call_c(&mut w, 0x18, &[(A0, sext(PP))], imports::func_80038D5C);
+    let after = run("func_80086EB4", misc::func_80086EB4, &s)?;
+    same_memory(&after, &w)?;
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
@@ -518,39 +559,33 @@ proptest! {
     /// any normalisation halfword.
     #[test]
     fn func_80086EB4(seed: u64, i in prop_oneof![4 => 0u32..4, 1 => 0u32..16], screen in prop_oneof![Just((320i16, 240i16)), Just((640i16, 480i16)), any::<(i16, i16)>()], rect in prop::array::uniform4(coord()), norm: u16, view in prop::array::uniform16(bounded()), index in 0u32..3072) {
-        let mut s = state(seed);
-        let r = RECORDS + 0x170 * i;
-        s.randomise_memory(seed ^ 0x6EB4, r, 0x170);
-        for (k, c) in rect.iter().enumerate() {
-            wr(&mut s, r + 0x20 + 4 * k as u32, *c as u32);
+        scissor_case(seed, i, screen, rect, norm, view, index)?;
+    }
+}
+
+/// Screen widths and rectangle x coordinates where `x * (h / 320)` and `x *
+/// (h * (1 / 320))` truncate to different integers (the two doubles differ
+/// by an ulp and an integer lies between the products), searched at test
+/// time; each case puts one in `x0` and `x1` (with a height of 240).
+#[test]
+fn func_80086EB4_divide() {
+    let mut found = Vec::new();
+    'h: for h in 1i16..2000 {
+        let (a, b) = (f64::from(h) / 320.0, f64::from(h) * (1.0 / 320.0));
+        if a == b {
+            continue;
         }
-        wh(&mut s, r + 0x130, norm);
-        wh(&mut s, SCREEN, screen.0 as u16);
-        wh(&mut s, SCREEN + 2, screen.1 as u16);
-        for (k, x) in view.iter().enumerate() {
-            wf(&mut s, VIEW + 4 * k as u32, *x);
+        for x in 1i32..5000 {
+            if quarter(x, a) != quarter(x, b) {
+                found.push((h, x));
+                if found.len() % 8 == 0 {
+                    continue 'h;
+                }
+            }
         }
-        wr(&mut s, RING_INDEX, index);
-        wr(&mut s, PP, DL);
-        s.ctx.gpr[A0] = sext(i);
-        let mut w = s.clone();
-        saves(&mut w, &s, 0x18, &[(0x14, RA), (0x18, A0)]);
-        let append = |w: &mut State, a: u32, b: u32| {
-            let dl = word(w, PP);
-            wr(w, PP, dl + 8);
-            wr(w, dl, a);
-            wr(w, dl + 4, b);
-        };
-        append(&mut w, 0xDC08_0008, r + 0x10);
-        let sx = f64::from(half(&w, SCREEN) as i16) / 320.0;
-        let sy = f64::from(half(&w, SCREEN + 2) as i16) / 240.0;
-        let c = |k: u32, sc: f64| quarter(word(&w, r + 0x20 + 4 * k) as i32, sc);
-        let (x0, y0, x1, y1) = (c(0, sx), c(1, sy), c(2, sx), c(3, sy));
-        append(&mut w, 0xED00_0000 | x0 << 12 | y0, x1 << 12 | y1);
-        let n = u32::from(half(&w, r + 0x130));
-        append(&mut w, 0xDB0E_0000, n);
-        call_c(&mut w, 0x18, &[(A0, sext(PP))], imports::func_80038D5C);
-        let after = run("func_80086EB4", misc::func_80086EB4, &s)?;
-        same_memory(&after, &w)?;
+    }
+    assert!(found.len() >= 64, "only {} separators", found.len());
+    for (k, &(h, x)) in found.iter().take(64).enumerate() {
+        scissor_case(k as u64, k as u32 % 4, (h, 240), [x, 7, x, 200], 1, [0.5f32; 16], 7).unwrap();
     }
 }
