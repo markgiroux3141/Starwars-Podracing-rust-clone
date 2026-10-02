@@ -70,6 +70,7 @@ recomp_imports! {
     func_80011CDC, // rom_read
     func_80011D60, // rom_read_small
     func_80011E54, // select pointer k
+    func_80011F04, // colour
     func_80011F38, // glyph rectangle
     func_800125E4, // texture load
     func_800129E4, // text width

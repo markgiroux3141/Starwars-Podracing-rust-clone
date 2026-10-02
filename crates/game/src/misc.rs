@@ -6988,6 +6988,1460 @@ fn set_word(rdram: *mut u8, ctx: *mut RecompContext, off: i32) {
     sw(&mut mem, ctx.gpr[A0], off, ctx.gpr[A1]);
 }
 
+/// `func_80012BF0(s, font, page)` (draw text; the parser of the strings
+/// [`func_800129E4`] measures): walks the string `s` from the cursor `(x,
+/// y)` = [`HALF_PAIR`] (s16), drawing the glyphs of `font` that lie on
+/// texture page `p` = `page`'s low half (s16) through
+/// [`func_80011F38`](crate::render::func_80011F38), after
+/// [`func_800125E4`](crate::render::func_800125E4)`(font, p)` has loaded
+/// that page. At the end it appends `E7000000 0` (a pipe sync) at
+/// [`DL_HEAD`](crate::render::DL_HEAD) and stores the end position `(x,
+/// y)` at `0x800A1CD4`/`D6` (s16). Each append reads the head, stores it
+/// advanced by 8, then the two words.
+///
+/// Nothing more happens (but the sync and the end position) if `s` is
+/// empty or the selected segment `K = [0x800A1CA4]` is negative. The walk
+/// ends at a NUL or once the `~b` count `b` exceeds `K` (signed), tested
+/// before each character after the first. `x0 = x` is the start of the
+/// line.
+///
+/// Escapes `~e` (`e` unsigned):
+/// - `~0`..`~9`: [`func_80011F04`]`(r, g, b, a)` with the three bytes at
+///   `0x800A1CA8 + 3 (e - '0')` and the colour's own alpha `[0x800A1CCF]`,
+///   then `FA000000, c` appended (`c` = the colour word at `0x800A1CCC`);
+/// - `~b`: `b += 1`; `~k`, `~o`, `~s`: toggle the four-side outline, the
+///   eight-side outline, the shadow (`f = (f == 0)`); `~p`: all three off;
+/// - `~c`, `~r`: `x = x0 - w / 2` (C division) or `x0 - w`, with `w` the
+///   width ([`func_800129E4`]) of the rest of the line in the selected font
+///   `[`[`POINTER_SELECTED`]`]` (not `font`); also stored at [`HALF_PAIR`]
+///   (low half);
+/// - `~n`: `x = x0` (also at [`HALF_PAIR`]), `y += [font + 0x4C]` (s16);
+/// - `~t`: the character `~`; `~~`: nothing;
+/// - any other `e` (below `'0'`, `':'..'a'`, the other letters up to `'}'`,
+///   from `0x7F`): the character `e` itself.
+///
+/// A character `c` (or an escape's) is drawn if `[0x800D6910]` is 0 or `b ==
+/// K` (so with that flag set only segment `K` is drawn, though every
+/// segment's colours are still appended), and `c` is not 0:
+/// - `c >= 0x97` with an extended table `[font + 0x60]`: `k = [0x800A1C86 +
+///   c]`; unless `k` is 0xFF, the pair `(g, d)` at `0x800A1CD8 + 2k`. If `g`
+///   is 0xFF, `c = d` (0 if `d` is 0xFF). Otherwise accent glyph `g` of the
+///   extended table is set aside to be drawn after `c = d` at the same
+///   place (only `d == 0xFF` lets it advance the cursor), with its outline
+///   or shadow drawn at once, whatever its page.
+/// - otherwise (or then, for `d`): a lowercase `c` becomes uppercase if
+///   the font's last character `[font + 0x5B]` is below `'a'`; with the
+///   glyph table `[font + 0x5C]` set and `first = [font + 0x5A] <= c <=
+///   last`, glyph `c - first`. If it is on page `p`, its outline or shadow,
+///   then the glyph, are drawn at `(x, y)`.
+/// - then the accent, if on page `p`; then `x += a` (s16), `a` the advance
+///   of the last glyph record looked up in range (missing or not; 0 if
+///   none).
+///
+/// A glyph record (16 bytes): `+0` page, `+1` tile, `+2` advance `a`, `+4`
+/// `oy`, `+6` `ox`, `+8` `s` (-1: no glyph), `+0xA` `t`, `+0xC` `w`, `+0xE`
+/// `h`. Finding one makes it the current glyph (`tile` 0 if the font's
+/// format `[font]` isn't 0); a missing one (`s == -1`, page taken as -2)
+/// leaves the previous glyph current. A glyph at `(X, Y)` is
+/// [`func_80011F38`](crate::render::func_80011F38)`(X, Y, ox, oy, w, h, s,
+/// t, tile)`. With an effect flag set, before the glyph (the outline if
+/// set, else the shadow, else the four sides): `FA000000, [0x800A1CCF]`
+/// (black, the colour's alpha) appended, copies at the eight neighbours (outline; in the order
+/// `(x - 1, y - 1)`, `(x + 1, y + 1)`, `(x + 1, y - 1)`, `(x - 1, y + 1)`,
+/// `(x - 1, y)`, `(x + 1, y)`, `(x, y - 1)`, `(x, y + 1)`), else at `(x +
+/// 1, y + 1)` (shadow), else at the four sides (`(x - 1, y)`, `(x + 1, y)`,
+/// `(x, y - 1)`, `(x, y + 1)`), each coordinate s16; then `FA000000, c`
+/// (the colour again).
+///
+/// QUIRK: the current glyph's `ox` and `tile` live in `fp` and `s7`, loaded
+/// before the walk from the uninitialised frame halfwords `[sp + 0xF6]` and
+/// `[sp + 0xEA]` (stored back only when the walk ends by the segment test),
+/// and `oy`, `w`, `h`, `s`, `t` are the uninitialised `[sp + 0xF4]` ..
+/// `[sp + 0xEC]` until a glyph is found: a missing glyph's outline (accents:
+/// always; others: with `p == -2`) draws the previous glyph or those bytes.
+/// QUIRK: the set-aside accent is drawn whenever its page slot `[sp +
+/// 0xD0]` (-5 if none this character) equals `p`, so `p == -5` draws, at
+/// every character the segment test lets through (escapes included), the
+/// slots `[sp + 0xD2]..[sp + 0xE2]` as an earlier accent (or nothing) left
+/// them. QUIRK: a `~` before the NUL takes the NUL as its escape (the
+/// character 0, not drawn) and the walk continues past it, like
+/// [`func_800129E4`]'s.
+///
+/// Frame (`sp - 0x100`): `s0`..`s7`, `fp`, `ra` saved at `+0x30`..`+0x54`;
+/// `font`, `page` spilled to their home slots `+0x104`, `+0x108`; callee
+/// stack arguments at `+0x10`..`+0x20`; the pair's address at `+0x5C`; the
+/// string pointer at `+0x68`; flags (words) four-side `+0xB0`, outline
+/// `+0xB4`, shadow `+0xB8`; a byte 0 at `+0xBF`; `b` at `+0xC4`; halfwords:
+/// the accent `p, tile, t, s, h, w, oy, ox, y, x` at `+0xD0`..`+0xE2`, `a`
+/// at `+0xE8`, the glyph's `t, s, h, w, oy` at `+0xEC`..`+0xF4`, `y`, `x`,
+/// `x0` at `+0xF8`, `+0xFA`, `+0xFE`. `s0` is the last append's address
+/// (0 before any), `s2` the last glyph record addressed, `s1`, `s3`..`s5`
+/// outline coordinates (`s1` the string until one sets it), `s6 =
+/// 0x800A1CCC` (if `s` isn't empty); all restored at the end
+/// (sign-extended). Leaves `a0 = DL_HEAD`, `v1 = 0x800A1CD4`, `t2` the new
+/// head, `t3 = x`, `t7 = y`, `t9 = 0xE7000000`, and the rest as the last
+/// character's path (or the callees) left them.
+///
+/// Domain: canonical pointers; `s` (to its NUL, and past it after a final
+/// `~`), the font, its tables and the display list in RDRAM, the list apart
+/// from everything else; the callees' domains.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80012BF0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    'b_80013D58: {
+        // The frame; x = x0 = HALF_PAIR.0 (+0xFA, +0xFE), y = HALF_PAIR.1 (+0xF8),
+        // the effect flags off, s0 = 0; then func_800125E4(font, p) (p = [sp + 0x10A]).
+        g[SP] = addu(g[SP], (-0x100i64) as u64);
+        g[V1] = li(0x800A_1CD0);
+        g[V0] = lh(m, g[V1], 0);
+        sw(m, g[SP], 0x34, g[S1]);
+        g[T6] = lh(m, g[V1], 2);
+        g[S1] = g[A0];
+        sw(m, g[SP], 0x54, g[RA]);
+        sw(m, g[SP], 0x30, g[S0]);
+        sw(m, g[SP], 0x104, g[A1]);
+        sw(m, g[SP], 0x108, g[A2]);
+        g[A0] = g[A1];
+        sw(m, g[SP], 0x50, g[FP]);
+        sw(m, g[SP], 0x4C, g[S7]);
+        sw(m, g[SP], 0x48, g[S6]);
+        sw(m, g[SP], 0x44, g[S5]);
+        sw(m, g[SP], 0x40, g[S4]);
+        sw(m, g[SP], 0x3C, g[S3]);
+        sw(m, g[SP], 0x38, g[S2]);
+        sw(m, g[SP], 0xB8, 0);
+        sw(m, g[SP], 0xB4, 0);
+        sw(m, g[SP], 0xB0, 0);
+        g[S0] = 0;
+        g[A1] = lh(m, g[SP], 0x10A);
+        sh(m, g[SP], 0xFA, g[V0]);
+        sh(m, g[SP], 0xFE, g[V0]);
+        sh(m, g[SP], 0xF8, g[T6]);
+        call(imports::func_800125E4, m, ctx);
+        let g = &mut ctx.gpr;
+        // b = 0; nothing more for an empty string or K < 0 (s6 = the colour 0x800A1CCC).
+        sw(m, g[SP], 0xC4, 0);
+        g[T7] = lbu(m, g[S1], 0);
+        g[T8] = li(0x800A_0000);
+        if g[T7] != 0 {
+            g[T8] = lw(m, g[T8], 0x1CA4);
+            g[S6] = li(0x800A_1CCC);
+            g[V1] = addu(g[S1], g[S0]);
+            if (g[T8] as i64) >= 0 {
+                g[V0] = lbu(m, g[V1], 0);
+                sw(m, g[SP], 0x68, g[V1]);
+                // QUIRK: ox (fp) and tile (s7) from the uninitialised frame halfwords
+                // [sp + 0xF6] and [sp + 0xEA]; the string pointer at [sp + 0x68].
+                g[FP] = lh(m, g[SP], 0xF6);
+                g[S7] = lh(m, g[SP], 0xEA);
+                g[V1] = g[V0] & 0xFF;
+                loop {
+                    let g = &mut ctx.gpr;
+                    // v1 = the character; an escape decodes into the character it stands for
+                    // (v1 = 0: none).
+                    'b_80012E9C: {
+                        g[AT] = 0x7E;
+                        g[A0] = lw(m, g[SP], 0x68);
+                        if g[V1] == g[AT] {
+                            'b_80012E98: {
+                                'b_80012D0C: {
+                                    // An escape: e = the next byte (v0, t0, v1). From ':' the table at
+                                    // 0x800A86E0 ('b' + k); below, the digits' table at 0x800A8754.
+                                    g[V0] = lbu(m, g[A0], 1);
+                                    g[A0] = addu(g[A0], 1);
+                                    sw(m, g[SP], 0x68, g[A0]);
+                                    g[AT] = slt(g[V0], 0x3A);
+                                    g[T0] = g[V0];
+                                    g[V1] = g[V0];
+                                    if g[AT] == 0 {
+                                        g[T9] = addu(g[V1], (-0x62i64) as u64);
+                                        g[AT] = sltu(g[T9], 0x1D);
+                                        g[T9] = sll(g[T9], 2);
+                                        if g[AT] == 0 {
+                                            break 'b_80012E98;
+                                        }
+                                        g[AT] = li(0x800B_0000);
+                                        let jr_addend_80012CE0 = g[T9];
+                                        g[AT] = addu(g[AT], g[T9]);
+                                        g[T9] = addu(g[AT], (-0x7920i64) as u64);
+                                        match jr_addend_80012CE0 >> 2 {
+                                            0 => {
+                                                // ~b: b += 1.
+                                                g[T5] = lw(m, g[SP], 0xC4);
+                                                g[V1] = 0;
+                                                g[T4] = addu(g[T5], 1);
+                                                sw(m, g[SP], 0xC4, g[T4]);
+                                                break 'b_80012E9C;
+                                            }
+                                            1 => {
+                                                // ~c (below).
+                                                break 'b_80012D0C;
+                                            }
+                                            2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 15 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 => {
+                                                // Not an escape letter: the character e.
+                                                break 'b_80012E98;
+                                            }
+                                            9 => {
+                                                // ~k: toggle the four-side outline.
+                                                g[T6] = lw(m, g[SP], 0xB0);
+                                                g[V1] = 0;
+                                                g[T5] = sltu(g[T6], 1);
+                                                sw(m, g[SP], 0xB0, g[T5]);
+                                                break 'b_80012E9C;
+                                            }
+                                            12 => {
+                                                // ~n: x = x0 (and HALF_PAIR.0), y += [font + 0x4C].
+                                                g[T8] = lh(m, g[SP], 0xFE);
+                                                g[T2] = lw(m, g[SP], 0x104);
+                                                g[AT] = li(0x800A_0000);
+                                                sh(m, g[AT], 0x1CD0, g[T8]);
+                                                sh(m, g[SP], 0xFA, g[T8]);
+                                                g[T9] = lh(m, g[SP], 0xF8);
+                                                g[T3] = lh(m, g[T2], 0x4C);
+                                                g[V1] = 0;
+                                                g[T4] = addu(g[T9], g[T3]);
+                                                sh(m, g[SP], 0xF8, g[T4]);
+                                                break 'b_80012E9C;
+                                            }
+                                            13 => {
+                                                // ~o: toggle the outline.
+                                                g[T7] = lw(m, g[SP], 0xB4);
+                                                g[V1] = 0;
+                                                g[T8] = sltu(g[T7], 1);
+                                                sw(m, g[SP], 0xB4, g[T8]);
+                                                break 'b_80012E9C;
+                                            }
+                                            14 => {
+                                                // ~p: all three off.
+                                                sw(m, g[SP], 0xB8, 0);
+                                                sw(m, g[SP], 0xB4, 0);
+                                                sw(m, g[SP], 0xB0, 0);
+                                                g[V1] = 0;
+                                                break 'b_80012E9C;
+                                            }
+                                            16 => {
+                                                // ~r: x = x0 - w (and HALF_PAIR.0), w the rest of the line's width in
+                                                // the selected font.
+                                                g[A0] = lw(m, g[SP], 0x68);
+                                                g[A1] = li(0x800A_0000);
+                                                g[A1] = lw(m, g[A1], 0x1D8C);
+                                                g[A0] = addu(g[A0], 1);
+                                                call(imports::func_800129E4, m, ctx);
+                                                let g = &mut ctx.gpr;
+                                                g[T5] = lh(m, g[SP], 0xFE);
+                                                g[AT] = li(0x800A_0000);
+                                                g[V1] = 0;
+                                                g[A0] = subu(g[T5], g[V0]);
+                                                sh(m, g[AT], 0x1CD0, g[A0]);
+                                                sh(m, g[SP], 0xFA, g[A0]);
+                                                break 'b_80012E9C;
+                                            }
+                                            17 => {
+                                                // ~s: toggle the shadow.
+                                                g[T2] = lw(m, g[SP], 0xB8);
+                                                g[V1] = 0;
+                                                g[T9] = sltu(g[T2], 1);
+                                                sw(m, g[SP], 0xB8, g[T9]);
+                                                break 'b_80012E9C;
+                                            }
+                                            18 => {
+                                                // ~t: the character '~'.
+                                                g[V1] = 0x7E;
+                                                break 'b_80012E9C;
+                                            }
+                                            28 => {
+                                                // ~~: nothing.
+                                                g[V1] = 0;
+                                                break 'b_80012E9C;
+                                            }
+                                            _ => {
+                                                // Unreachable (the sltiu above); after it the C falls into the digits.
+                                                imports::runtime::switch_error(c"func_80012BF0".as_ptr(), 0x8001_2CE0, 0x800A_86E0);
+                                            }
+                                        }
+                                    }
+                                    let g = &mut ctx.gpr;
+                                    // Digits; their table's unreachable default falls into ~c, as in the C.
+                                    g[T2] = addu(g[V1], (-0x30i64) as u64);
+                                    g[AT] = sltu(g[T2], 0xA);
+                                    g[T2] = sll(g[T2], 2);
+                                    if g[AT] == 0 {
+                                        break 'b_80012E98;
+                                    }
+                                    g[AT] = li(0x800B_0000);
+                                    let jr_addend_80012D04 = g[T2];
+                                    g[AT] = addu(g[AT], g[T2]);
+                                    g[T2] = addu(g[AT], (-0x78ACi64) as u64);
+                                    match jr_addend_80012D04 >> 2 {
+                                        0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => {}
+                                        _ => {
+                                            imports::runtime::switch_error(c"func_80012BF0".as_ptr(), 0x8001_2D04, 0x800A_8754);
+                                            break 'b_80012D0C;
+                                        }
+                                    }
+                                    // ~0..~9: func_80011F04(r, g, b, a) from 0x800A1CA8 + 3 (e - '0') and
+                                    // the colour's alpha, then FA000000 and the colour word appended (s0 =
+                                    // the command); v1 = the byte 0 at [sp + 0xBF].
+                                    g[T3] = sll(g[T0], 2);
+                                    g[T4] = li(0x800A_1CA8);
+                                    g[T3] = subu(g[T3], g[T0]);
+                                    g[V0] = addu(g[T3], g[T4]);
+                                    g[A0] = lbu(m, g[V0], -0x90);
+                                    g[A1] = lbu(m, g[V0], -0x8F);
+                                    g[A2] = lbu(m, g[V0], -0x8E);
+                                    g[A3] = lbu(m, g[S6], 3);
+                                    sb(m, g[SP], 0xBF, 0);
+                                    call(imports::func_80011F04, m, ctx);
+                                    let g = &mut ctx.gpr;
+                                    g[S0] = li(0x8012_0000);
+                                    g[S0] = lw(m, g[S0], 0x17B0);
+                                    g[AT] = li(0x8012_0000);
+                                    g[V1] = lbu(m, g[SP], 0xBF);
+                                    g[T6] = addu(g[S0], 8);
+                                    sw(m, g[AT], 0x17B0, g[T6]);
+                                    g[T5] = li(0xFA00_0000);
+                                    sw(m, g[S0], 0, g[T5]);
+                                    g[T9] = lbu(m, g[S6], 0);
+                                    g[T8] = lbu(m, g[S6], 3);
+                                    g[T5] = lbu(m, g[S6], 1);
+                                    g[T3] = sll(g[T9], 24);
+                                    g[T4] = g[T8] | g[T3];
+                                    g[T8] = lbu(m, g[S6], 2);
+                                    g[T7] = sll(g[T5], 16);
+                                    g[T2] = g[T4] | g[T7];
+                                    g[T3] = sll(g[T8], 8);
+                                    g[T6] = g[T2] | g[T3];
+                                    sw(m, g[S0], 4, g[T6]);
+                                    break 'b_80012E9C;
+                                }
+                                let g = &mut ctx.gpr;
+                                // ~c: x = x0 - w / 2 (and HALF_PAIR.0), w as for ~r.
+                                g[A0] = lw(m, g[SP], 0x68);
+                                g[A1] = li(0x800A_0000);
+                                g[A1] = lw(m, g[A1], 0x1D8C);
+                                g[A0] = addu(g[A0], 1);
+                                call(imports::func_800129E4, m, ctx);
+                                let g = &mut ctx.gpr;
+                                g[T3] = lh(m, g[SP], 0xFE);
+                                g[T4] = sra(g[V0], 1);
+                                if (g[V0] as i64) < 0 {
+                                    g[AT] = addu(g[V0], 1);
+                                    g[T4] = sra(g[AT], 1);
+                                }
+                                g[AT] = li(0x800A_0000);
+                                g[A0] = subu(g[T3], g[T4]);
+                                sh(m, g[AT], 0x1CD0, g[A0]);
+                                sh(m, g[SP], 0xFA, g[A0]);
+                                g[V1] = 0;
+                                break 'b_80012E9C;
+                            }
+                            let g = &mut ctx.gpr;
+                            // The character e.
+                            g[V1] = g[V0] & 0xFF;
+                        }
+                    }
+                    let g = &mut ctx.gpr;
+                    'b_80013D20: {
+                        // Drawn unless [0x800D6910] is set and b != K. a = 0 (+0xE8), the
+                        // accent's page -5 (none, +0xD0).
+                        g[T7] = li(0x800D_0000);
+                        g[T7] = lw(m, g[T7], 0x6910);
+                        g[T9] = lw(m, g[SP], 0xC4);
+                        g[T8] = li(0x800A_0000);
+                        g[T2] = (-5i64) as u64;
+                        if g[T7] != 0 {
+                            g[T8] = lw(m, g[T8], 0x1CA4);
+                            if g[T9] != g[T8] {
+                                g[AT] = slt(g[V1], 0x97);
+                                break 'b_80013D20;
+                            }
+                        }
+                        g[AT] = slt(g[V1], 0x97);
+                        sh(m, g[SP], 0xE8, 0);
+                        sh(m, g[SP], 0xD0, g[T2]);
+                        g[A0] = g[V1];
+                        if g[AT] == 0 {
+                            // c >= 0x97 with an extended table: k = [0x800A1C86 + c]; unless 0xFF,
+                            // the pair (g, d) at 0x800A1CD8 + 2k (its address at [sp + 0x5C]).
+                            g[T3] = lw(m, g[SP], 0x104);
+                            g[V0] = li(0x800A_0000);
+                            g[V0] = addu(g[V0], g[V1]);
+                            g[A1] = lw(m, g[T3], 0x60);
+                            if g[A1] != 0 {
+                                g[V0] = lbu(m, g[V0], 0x1C86);
+                                g[AT] = 0xFF;
+                                g[T5] = li(0x800A_0000);
+                                g[T6] = sll(g[V0], 1);
+                                if g[V0] != g[AT] {
+                                    'b_800135E0: {
+                                        g[T5] = addu(g[T5], 0x1CD8);
+                                        g[A0] = addu(g[T6], g[T5]);
+                                        g[V1] = lbu(m, g[A0], 0);
+                                        sw(m, g[SP], 0x5C, g[A0]);
+                                        g[AT] = 0xFF;
+                                        g[T4] = lw(m, g[SP], 0x5C);
+                                        if g[V1] == g[AT] {
+                                            // g == 0xFF: c = d.
+                                            g[A0] = lbu(m, g[T4], 1);
+                                        } else {
+                                            // Accent g: s2 = its record; y into the accent slot (+0xE0).
+                                            g[T4] = sll(g[V1], 4);
+                                            g[S2] = addu(g[A1], g[T4]);
+                                            g[V0] = lh(m, g[S2], 8);
+                                            g[T7] = lh(m, g[SP], 0xF8);
+                                            g[AT] = u64::MAX;
+                                            sh(m, g[SP], 0xE0, g[T7]);
+                                            if g[V0] != g[AT] {
+                                                // Found: the current glyph (ox in fp, tile in s7, 0 unless the font's
+                                                // format [font] is 0), then copied to the accent slots.
+                                                g[T5] = lh(m, g[S2], 4);
+                                                g[V1] = lbu(m, g[S2], 0);
+                                                g[FP] = lh(m, g[S2], 6);
+                                                sh(m, g[SP], 0xF4, g[T5]);
+                                                g[T4] = lh(m, g[S2], 0xC);
+                                                g[T8] = lw(m, g[SP], 0x104);
+                                                g[S7] = 0;
+                                                sh(m, g[SP], 0xF2, g[T4]);
+                                                g[T7] = lh(m, g[S2], 0xE);
+                                                sh(m, g[SP], 0xEE, g[V0]);
+                                                sh(m, g[SP], 0xF0, g[T7]);
+                                                g[T9] = lh(m, g[S2], 0xA);
+                                                sh(m, g[SP], 0xEC, g[T9]);
+                                                g[T2] = lw(m, g[T8], 0);
+                                                if g[T2] != 0 {
+                                                    g[T9] = lh(m, g[SP], 0xF4);
+                                                    g[T8] = lh(m, g[SP], 0xF2);
+                                                    g[T2] = lh(m, g[SP], 0xF0);
+                                                    g[T3] = lh(m, g[SP], 0xEE);
+                                                    g[T6] = lh(m, g[SP], 0xEC);
+                                                    sh(m, g[SP], 0xDE, g[FP]);
+                                                    sh(m, g[SP], 0xD2, 0);
+                                                    sh(m, g[SP], 0xDC, g[T9]);
+                                                    sh(m, g[SP], 0xDA, g[T8]);
+                                                    sh(m, g[SP], 0xD8, g[T2]);
+                                                    sh(m, g[SP], 0xD6, g[T3]);
+                                                    sh(m, g[SP], 0xD4, g[T6]);
+                                                } else {
+                                                    g[S7] = lbu(m, g[S2], 1);
+                                                    g[T3] = lh(m, g[SP], 0xF4);
+                                                    g[T6] = lh(m, g[SP], 0xF2);
+                                                    g[T5] = lh(m, g[SP], 0xF0);
+                                                    g[T4] = lh(m, g[SP], 0xEE);
+                                                    g[T7] = lh(m, g[SP], 0xEC);
+                                                    sh(m, g[SP], 0xDE, g[FP]);
+                                                    sh(m, g[SP], 0xD2, g[S7]);
+                                                    sh(m, g[SP], 0xDC, g[T3]);
+                                                    sh(m, g[SP], 0xDA, g[T6]);
+                                                    sh(m, g[SP], 0xD8, g[T5]);
+                                                    sh(m, g[SP], 0xD6, g[T4]);
+                                                    sh(m, g[SP], 0xD4, g[T7]);
+                                                }
+                                            } else {
+                                                // Missing (s == -1): page -2; the current glyph copied to the accent
+                                                // slots.
+                                                g[T9] = lh(m, g[SP], 0xF4);
+                                                g[T8] = lh(m, g[SP], 0xF2);
+                                                g[T2] = lh(m, g[SP], 0xF0);
+                                                g[T3] = lh(m, g[SP], 0xEE);
+                                                g[T6] = lh(m, g[SP], 0xEC);
+                                                g[V1] = (-2i64) as u64;
+                                                sh(m, g[SP], 0xDE, g[FP]);
+                                                sh(m, g[SP], 0xD2, g[S7]);
+                                                sh(m, g[SP], 0xDC, g[T9]);
+                                                sh(m, g[SP], 0xDA, g[T8]);
+                                                sh(m, g[SP], 0xD8, g[T2]);
+                                                sh(m, g[SP], 0xD6, g[T3]);
+                                                sh(m, g[SP], 0xD4, g[T6]);
+                                            }
+                                            // The accent's page (+0xD0) and x (+0xE2); its effect, whatever its page.
+                                            g[T4] = lw(m, g[SP], 0xB4);
+                                            g[T5] = lh(m, g[SP], 0xFA);
+                                            sh(m, g[SP], 0xD0, g[V1]);
+                                            sh(m, g[SP], 0xE2, g[T5]);
+                                            if g[T4] == 0 {
+                                                g[T2] = lw(m, g[SP], 0xB8);
+                                                g[V1] = li(0x8012_0000);
+                                                if g[T2] == 0 {
+                                                    g[T8] = lw(m, g[SP], 0xB0);
+                                                    g[V1] = li(0x8012_0000);
+                                                    if g[T8] != 0 {
+                                                        // Four sides: black with the colour's alpha, four copies, the colour.
+                                                        g[V1] = addu(g[V1], 0x17B0);
+                                                        g[S0] = lw(m, g[V1], 0);
+                                                        g[T2] = li(0xFA00_0000);
+                                                        g[A2] = sll(g[FP], 16);
+                                                        g[T5] = addu(g[S0], 8);
+                                                        sw(m, g[V1], 0, g[T5]);
+                                                        sw(m, g[S0], 0, g[T2]);
+                                                        g[T9] = lbu(m, g[S6], 3);
+                                                        g[T8] = sra(g[A2], 16);
+                                                        g[A2] = g[T8];
+                                                        sw(m, g[S0], 4, g[T9]);
+                                                        g[A0] = lh(m, g[SP], 0xFA);
+                                                        g[A1] = lh(m, g[SP], 0xF8);
+                                                        g[T9] = lh(m, g[SP], 0xEC);
+                                                        g[A0] = addu(g[A0], u64::MAX);
+                                                        g[T3] = sll(g[A0], 16);
+                                                        g[T7] = lh(m, g[SP], 0xEE);
+                                                        g[T2] = lh(m, g[SP], 0xF0);
+                                                        g[T5] = lh(m, g[SP], 0xF2);
+                                                        g[A0] = sra(g[T3], 16);
+                                                        g[S4] = addu(g[A1], u64::MAX);
+                                                        g[S5] = addu(g[A1], 1);
+                                                        g[T8] = sll(g[S5], 16);
+                                                        g[T3] = sll(g[S4], 16);
+                                                        g[S4] = sra(g[T3], 16);
+                                                        g[S5] = sra(g[T8], 16);
+                                                        sw(m, g[SP], 0x20, g[S7]);
+                                                        g[A3] = lh(m, g[SP], 0xF4);
+                                                        sw(m, g[SP], 0x1C, g[T9]);
+                                                        sw(m, g[SP], 0x18, g[T7]);
+                                                        sw(m, g[SP], 0x14, g[T2]);
+                                                        sw(m, g[SP], 0x10, g[T5]);
+                                                        // The copy at (x - 1, y).
+                                                        call(imports::func_80011F38, m, ctx);
+                                                        let g = &mut ctx.gpr;
+                                                        g[A0] = lh(m, g[SP], 0xFA);
+                                                        g[T3] = lh(m, g[SP], 0xF2);
+                                                        g[T6] = lh(m, g[SP], 0xF0);
+                                                        g[T4] = lh(m, g[SP], 0xEE);
+                                                        g[T8] = lh(m, g[SP], 0xEC);
+                                                        g[A2] = sll(g[FP], 16);
+                                                        g[A0] = addu(g[A0], 1);
+                                                        g[T2] = sll(g[A0], 16);
+                                                        g[T9] = sra(g[A2], 16);
+                                                        g[A2] = g[T9];
+                                                        g[A0] = sra(g[T2], 16);
+                                                        g[A1] = lh(m, g[SP], 0xF8);
+                                                        g[A3] = lh(m, g[SP], 0xF4);
+                                                        sw(m, g[SP], 0x20, g[S7]);
+                                                        sw(m, g[SP], 0x10, g[T3]);
+                                                        sw(m, g[SP], 0x14, g[T6]);
+                                                        sw(m, g[SP], 0x18, g[T4]);
+                                                        sw(m, g[SP], 0x1C, g[T8]);
+                                                        // The copy at (x + 1, y).
+                                                        call(imports::func_80011F38, m, ctx);
+                                                        let g = &mut ctx.gpr;
+                                                        g[T7] = lh(m, g[SP], 0xF2);
+                                                        g[T9] = lh(m, g[SP], 0xF0);
+                                                        g[T3] = lh(m, g[SP], 0xEE);
+                                                        g[T6] = lh(m, g[SP], 0xEC);
+                                                        g[A1] = sll(g[S4], 16);
+                                                        g[A2] = sll(g[FP], 16);
+                                                        g[T2] = sra(g[A2], 16);
+                                                        g[T5] = sra(g[A1], 16);
+                                                        g[A1] = g[T5];
+                                                        g[A2] = g[T2];
+                                                        g[A0] = lh(m, g[SP], 0xFA);
+                                                        g[A3] = lh(m, g[SP], 0xF4);
+                                                        sw(m, g[SP], 0x20, g[S7]);
+                                                        sw(m, g[SP], 0x10, g[T7]);
+                                                        sw(m, g[SP], 0x14, g[T9]);
+                                                        sw(m, g[SP], 0x18, g[T3]);
+                                                        sw(m, g[SP], 0x1C, g[T6]);
+                                                        // The copy at (x, y - 1).
+                                                        call(imports::func_80011F38, m, ctx);
+                                                        let g = &mut ctx.gpr;
+                                                        g[T5] = lh(m, g[SP], 0xF2);
+                                                        g[T2] = lh(m, g[SP], 0xF0);
+                                                        g[T7] = lh(m, g[SP], 0xEE);
+                                                        g[T9] = lh(m, g[SP], 0xEC);
+                                                        g[A1] = sll(g[S5], 16);
+                                                        g[A2] = sll(g[FP], 16);
+                                                        g[T8] = sra(g[A2], 16);
+                                                        g[T4] = sra(g[A1], 16);
+                                                        g[A1] = g[T4];
+                                                        g[A2] = g[T8];
+                                                        g[A0] = lh(m, g[SP], 0xFA);
+                                                        g[A3] = lh(m, g[SP], 0xF4);
+                                                        sw(m, g[SP], 0x20, g[S7]);
+                                                        sw(m, g[SP], 0x10, g[T5]);
+                                                        sw(m, g[SP], 0x14, g[T2]);
+                                                        sw(m, g[SP], 0x18, g[T7]);
+                                                        sw(m, g[SP], 0x1C, g[T9]);
+                                                        // The copy at (x, y + 1).
+                                                        call(imports::func_80011F38, m, ctx);
+                                                        let g = &mut ctx.gpr;
+                                                        g[S0] = li(0x8012_0000);
+                                                        g[S0] = lw(m, g[S0], 0x17B0);
+                                                        g[AT] = li(0x8012_0000);
+                                                        g[T6] = li(0xFA00_0000);
+                                                        g[T3] = addu(g[S0], 8);
+                                                        sw(m, g[AT], 0x17B0, g[T3]);
+                                                        sw(m, g[S0], 0, g[T6]);
+                                                        g[T2] = lbu(m, g[S6], 0);
+                                                        g[T8] = lbu(m, g[S6], 3);
+                                                        g[T6] = lbu(m, g[S6], 1);
+                                                        g[T7] = sll(g[T2], 24);
+                                                        g[T9] = g[T8] | g[T7];
+                                                        g[T8] = lbu(m, g[S6], 2);
+                                                        g[T4] = sll(g[T6], 16);
+                                                        g[T5] = g[T9] | g[T4];
+                                                        g[T7] = sll(g[T8], 8);
+                                                        g[T3] = g[T5] | g[T7];
+                                                        sw(m, g[S0], 4, g[T3]);
+                                                    }
+                                                } else {
+                                                    // Shadow: black with the colour's alpha, one copy, the colour.
+                                                    g[V1] = addu(g[V1], 0x17B0);
+                                                    g[S0] = lw(m, g[V1], 0);
+                                                    g[T3] = li(0xFA00_0000);
+                                                    g[A2] = sll(g[FP], 16);
+                                                    g[T9] = addu(g[S0], 8);
+                                                    sw(m, g[V1], 0, g[T9]);
+                                                    sw(m, g[S0], 0, g[T3]);
+                                                    g[T6] = lbu(m, g[S6], 3);
+                                                    g[T9] = sra(g[A2], 16);
+                                                    g[A2] = g[T9];
+                                                    sw(m, g[S0], 4, g[T6]);
+                                                    g[A0] = lh(m, g[SP], 0xFA);
+                                                    g[A1] = lh(m, g[SP], 0xF8);
+                                                    g[T6] = lh(m, g[SP], 0xEE);
+                                                    g[A0] = addu(g[A0], 1);
+                                                    g[T5] = sll(g[A0], 16);
+                                                    g[A0] = sra(g[T5], 16);
+                                                    g[T5] = lh(m, g[SP], 0xEC);
+                                                    g[T7] = lh(m, g[SP], 0xF0);
+                                                    g[T3] = lh(m, g[SP], 0xF2);
+                                                    g[A1] = addu(g[A1], 1);
+                                                    g[T8] = sll(g[A1], 16);
+                                                    g[A1] = sra(g[T8], 16);
+                                                    sw(m, g[SP], 0x20, g[S7]);
+                                                    g[A3] = lh(m, g[SP], 0xF4);
+                                                    sw(m, g[SP], 0x18, g[T6]);
+                                                    sw(m, g[SP], 0x1C, g[T5]);
+                                                    sw(m, g[SP], 0x14, g[T7]);
+                                                    sw(m, g[SP], 0x10, g[T3]);
+                                                    // The copy at (x + 1, y + 1).
+                                                    call(imports::func_80011F38, m, ctx);
+                                                    let g = &mut ctx.gpr;
+                                                    g[V1] = li(0x8012_17B0);
+                                                    g[S0] = lw(m, g[V1], 0);
+                                                    g[T8] = li(0xFA00_0000);
+                                                    g[T4] = addu(g[S0], 8);
+                                                    sw(m, g[V1], 0, g[T4]);
+                                                    sw(m, g[S0], 0, g[T8]);
+                                                    g[T7] = lbu(m, g[S6], 0);
+                                                    g[T9] = lbu(m, g[S6], 3);
+                                                    g[T8] = lbu(m, g[S6], 1);
+                                                    g[T6] = sll(g[T7], 24);
+                                                    g[T5] = g[T9] | g[T6];
+                                                    g[T9] = lbu(m, g[S6], 2);
+                                                    g[T2] = sll(g[T8], 16);
+                                                    g[T3] = g[T5] | g[T2];
+                                                    g[T6] = sll(g[T9], 8);
+                                                    g[T4] = g[T3] | g[T6];
+                                                    sw(m, g[S0], 4, g[T4]);
+                                                }
+                                            } else {
+                                                // Outline: black with the colour's alpha, eight copies, the colour.
+                                                g[V1] = li(0x8012_17B0);
+                                                g[S0] = lw(m, g[V1], 0);
+                                                g[T9] = li(0xFA00_0000);
+                                                g[A2] = sll(g[FP], 16);
+                                                g[T7] = addu(g[S0], 8);
+                                                sw(m, g[V1], 0, g[T7]);
+                                                sw(m, g[S0], 0, g[T9]);
+                                                g[T2] = lbu(m, g[S6], 3);
+                                                sw(m, g[S0], 4, g[T2]);
+                                                g[S3] = lh(m, g[SP], 0xFA);
+                                                g[T4] = lh(m, g[SP], 0xF8);
+                                                g[T6] = lh(m, g[SP], 0xF0);
+                                                g[S3] = addu(g[S3], u64::MAX);
+                                                g[T3] = sll(g[S3], 16);
+                                                g[S3] = sra(g[T3], 16);
+                                                g[S4] = addu(g[T4], u64::MAX);
+                                                g[T7] = sll(g[S4], 16);
+                                                g[A0] = sll(g[S3], 16);
+                                                g[T5] = sra(g[A0], 16);
+                                                g[S4] = sra(g[T7], 16);
+                                                g[A0] = g[T5];
+                                                g[T5] = lh(m, g[SP], 0xEE);
+                                                g[T7] = lh(m, g[SP], 0xEC);
+                                                g[T3] = lh(m, g[SP], 0xF2);
+                                                g[A1] = sll(g[S4], 16);
+                                                g[S5] = addu(g[T4], 1);
+                                                g[T9] = sll(g[S5], 16);
+                                                g[T8] = sra(g[A1], 16);
+                                                g[T2] = sra(g[A2], 16);
+                                                g[A2] = g[T2];
+                                                g[A1] = g[T8];
+                                                g[S5] = sra(g[T9], 16);
+                                                sw(m, g[SP], 0x20, g[S7]);
+                                                g[A3] = lh(m, g[SP], 0xF4);
+                                                sw(m, g[SP], 0x14, g[T6]);
+                                                sw(m, g[SP], 0x18, g[T5]);
+                                                sw(m, g[SP], 0x1C, g[T7]);
+                                                sw(m, g[SP], 0x10, g[T3]);
+                                                // The copy at (x - 1, y - 1).
+                                                call(imports::func_80011F38, m, ctx);
+                                                let g = &mut ctx.gpr;
+                                                g[S1] = lh(m, g[SP], 0xFA);
+                                                g[T4] = lh(m, g[SP], 0xF2);
+                                                g[T9] = lh(m, g[SP], 0xF0);
+                                                g[S1] = addu(g[S1], 1);
+                                                g[T2] = sll(g[S1], 16);
+                                                g[S1] = sra(g[T2], 16);
+                                                g[T2] = lh(m, g[SP], 0xEC);
+                                                g[T8] = lh(m, g[SP], 0xEE);
+                                                g[A0] = sll(g[S1], 16);
+                                                g[A1] = sll(g[S5], 16);
+                                                g[A2] = sll(g[FP], 16);
+                                                g[T7] = sra(g[A2], 16);
+                                                g[T5] = sra(g[A1], 16);
+                                                g[T6] = sra(g[A0], 16);
+                                                g[A0] = g[T6];
+                                                g[A1] = g[T5];
+                                                g[A2] = g[T7];
+                                                g[A3] = lh(m, g[SP], 0xF4);
+                                                sw(m, g[SP], 0x20, g[S7]);
+                                                sw(m, g[SP], 0x10, g[T4]);
+                                                sw(m, g[SP], 0x14, g[T9]);
+                                                sw(m, g[SP], 0x1C, g[T2]);
+                                                sw(m, g[SP], 0x18, g[T8]);
+                                                // The copy at (x + 1, y + 1).
+                                                call(imports::func_80011F38, m, ctx);
+                                                let g = &mut ctx.gpr;
+                                                g[T7] = lh(m, g[SP], 0xF2);
+                                                g[T4] = lh(m, g[SP], 0xF0);
+                                                g[T9] = lh(m, g[SP], 0xEE);
+                                                g[T8] = lh(m, g[SP], 0xEC);
+                                                g[A0] = sll(g[S1], 16);
+                                                g[A1] = sll(g[S4], 16);
+                                                g[A2] = sll(g[FP], 16);
+                                                g[T5] = sra(g[A2], 16);
+                                                g[T6] = sra(g[A1], 16);
+                                                g[T3] = sra(g[A0], 16);
+                                                g[A0] = g[T3];
+                                                g[A1] = g[T6];
+                                                g[A2] = g[T5];
+                                                g[A3] = lh(m, g[SP], 0xF4);
+                                                sw(m, g[SP], 0x20, g[S7]);
+                                                sw(m, g[SP], 0x10, g[T7]);
+                                                sw(m, g[SP], 0x14, g[T4]);
+                                                sw(m, g[SP], 0x18, g[T9]);
+                                                sw(m, g[SP], 0x1C, g[T8]);
+                                                // The copy at (x + 1, y - 1).
+                                                call(imports::func_80011F38, m, ctx);
+                                                let g = &mut ctx.gpr;
+                                                g[T5] = lh(m, g[SP], 0xF2);
+                                                g[T7] = lh(m, g[SP], 0xF0);
+                                                g[T4] = lh(m, g[SP], 0xEE);
+                                                g[T9] = lh(m, g[SP], 0xEC);
+                                                g[A0] = sll(g[S3], 16);
+                                                g[A1] = sll(g[S5], 16);
+                                                g[A2] = sll(g[FP], 16);
+                                                g[T6] = sra(g[A2], 16);
+                                                g[T3] = sra(g[A1], 16);
+                                                g[T2] = sra(g[A0], 16);
+                                                g[A0] = g[T2];
+                                                g[A1] = g[T3];
+                                                g[A2] = g[T6];
+                                                g[A3] = lh(m, g[SP], 0xF4);
+                                                sw(m, g[SP], 0x20, g[S7]);
+                                                sw(m, g[SP], 0x10, g[T5]);
+                                                sw(m, g[SP], 0x14, g[T7]);
+                                                sw(m, g[SP], 0x18, g[T4]);
+                                                sw(m, g[SP], 0x1C, g[T9]);
+                                                // The copy at (x - 1, y + 1).
+                                                call(imports::func_80011F38, m, ctx);
+                                                let g = &mut ctx.gpr;
+                                                g[T3] = lh(m, g[SP], 0xF2);
+                                                g[T6] = lh(m, g[SP], 0xF0);
+                                                g[T5] = lh(m, g[SP], 0xEE);
+                                                g[T7] = lh(m, g[SP], 0xEC);
+                                                g[A0] = sll(g[S3], 16);
+                                                g[A2] = sll(g[FP], 16);
+                                                g[T2] = sra(g[A2], 16);
+                                                g[T8] = sra(g[A0], 16);
+                                                g[A0] = g[T8];
+                                                g[A2] = g[T2];
+                                                g[A1] = lh(m, g[SP], 0xF8);
+                                                g[A3] = lh(m, g[SP], 0xF4);
+                                                sw(m, g[SP], 0x20, g[S7]);
+                                                sw(m, g[SP], 0x10, g[T3]);
+                                                sw(m, g[SP], 0x14, g[T6]);
+                                                sw(m, g[SP], 0x18, g[T5]);
+                                                sw(m, g[SP], 0x1C, g[T7]);
+                                                // The copy at (x - 1, y).
+                                                call(imports::func_80011F38, m, ctx);
+                                                let g = &mut ctx.gpr;
+                                                g[T8] = lh(m, g[SP], 0xF2);
+                                                g[T2] = lh(m, g[SP], 0xF0);
+                                                g[T3] = lh(m, g[SP], 0xEE);
+                                                g[T6] = lh(m, g[SP], 0xEC);
+                                                g[A0] = sll(g[S1], 16);
+                                                g[A2] = sll(g[FP], 16);
+                                                g[T9] = sra(g[A2], 16);
+                                                g[T4] = sra(g[A0], 16);
+                                                g[A0] = g[T4];
+                                                g[A2] = g[T9];
+                                                g[A1] = lh(m, g[SP], 0xF8);
+                                                g[A3] = lh(m, g[SP], 0xF4);
+                                                sw(m, g[SP], 0x20, g[S7]);
+                                                sw(m, g[SP], 0x10, g[T8]);
+                                                sw(m, g[SP], 0x14, g[T2]);
+                                                sw(m, g[SP], 0x18, g[T3]);
+                                                sw(m, g[SP], 0x1C, g[T6]);
+                                                // The copy at (x + 1, y).
+                                                call(imports::func_80011F38, m, ctx);
+                                                let g = &mut ctx.gpr;
+                                                g[T4] = lh(m, g[SP], 0xF2);
+                                                g[T9] = lh(m, g[SP], 0xF0);
+                                                g[T8] = lh(m, g[SP], 0xEE);
+                                                g[T2] = lh(m, g[SP], 0xEC);
+                                                g[A1] = sll(g[S4], 16);
+                                                g[A2] = sll(g[FP], 16);
+                                                g[T7] = sra(g[A2], 16);
+                                                g[T5] = sra(g[A1], 16);
+                                                g[A1] = g[T5];
+                                                g[A2] = g[T7];
+                                                g[A0] = lh(m, g[SP], 0xFA);
+                                                g[A3] = lh(m, g[SP], 0xF4);
+                                                sw(m, g[SP], 0x20, g[S7]);
+                                                sw(m, g[SP], 0x10, g[T4]);
+                                                sw(m, g[SP], 0x14, g[T9]);
+                                                sw(m, g[SP], 0x18, g[T8]);
+                                                sw(m, g[SP], 0x1C, g[T2]);
+                                                // The copy at (x, y - 1).
+                                                call(imports::func_80011F38, m, ctx);
+                                                let g = &mut ctx.gpr;
+                                                g[T5] = lh(m, g[SP], 0xF2);
+                                                g[T7] = lh(m, g[SP], 0xF0);
+                                                g[T4] = lh(m, g[SP], 0xEE);
+                                                g[T9] = lh(m, g[SP], 0xEC);
+                                                g[A1] = sll(g[S5], 16);
+                                                g[A2] = sll(g[FP], 16);
+                                                g[T6] = sra(g[A2], 16);
+                                                g[T3] = sra(g[A1], 16);
+                                                g[A1] = g[T3];
+                                                g[A2] = g[T6];
+                                                g[A0] = lh(m, g[SP], 0xFA);
+                                                g[A3] = lh(m, g[SP], 0xF4);
+                                                sw(m, g[SP], 0x20, g[S7]);
+                                                sw(m, g[SP], 0x10, g[T5]);
+                                                sw(m, g[SP], 0x14, g[T7]);
+                                                sw(m, g[SP], 0x18, g[T4]);
+                                                sw(m, g[SP], 0x1C, g[T9]);
+                                                // The copy at (x, y + 1).
+                                                call(imports::func_80011F38, m, ctx);
+                                                let g = &mut ctx.gpr;
+                                                g[V1] = li(0x8012_17B0);
+                                                g[S0] = lw(m, g[V1], 0);
+                                                g[T2] = li(0xFA00_0000);
+                                                g[T8] = addu(g[S0], 8);
+                                                sw(m, g[V1], 0, g[T8]);
+                                                sw(m, g[S0], 0, g[T2]);
+                                                g[T7] = lbu(m, g[S6], 0);
+                                                g[T6] = lbu(m, g[S6], 3);
+                                                g[T2] = lbu(m, g[S6], 1);
+                                                g[T4] = sll(g[T7], 24);
+                                                g[T9] = g[T6] | g[T4];
+                                                g[T6] = lbu(m, g[S6], 2);
+                                                g[T3] = sll(g[T2], 16);
+                                                g[T5] = g[T9] | g[T3];
+                                                g[T4] = sll(g[T6], 8);
+                                                g[T8] = g[T5] | g[T4];
+                                                sw(m, g[S0], 4, g[T8]);
+                                            }
+                                            let g = &mut ctx.gpr;
+                                            // d: c = d; d == 0xFF gives c = 0 and the accent's advance.
+                                            g[T6] = lw(m, g[SP], 0x5C);
+                                            g[AT] = 0xFF;
+                                            g[A0] = lbu(m, g[T6], 1);
+                                            if g[A0] != g[AT] {
+                                                g[AT] = 0xFF;
+                                                break 'b_800135E0;
+                                            }
+                                            g[T9] = lh(m, g[S2], 2);
+                                            sh(m, g[SP], 0xE8, g[T9]);
+                                        }
+                                        let g = &mut ctx.gpr;
+                                        g[AT] = 0xFF;
+                                    }
+                                    let g = &mut ctx.gpr;
+                                    if g[A0] == g[AT] {
+                                        g[A0] = 0;
+                                    }
+                                }
+                            }
+                        }
+                        let g = &mut ctx.gpr;
+                        // The character a0 (0: none): lowercase folded to uppercase if the font's
+                        // last character is below 'a'; with the glyph table and first <= a0 <=
+                        // last, s2 = its record. v1 = its page (-2: none or missing), a = its
+                        // advance (0 out of range).
+                        'b_800136D4: {
+                            if g[A0] != 0 {
+                                g[T2] = lw(m, g[SP], 0x104);
+                                g[AT] = slt(g[A0], 0x61);
+                                g[A2] = lw(m, g[T2], 0x5C);
+                                if g[AT] == 0 {
+                                    g[AT] = slt(g[A0], 0x7B);
+                                    if g[AT] != 0 {
+                                        g[T8] = lbu(m, g[T2], 0x5B);
+                                        g[V1] = addu(g[A0], (-0x20i64) as u64);
+                                        g[AT] = slt(g[T8], 0x61);
+                                        if g[AT] != 0 {
+                                            g[A0] = g[V1] & 0xFF;
+                                        }
+                                    }
+                                }
+                                'b_800136D0: {
+                                    g[T7] = lw(m, g[SP], 0x104);
+                                    if g[A2] != 0 {
+                                        g[A1] = lbu(m, g[T7], 0x5A);
+                                        g[AT] = slt(g[A0], g[A1]);
+                                        if g[AT] != 0 {
+                                            g[V1] = (-2i64) as u64;
+                                            break 'b_800136D0;
+                                        }
+                                        g[T3] = lbu(m, g[T7], 0x5B);
+                                        g[V1] = subu(g[A0], g[A1]);
+                                        g[T6] = sll(g[V1], 4);
+                                        g[AT] = slt(g[T3], g[A0]);
+                                        g[S2] = addu(g[A2], g[T6]);
+                                        if g[AT] == 0 {
+                                            g[V0] = lh(m, g[S2], 8);
+                                            g[AT] = u64::MAX;
+                                            if g[V0] != g[AT] {
+                                                g[T9] = lh(m, g[S2], 4);
+                                                g[V1] = lbu(m, g[S2], 0);
+                                                g[FP] = lh(m, g[S2], 6);
+                                                sh(m, g[SP], 0xF4, g[T9]);
+                                                g[T4] = lh(m, g[S2], 0xC);
+                                                g[T5] = lw(m, g[SP], 0x104);
+                                                g[S7] = 0;
+                                                sh(m, g[SP], 0xF2, g[T4]);
+                                                g[T2] = lh(m, g[S2], 0xE);
+                                                sh(m, g[SP], 0xEE, g[V0]);
+                                                sh(m, g[SP], 0xF0, g[T2]);
+                                                g[T8] = lh(m, g[S2], 0xA);
+                                                sh(m, g[SP], 0xEC, g[T8]);
+                                                g[T7] = lw(m, g[T5], 0);
+                                                if g[T7] == 0 {
+                                                    g[S7] = lbu(m, g[S2], 1);
+                                                }
+                                            } else {
+                                                g[V1] = (-2i64) as u64;
+                                            }
+                                            g[T3] = lh(m, g[S2], 2);
+                                            sh(m, g[SP], 0xE8, g[T3]);
+                                            break 'b_800136D4;
+                                        }
+                                    }
+                                    g[V1] = (-2i64) as u64;
+                                }
+                                sh(m, g[SP], 0xE8, 0);
+                            } else {
+                                g[V1] = (-2i64) as u64;
+                            }
+                        }
+                        // Drawn if a0 != 0 and v1 == p (QUIRK: a missing glyph's -2 matches p ==
+                        // -2, drawing the current glyph): the effect, then the glyph.
+                        if g[A0] == 0 {
+                            g[T2] = lh(m, g[SP], 0xD0);
+                        } else {
+                            g[T6] = lh(m, g[SP], 0x10A);
+                            g[T9] = lw(m, g[SP], 0xB4);
+                            if g[V1] != g[T6] {
+                                g[T2] = lh(m, g[SP], 0xD0);
+                            } else {
+                                g[V1] = li(0x8012_0000);
+                                if g[T9] == 0 {
+                                    g[T2] = lw(m, g[SP], 0xB8);
+                                    g[V1] = li(0x8012_0000);
+                                    if g[T2] == 0 {
+                                        g[T4] = lw(m, g[SP], 0xB0);
+                                        g[V1] = li(0x8012_0000);
+                                        if g[T4] != 0 {
+                                            // Four sides: black with the colour's alpha, four copies, the colour.
+                                            g[V1] = addu(g[V1], 0x17B0);
+                                            g[S0] = lw(m, g[V1], 0);
+                                            g[A1] = lh(m, g[SP], 0xF8);
+                                            g[T2] = li(0xFA00_0000);
+                                            g[T7] = addu(g[S0], 8);
+                                            sw(m, g[V1], 0, g[T7]);
+                                            sw(m, g[S0], 0, g[T2]);
+                                            g[T9] = lbu(m, g[S6], 3);
+                                            g[A2] = sll(g[FP], 16);
+                                            g[T4] = sra(g[A2], 16);
+                                            sw(m, g[S0], 4, g[T9]);
+                                            g[T8] = lh(m, g[SP], 0xFA);
+                                            g[T2] = lh(m, g[SP], 0xF0);
+                                            g[T9] = lh(m, g[SP], 0xEC);
+                                            g[A0] = addu(g[T8], u64::MAX);
+                                            g[T5] = sll(g[A0], 16);
+                                            g[T3] = lh(m, g[SP], 0xEE);
+                                            g[T7] = lh(m, g[SP], 0xF2);
+                                            g[A0] = sra(g[T5], 16);
+                                            g[A2] = g[T4];
+                                            g[S4] = addu(g[A1], u64::MAX);
+                                            g[S5] = addu(g[A1], 1);
+                                            g[S1] = addu(g[T8], 1);
+                                            sw(m, g[SP], 0x14, g[T2]);
+                                            g[T2] = sll(g[S5], 16);
+                                            g[T4] = sll(g[S1], 16);
+                                            g[T5] = sll(g[S4], 16);
+                                            g[S4] = sra(g[T5], 16);
+                                            g[S1] = sra(g[T4], 16);
+                                            g[S5] = sra(g[T2], 16);
+                                            sw(m, g[SP], 0x20, g[S7]);
+                                            g[A3] = lh(m, g[SP], 0xF4);
+                                            sw(m, g[SP], 0x1C, g[T9]);
+                                            sw(m, g[SP], 0x18, g[T3]);
+                                            sw(m, g[SP], 0x10, g[T7]);
+                                            // The copy at (x - 1, y).
+                                            call(imports::func_80011F38, m, ctx);
+                                            let g = &mut ctx.gpr;
+                                            g[T6] = lh(m, g[SP], 0xF2);
+                                            g[T8] = lh(m, g[SP], 0xF0);
+                                            g[T4] = lh(m, g[SP], 0xEE);
+                                            g[T7] = lh(m, g[SP], 0xEC);
+                                            g[A0] = sll(g[S1], 16);
+                                            g[A2] = sll(g[FP], 16);
+                                            g[T5] = sra(g[A2], 16);
+                                            g[T9] = sra(g[A0], 16);
+                                            g[A0] = g[T9];
+                                            g[A2] = g[T5];
+                                            g[A1] = lh(m, g[SP], 0xF8);
+                                            g[A3] = lh(m, g[SP], 0xF4);
+                                            sw(m, g[SP], 0x20, g[S7]);
+                                            sw(m, g[SP], 0x10, g[T6]);
+                                            sw(m, g[SP], 0x14, g[T8]);
+                                            sw(m, g[SP], 0x18, g[T4]);
+                                            sw(m, g[SP], 0x1C, g[T7]);
+                                            // The copy at (x + 1, y).
+                                            call(imports::func_80011F38, m, ctx);
+                                            let g = &mut ctx.gpr;
+                                            g[T9] = lh(m, g[SP], 0xF2);
+                                            g[T5] = lh(m, g[SP], 0xF0);
+                                            g[T6] = lh(m, g[SP], 0xEE);
+                                            g[T8] = lh(m, g[SP], 0xEC);
+                                            g[A1] = sll(g[S4], 16);
+                                            g[A2] = sll(g[FP], 16);
+                                            g[T3] = sra(g[A2], 16);
+                                            g[T2] = sra(g[A1], 16);
+                                            g[A1] = g[T2];
+                                            g[A2] = g[T3];
+                                            g[A0] = lh(m, g[SP], 0xFA);
+                                            g[A3] = lh(m, g[SP], 0xF4);
+                                            sw(m, g[SP], 0x20, g[S7]);
+                                            sw(m, g[SP], 0x10, g[T9]);
+                                            sw(m, g[SP], 0x14, g[T5]);
+                                            sw(m, g[SP], 0x18, g[T6]);
+                                            sw(m, g[SP], 0x1C, g[T8]);
+                                            // The copy at (x, y - 1).
+                                            call(imports::func_80011F38, m, ctx);
+                                            let g = &mut ctx.gpr;
+                                            g[T2] = lh(m, g[SP], 0xF2);
+                                            g[T3] = lh(m, g[SP], 0xF0);
+                                            g[T9] = lh(m, g[SP], 0xEE);
+                                            g[T5] = lh(m, g[SP], 0xEC);
+                                            g[A1] = sll(g[S5], 16);
+                                            g[A2] = sll(g[FP], 16);
+                                            g[T7] = sra(g[A2], 16);
+                                            g[T4] = sra(g[A1], 16);
+                                            g[A1] = g[T4];
+                                            g[A2] = g[T7];
+                                            g[A0] = lh(m, g[SP], 0xFA);
+                                            g[A3] = lh(m, g[SP], 0xF4);
+                                            sw(m, g[SP], 0x20, g[S7]);
+                                            sw(m, g[SP], 0x10, g[T2]);
+                                            sw(m, g[SP], 0x14, g[T3]);
+                                            sw(m, g[SP], 0x18, g[T9]);
+                                            sw(m, g[SP], 0x1C, g[T5]);
+                                            // The copy at (x, y + 1).
+                                            call(imports::func_80011F38, m, ctx);
+                                            let g = &mut ctx.gpr;
+                                            g[V1] = li(0x8012_17B0);
+                                            g[S0] = lw(m, g[V1], 0);
+                                            g[T8] = li(0xFA00_0000);
+                                            g[T6] = addu(g[S0], 8);
+                                            sw(m, g[V1], 0, g[T6]);
+                                            sw(m, g[S0], 0, g[T8]);
+                                            g[T3] = lbu(m, g[S6], 0);
+                                            g[T7] = lbu(m, g[S6], 3);
+                                            g[T8] = lbu(m, g[S6], 1);
+                                            g[T9] = sll(g[T3], 24);
+                                            g[T5] = g[T7] | g[T9];
+                                            g[T7] = lbu(m, g[S6], 2);
+                                            g[T4] = sll(g[T8], 16);
+                                            g[T2] = g[T5] | g[T4];
+                                            g[T9] = sll(g[T7], 8);
+                                            g[T6] = g[T2] | g[T9];
+                                            sw(m, g[S0], 4, g[T6]);
+                                        }
+                                    } else {
+                                        // Shadow: black with the colour's alpha, one copy, the colour.
+                                        g[V1] = addu(g[V1], 0x17B0);
+                                        g[S0] = lw(m, g[V1], 0);
+                                        g[T8] = li(0xFA00_0000);
+                                        g[A2] = sll(g[FP], 16);
+                                        g[T9] = addu(g[S0], 8);
+                                        sw(m, g[V1], 0, g[T9]);
+                                        sw(m, g[S0], 0, g[T8]);
+                                        g[T5] = lbu(m, g[S6], 3);
+                                        g[T9] = sra(g[A2], 16);
+                                        g[A2] = g[T9];
+                                        sw(m, g[S0], 4, g[T5]);
+                                        g[A0] = lh(m, g[SP], 0xFA);
+                                        g[A1] = lh(m, g[SP], 0xF8);
+                                        g[T5] = lh(m, g[SP], 0xEE);
+                                        g[A0] = addu(g[A0], 1);
+                                        g[T7] = sll(g[A0], 16);
+                                        g[A0] = sra(g[T7], 16);
+                                        g[T7] = lh(m, g[SP], 0xEC);
+                                        g[T3] = lh(m, g[SP], 0xF0);
+                                        g[T8] = lh(m, g[SP], 0xF2);
+                                        g[A1] = addu(g[A1], 1);
+                                        g[T4] = sll(g[A1], 16);
+                                        g[A1] = sra(g[T4], 16);
+                                        sw(m, g[SP], 0x20, g[S7]);
+                                        g[A3] = lh(m, g[SP], 0xF4);
+                                        sw(m, g[SP], 0x18, g[T5]);
+                                        sw(m, g[SP], 0x1C, g[T7]);
+                                        sw(m, g[SP], 0x14, g[T3]);
+                                        sw(m, g[SP], 0x10, g[T8]);
+                                        // The copy at (x + 1, y + 1).
+                                        call(imports::func_80011F38, m, ctx);
+                                        let g = &mut ctx.gpr;
+                                        g[V1] = li(0x8012_17B0);
+                                        g[S0] = lw(m, g[V1], 0);
+                                        g[T4] = li(0xFA00_0000);
+                                        g[T6] = addu(g[S0], 8);
+                                        sw(m, g[V1], 0, g[T6]);
+                                        sw(m, g[S0], 0, g[T4]);
+                                        g[T3] = lbu(m, g[S6], 0);
+                                        g[T9] = lbu(m, g[S6], 3);
+                                        g[T4] = lbu(m, g[S6], 1);
+                                        g[T5] = sll(g[T3], 24);
+                                        g[T7] = g[T9] | g[T5];
+                                        g[T9] = lbu(m, g[S6], 2);
+                                        g[T2] = sll(g[T4], 16);
+                                        g[T8] = g[T7] | g[T2];
+                                        g[T5] = sll(g[T9], 8);
+                                        g[T6] = g[T8] | g[T5];
+                                        sw(m, g[S0], 4, g[T6]);
+                                    }
+                                } else {
+                                    // Outline: black with the colour's alpha, eight copies, the colour.
+                                    g[V1] = addu(g[V1], 0x17B0);
+                                    g[S0] = lw(m, g[V1], 0);
+                                    g[T0] = lh(m, g[SP], 0xF8);
+                                    g[T1] = lh(m, g[SP], 0xFA);
+                                    g[T4] = addu(g[S0], 8);
+                                    sw(m, g[V1], 0, g[T4]);
+                                    g[T2] = li(0xFA00_0000);
+                                    sw(m, g[S0], 0, g[T2]);
+                                    g[T5] = lbu(m, g[S6], 3);
+                                    g[S3] = addu(g[T1], u64::MAX);
+                                    g[T7] = sll(g[S3], 16);
+                                    sw(m, g[S0], 4, g[T5]);
+                                    g[S4] = addu(g[T0], u64::MAX);
+                                    g[T9] = sll(g[S4], 16);
+                                    g[S3] = sra(g[T7], 16);
+                                    g[A0] = sll(g[S3], 16);
+                                    g[S4] = sra(g[T9], 16);
+                                    g[A1] = sll(g[S4], 16);
+                                    g[T6] = sra(g[A0], 16);
+                                    g[A0] = g[T6];
+                                    g[T2] = sra(g[A1], 16);
+                                    g[T6] = lh(m, g[SP], 0xEC);
+                                    g[T7] = lh(m, g[SP], 0xF0);
+                                    g[T3] = lh(m, g[SP], 0xEE);
+                                    g[T5] = lh(m, g[SP], 0xF2);
+                                    g[A1] = g[T2];
+                                    g[A2] = sll(g[FP], 16);
+                                    g[S5] = addu(g[T0], 1);
+                                    g[S1] = addu(g[T1], 1);
+                                    g[T9] = sll(g[S1], 16);
+                                    g[T2] = sll(g[S5], 16);
+                                    g[T8] = sra(g[A2], 16);
+                                    g[A2] = g[T8];
+                                    g[S5] = sra(g[T2], 16);
+                                    g[S1] = sra(g[T9], 16);
+                                    sw(m, g[SP], 0x20, g[S7]);
+                                    g[A3] = lh(m, g[SP], 0xF4);
+                                    sw(m, g[SP], 0x1C, g[T6]);
+                                    sw(m, g[SP], 0x14, g[T7]);
+                                    sw(m, g[SP], 0x18, g[T3]);
+                                    sw(m, g[SP], 0x10, g[T5]);
+                                    // The copy at (x - 1, y - 1).
+                                    call(imports::func_80011F38, m, ctx);
+                                    let g = &mut ctx.gpr;
+                                    g[T6] = lh(m, g[SP], 0xF2);
+                                    g[T9] = lh(m, g[SP], 0xF0);
+                                    g[T4] = lh(m, g[SP], 0xEE);
+                                    g[T2] = lh(m, g[SP], 0xEC);
+                                    g[A0] = sll(g[S1], 16);
+                                    g[A1] = sll(g[S5], 16);
+                                    g[A2] = sll(g[FP], 16);
+                                    g[T3] = sra(g[A2], 16);
+                                    g[T7] = sra(g[A1], 16);
+                                    g[T5] = sra(g[A0], 16);
+                                    g[A0] = g[T5];
+                                    g[A1] = g[T7];
+                                    g[A2] = g[T3];
+                                    g[A3] = lh(m, g[SP], 0xF4);
+                                    sw(m, g[SP], 0x20, g[S7]);
+                                    sw(m, g[SP], 0x10, g[T6]);
+                                    sw(m, g[SP], 0x14, g[T9]);
+                                    sw(m, g[SP], 0x18, g[T4]);
+                                    sw(m, g[SP], 0x1C, g[T2]);
+                                    // The copy at (x + 1, y + 1).
+                                    call(imports::func_80011F38, m, ctx);
+                                    let g = &mut ctx.gpr;
+                                    g[T3] = lh(m, g[SP], 0xF2);
+                                    g[T6] = lh(m, g[SP], 0xF0);
+                                    g[T9] = lh(m, g[SP], 0xEE);
+                                    g[T4] = lh(m, g[SP], 0xEC);
+                                    g[A0] = sll(g[S1], 16);
+                                    g[A1] = sll(g[S4], 16);
+                                    g[A2] = sll(g[FP], 16);
+                                    g[T7] = sra(g[A2], 16);
+                                    g[T5] = sra(g[A1], 16);
+                                    g[T8] = sra(g[A0], 16);
+                                    g[A0] = g[T8];
+                                    g[A1] = g[T5];
+                                    g[A2] = g[T7];
+                                    g[A3] = lh(m, g[SP], 0xF4);
+                                    sw(m, g[SP], 0x20, g[S7]);
+                                    sw(m, g[SP], 0x10, g[T3]);
+                                    sw(m, g[SP], 0x14, g[T6]);
+                                    sw(m, g[SP], 0x18, g[T9]);
+                                    sw(m, g[SP], 0x1C, g[T4]);
+                                    // The copy at (x + 1, y - 1).
+                                    call(imports::func_80011F38, m, ctx);
+                                    let g = &mut ctx.gpr;
+                                    g[T7] = lh(m, g[SP], 0xF2);
+                                    g[T3] = lh(m, g[SP], 0xF0);
+                                    g[T6] = lh(m, g[SP], 0xEE);
+                                    g[T9] = lh(m, g[SP], 0xEC);
+                                    g[A0] = sll(g[S3], 16);
+                                    g[A1] = sll(g[S5], 16);
+                                    g[A2] = sll(g[FP], 16);
+                                    g[T5] = sra(g[A2], 16);
+                                    g[T8] = sra(g[A1], 16);
+                                    g[T2] = sra(g[A0], 16);
+                                    g[A0] = g[T2];
+                                    g[A1] = g[T8];
+                                    g[A2] = g[T5];
+                                    g[A3] = lh(m, g[SP], 0xF4);
+                                    sw(m, g[SP], 0x20, g[S7]);
+                                    sw(m, g[SP], 0x10, g[T7]);
+                                    sw(m, g[SP], 0x14, g[T3]);
+                                    sw(m, g[SP], 0x18, g[T6]);
+                                    sw(m, g[SP], 0x1C, g[T9]);
+                                    // The copy at (x - 1, y + 1).
+                                    call(imports::func_80011F38, m, ctx);
+                                    let g = &mut ctx.gpr;
+                                    g[T8] = lh(m, g[SP], 0xF2);
+                                    g[T5] = lh(m, g[SP], 0xF0);
+                                    g[T7] = lh(m, g[SP], 0xEE);
+                                    g[T3] = lh(m, g[SP], 0xEC);
+                                    g[A0] = sll(g[S3], 16);
+                                    g[A2] = sll(g[FP], 16);
+                                    g[T2] = sra(g[A2], 16);
+                                    g[T4] = sra(g[A0], 16);
+                                    g[A0] = g[T4];
+                                    g[A2] = g[T2];
+                                    g[A1] = lh(m, g[SP], 0xF8);
+                                    g[A3] = lh(m, g[SP], 0xF4);
+                                    sw(m, g[SP], 0x20, g[S7]);
+                                    sw(m, g[SP], 0x10, g[T8]);
+                                    sw(m, g[SP], 0x14, g[T5]);
+                                    sw(m, g[SP], 0x18, g[T7]);
+                                    sw(m, g[SP], 0x1C, g[T3]);
+                                    // The copy at (x - 1, y).
+                                    call(imports::func_80011F38, m, ctx);
+                                    let g = &mut ctx.gpr;
+                                    g[T4] = lh(m, g[SP], 0xF2);
+                                    g[T2] = lh(m, g[SP], 0xF0);
+                                    g[T8] = lh(m, g[SP], 0xEE);
+                                    g[T5] = lh(m, g[SP], 0xEC);
+                                    g[A0] = sll(g[S1], 16);
+                                    g[A2] = sll(g[FP], 16);
+                                    g[T9] = sra(g[A2], 16);
+                                    g[T6] = sra(g[A0], 16);
+                                    g[A0] = g[T6];
+                                    g[A2] = g[T9];
+                                    g[A1] = lh(m, g[SP], 0xF8);
+                                    g[A3] = lh(m, g[SP], 0xF4);
+                                    sw(m, g[SP], 0x20, g[S7]);
+                                    sw(m, g[SP], 0x10, g[T4]);
+                                    sw(m, g[SP], 0x14, g[T2]);
+                                    sw(m, g[SP], 0x18, g[T8]);
+                                    sw(m, g[SP], 0x1C, g[T5]);
+                                    // The copy at (x + 1, y).
+                                    call(imports::func_80011F38, m, ctx);
+                                    let g = &mut ctx.gpr;
+                                    g[T6] = lh(m, g[SP], 0xF2);
+                                    g[T9] = lh(m, g[SP], 0xF0);
+                                    g[T4] = lh(m, g[SP], 0xEE);
+                                    g[T2] = lh(m, g[SP], 0xEC);
+                                    g[A1] = sll(g[S4], 16);
+                                    g[A2] = sll(g[FP], 16);
+                                    g[T3] = sra(g[A2], 16);
+                                    g[T7] = sra(g[A1], 16);
+                                    g[A1] = g[T7];
+                                    g[A2] = g[T3];
+                                    g[A0] = lh(m, g[SP], 0xFA);
+                                    g[A3] = lh(m, g[SP], 0xF4);
+                                    sw(m, g[SP], 0x20, g[S7]);
+                                    sw(m, g[SP], 0x10, g[T6]);
+                                    sw(m, g[SP], 0x14, g[T9]);
+                                    sw(m, g[SP], 0x18, g[T4]);
+                                    sw(m, g[SP], 0x1C, g[T2]);
+                                    // The copy at (x, y - 1).
+                                    call(imports::func_80011F38, m, ctx);
+                                    let g = &mut ctx.gpr;
+                                    g[T7] = lh(m, g[SP], 0xF2);
+                                    g[T3] = lh(m, g[SP], 0xF0);
+                                    g[T6] = lh(m, g[SP], 0xEE);
+                                    g[T9] = lh(m, g[SP], 0xEC);
+                                    g[A1] = sll(g[S5], 16);
+                                    g[A2] = sll(g[FP], 16);
+                                    g[T5] = sra(g[A2], 16);
+                                    g[T8] = sra(g[A1], 16);
+                                    g[A1] = g[T8];
+                                    g[A2] = g[T5];
+                                    g[A0] = lh(m, g[SP], 0xFA);
+                                    g[A3] = lh(m, g[SP], 0xF4);
+                                    sw(m, g[SP], 0x20, g[S7]);
+                                    sw(m, g[SP], 0x10, g[T7]);
+                                    sw(m, g[SP], 0x14, g[T3]);
+                                    sw(m, g[SP], 0x18, g[T6]);
+                                    sw(m, g[SP], 0x1C, g[T9]);
+                                    // The copy at (x, y + 1).
+                                    call(imports::func_80011F38, m, ctx);
+                                    let g = &mut ctx.gpr;
+                                    g[V1] = li(0x8012_17B0);
+                                    g[S0] = lw(m, g[V1], 0);
+                                    g[T2] = li(0xFA00_0000);
+                                    g[T4] = addu(g[S0], 8);
+                                    sw(m, g[V1], 0, g[T4]);
+                                    sw(m, g[S0], 0, g[T2]);
+                                    g[T3] = lbu(m, g[S6], 0);
+                                    g[T5] = lbu(m, g[S6], 3);
+                                    g[T2] = lbu(m, g[S6], 1);
+                                    g[T6] = sll(g[T3], 24);
+                                    g[T9] = g[T5] | g[T6];
+                                    g[T5] = lbu(m, g[S6], 2);
+                                    g[T8] = sll(g[T2], 16);
+                                    g[T7] = g[T9] | g[T8];
+                                    g[T6] = sll(g[T5], 8);
+                                    g[T4] = g[T7] | g[T6];
+                                    sw(m, g[S0], 4, g[T4]);
+                                }
+                                let g = &mut ctx.gpr;
+                                // The glyph at (x, y).
+                                g[T5] = lh(m, g[SP], 0xF2);
+                                g[T4] = lh(m, g[SP], 0xF0);
+                                g[T3] = lh(m, g[SP], 0xEE);
+                                g[T7] = lh(m, g[SP], 0xEC);
+                                g[A2] = sll(g[FP], 16);
+                                g[T8] = sra(g[A2], 16);
+                                g[A2] = g[T8];
+                                g[A0] = lh(m, g[SP], 0xFA);
+                                g[A1] = lh(m, g[SP], 0xF8);
+                                g[A3] = lh(m, g[SP], 0xF4);
+                                sw(m, g[SP], 0x20, g[S7]);
+                                sw(m, g[SP], 0x10, g[T5]);
+                                sw(m, g[SP], 0x14, g[T4]);
+                                sw(m, g[SP], 0x18, g[T3]);
+                                sw(m, g[SP], 0x1C, g[T7]);
+                                call(imports::func_80011F38, m, ctx);
+                                let g = &mut ctx.gpr;
+                                g[T2] = lh(m, g[SP], 0xD0);
+                            }
+                        }
+                        let g = &mut ctx.gpr;
+                        // The accent if its page slot is p. QUIRK: with p == -5 (no accent this
+                        // character) the slots as an earlier accent (or nothing) left them.
+                        g[T9] = lh(m, g[SP], 0x10A);
+                        if g[T2] != g[T9] {
+                            g[T7] = lh(m, g[SP], 0xFA);
+                        } else {
+                            g[T6] = lh(m, g[SP], 0xDA);
+                            g[T8] = lh(m, g[SP], 0xD8);
+                            g[T5] = lh(m, g[SP], 0xD6);
+                            g[T4] = lh(m, g[SP], 0xD4);
+                            g[T3] = lh(m, g[SP], 0xD2);
+                            g[A0] = lh(m, g[SP], 0xE2);
+                            g[A1] = lh(m, g[SP], 0xE0);
+                            g[A2] = lh(m, g[SP], 0xDE);
+                            g[A3] = lh(m, g[SP], 0xDC);
+                            sw(m, g[SP], 0x10, g[T6]);
+                            sw(m, g[SP], 0x14, g[T8]);
+                            sw(m, g[SP], 0x18, g[T5]);
+                            sw(m, g[SP], 0x1C, g[T4]);
+                            sw(m, g[SP], 0x20, g[T3]);
+                            call(imports::func_80011F38, m, ctx);
+                            let g = &mut ctx.gpr;
+                            g[T7] = lh(m, g[SP], 0xFA);
+                        }
+                        let g = &mut ctx.gpr;
+                        // x += a.
+                        g[T2] = lh(m, g[SP], 0xE8);
+                        g[T9] = addu(g[T7], g[T2]);
+                        sh(m, g[SP], 0xFA, g[T9]);
+                    }
+                    let g = &mut ctx.gpr;
+                    // The next character: the walk ends at a NUL, or once b > K (storing
+                    // fp and s7 back to their slots first).
+                    g[T6] = lw(m, g[SP], 0x68);
+                    g[T5] = li(0x800A_0000);
+                    g[T4] = lw(m, g[SP], 0xC4);
+                    g[T8] = addu(g[T6], 1);
+                    sw(m, g[SP], 0x68, g[T8]);
+                    g[V0] = lbu(m, g[T8], 0);
+                    if g[V0] == 0 {
+                        break;
+                    }
+                    g[T5] = lw(m, g[T5], 0x1CA4);
+                    g[AT] = slt(g[T5], g[T4]);
+                    if g[AT] != 0 {
+                        sh(m, g[SP], 0xF6, g[FP]);
+                        sh(m, g[SP], 0xEA, g[S7]);
+                        break 'b_80013D58;
+                    }
+                    g[V1] = g[V0] & 0xFF;
+                }
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    // The pipe sync, the end position (x, y) at 0x800A1CD4; restore.
+    g[A0] = li(0x8012_17B0);
+    g[S0] = lw(m, g[A0], 0);
+    g[T3] = lh(m, g[SP], 0xFA);
+    g[T7] = lh(m, g[SP], 0xF8);
+    g[V1] = li(0x800A_1CD4);
+    g[T2] = addu(g[S0], 8);
+    sw(m, g[A0], 0, g[T2]);
+    sh(m, g[V1], 0, g[T3]);
+    sh(m, g[V1], 2, g[T7]);
+    g[T9] = li(0xE700_0000);
+    sw(m, g[S0], 0, g[T9]);
+    sw(m, g[S0], 4, 0);
+    g[RA] = lw(m, g[SP], 0x54);
+    g[FP] = lw(m, g[SP], 0x50);
+    g[S7] = lw(m, g[SP], 0x4C);
+    g[S6] = lw(m, g[SP], 0x48);
+    g[S5] = lw(m, g[SP], 0x44);
+    g[S4] = lw(m, g[SP], 0x40);
+    g[S3] = lw(m, g[SP], 0x3C);
+    g[S2] = lw(m, g[SP], 0x38);
+    g[S1] = lw(m, g[SP], 0x34);
+    g[S0] = lw(m, g[SP], 0x30);
+    g[SP] = addu(g[SP], 0x100);
+}
+
 /// `func_80017B7C(n, x, y, z)`: set a node's translation `+0x40..+0x48 =
 /// (x, y, z)` (floats in `a1`, `a2`, `a3`, `z` through its spill `[sp +
 /// 0xC]`) and mark it changed: the halfword flags `+0xC |= 3` (read before
