@@ -7,7 +7,7 @@
 #![allow(non_snake_case)]
 
 use crate::imports;
-use crate::recomp::{addu, call, div, enter, fpu, lh, li, lw, multu, reg::*, sll, slt, sra, srav, sw, RecompContext};
+use crate::recomp::{addu, call, div, enter, fpu, ld, lh, li, lw, multu, reg::*, s32, sd, sll, slt, sra, srav, sw, RecompContext};
 
 /// `func_8003A4A0(spline, i, out)`: the position (the float triple `+0x10`)
 /// of point `i` (`84 * i`, 32-bit, unbounded) of the spline's points
@@ -785,6 +785,174 @@ pub unsafe extern "C" fn func_8003ABA0(rdram: *mut u8, ctx: *mut RecompContext) 
         }
     }
     g[SP] = addu(g[SP], 8);
+}
+
+/// `func_8003AE64(w, out)` (advance a spline walker by its speed and
+/// evaluate it, **guess**): `w` is a walker as [`func_8003ABA0`] steps it
+/// (`+0` the spline, `+4` the speed `s`, `+8` the position `t` in the
+/// segment, `+0xC` a length, `+0x10..+0x1C` the four point indices, `+0x20`
+/// / `+0x24` the forward / backward end flags).
+/// 1. If `0 < s` with `+0x20` clear, or `s < 0` with `+0x24` clear: `d =
+///    f32(f64(s) * [FRAME_TIME])` (a double product narrowed to nearest),
+///    `t = t + d` stored, and `+0x20 = 0` if `d < 0`, else `+0x24 = 0` if `0
+///    < d` (neither for a zero `d`).
+/// 2. While `1.0 <= t` with `+0x20` clear: `t = t - 1.0` stored and
+///    [`func_8003ABA0`]`([w], 1, w)` steps forward; `t` re-read. (The flag
+///    is tested before the first step and after each.)
+/// 3. While `t < 0.0` with `+0x24` clear: `t = t + 1.0` stored,
+///    [`func_8003ABA0`]`([w], 2, w)` steps backward; `t` re-read.
+/// 4. `t < 0.0` stores `+8 = 0.0`, then `1.0 < t` stores `+8 = 1.0` (each
+///    re-read).
+/// 5. [`func_8003A5D0`]`([w], 0xB, t, w + 0x10, out)` (position, tangent and
+///    up vector into `out`), and `+0xC` = the tangent's length
+///    ([`func_800153C0`]`(out + 0xC)`).
+///
+/// Frame (`sp - 0x40`): `f20`, `f22`, `f24` (64-bit) at `+0x20`, `+0x28`,
+/// `+0x30`, `s0` (holding `w`) at `+0x38`, `ra` at `+0x3C`, restored
+/// (`s0`, `ra` sign-extended); `out` spilled to its slot `+0x44` and passed
+/// at `+0x10`. Leaves `a1 = 0xB` (until the callees), `a3 = w + 0x10`, `t2
+/// = out`, `t6`..`t9`, `t0`, `t1` the flags read, `f4`, `f18` the last
+/// sums of the loops, `at`, `f0`/`f2`/`f6`..`f16` of step 1, and the
+/// callees' registers.
+///
+/// Domain: the callees'; `s` and the frame time with a non-NaN product
+/// where step 1 runs; `t` (and `t + d`) not NaN and small enough that the
+/// loops end (each step changes `t` by 1.0 until a callee sets an end
+/// flag).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8003AE64(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x40i64) as u64);
+    sd(m, g[SP], 0x30, f[24].u64);
+    sw(m, g[SP], 0x3C, g[RA]);
+    sw(m, g[SP], 0x38, g[S0]);
+    sd(m, g[SP], 0x28, f[22].u64);
+    sd(m, g[SP], 0x20, f[20].u64);
+    sw(m, g[SP], 0x44, g[A1]);
+    f[24].set_u32l(0);
+    f[2].set_u32l(lw(m, g[A0], 4) as u32);
+    g[S0] = g[A0];
+    // Step 1: the flag of the direction of `s` must be clear.
+    let mut advance = false;
+    if f[24].fl() < f[2].fl() {
+        g[T6] = lw(m, g[A0], 0x20);
+        advance = g[T6] == 0;
+    } else if f[2].fl() < f[24].fl() {
+        g[T7] = lw(m, g[S0], 0x24);
+        advance = g[T7] == 0;
+    }
+    if advance {
+        g[AT] = li(0x8012_0000);
+        f[6].u64 = ld(m, g[AT], 0xBF0);
+        f[4].set_d(f64::from(f[2].fl()));
+        f[10].set_u32l(lw(m, g[S0], 8) as u32);
+        f[8].set_d(f[4].d() * f[6].d());
+        f[0].set_fl(fpu::cvt_s_d(f[8].d(), fpu::NEAREST));
+        let back = f[0].fl() < f[24].fl();
+        f[16].set_fl(f[10].fl() + f[0].fl());
+        sw(m, g[S0], 8, u64::from(f[16].u32l()));
+        if back {
+            sw(m, g[S0], 0x20, 0);
+        } else if f[24].fl() < f[0].fl() {
+            sw(m, g[S0], 0x24, 0);
+        }
+    }
+    g[AT] = li(0x3F80_0000);
+    f[22].set_u32l(g[AT] as u32);
+    // Step 2: forward.
+    f[20].set_u32l(lw(m, g[S0], 8) as u32);
+    if f[22].fl() <= f[20].fl() {
+        g[T8] = lw(m, g[S0], 0x20);
+        if g[T8] == 0 {
+            f[18].set_fl(f[20].fl() - f[22].fl());
+            loop {
+                let g = &mut ctx.gpr;
+                let f = &mut ctx.fpr;
+                g[A0] = lw(m, g[S0], 0);
+                g[A1] = 1;
+                g[A2] = g[S0];
+                sw(m, g[S0], 8, u64::from(f[18].u32l()));
+                call(imports::func_8003ABA0, m, ctx);
+                let g = &mut ctx.gpr;
+                let f = &mut ctx.fpr;
+                f[20].set_u32l(lw(m, g[S0], 8) as u32);
+                if !(f[22].fl() <= f[20].fl()) {
+                    break;
+                }
+                g[T9] = lw(m, g[S0], 0x20);
+                if g[T9] != 0 {
+                    break;
+                }
+                f[18].set_fl(f[20].fl() - f[22].fl());
+            }
+        }
+    }
+    // Step 3: backward.
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    if f[20].fl() < f[24].fl() {
+        g[T0] = lw(m, g[S0], 0x24);
+        if g[T0] == 0 {
+            f[4].set_fl(f[20].fl() + f[22].fl());
+            loop {
+                let g = &mut ctx.gpr;
+                let f = &mut ctx.fpr;
+                g[A0] = lw(m, g[S0], 0);
+                g[A1] = 2;
+                g[A2] = g[S0];
+                sw(m, g[S0], 8, u64::from(f[4].u32l()));
+                call(imports::func_8003ABA0, m, ctx);
+                let g = &mut ctx.gpr;
+                let f = &mut ctx.fpr;
+                f[20].set_u32l(lw(m, g[S0], 8) as u32);
+                if !(f[20].fl() < f[24].fl()) {
+                    break;
+                }
+                g[T1] = lw(m, g[S0], 0x24);
+                if g[T1] != 0 {
+                    break;
+                }
+                f[4].set_fl(f[20].fl() + f[22].fl());
+            }
+        }
+    }
+    // Step 4: clamp into [0, 1].
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[A1] = 0xB;
+    g[A3] = addu(g[S0], 0x10);
+    if f[20].fl() < f[24].fl() {
+        sw(m, g[S0], 8, u64::from(f[24].u32l()));
+        f[20].set_u32l(lw(m, g[S0], 8) as u32);
+    }
+    if f[22].fl() < f[20].fl() {
+        sw(m, g[S0], 8, u64::from(f[22].u32l()));
+        f[20].set_u32l(lw(m, g[S0], 8) as u32);
+    }
+    // Step 5.
+    g[T2] = lw(m, g[SP], 0x44);
+    g[A0] = lw(m, g[S0], 0);
+    g[A2] = s32(f[20].u32l());
+    sw(m, g[SP], 0x10, g[T2]);
+    call(imports::func_8003A5D0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = lw(m, g[SP], 0x44);
+    g[A0] = addu(g[A0], 0xC);
+    call(imports::func_800153C0, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    sw(m, g[S0], 0xC, u64::from(f[0].u32l()));
+    g[RA] = lw(m, g[SP], 0x3C);
+    g[S0] = lw(m, g[SP], 0x38);
+    f[24].u64 = ld(m, g[SP], 0x30);
+    f[22].u64 = ld(m, g[SP], 0x28);
+    f[20].u64 = ld(m, g[SP], 0x20);
+    g[SP] = addu(g[SP], 0x40);
 }
 
 /// `func_8003B250(w, p)`: start the spline walker `w` ([`func_8003ABA0`]) at

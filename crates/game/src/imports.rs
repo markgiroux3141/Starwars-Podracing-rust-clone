@@ -146,6 +146,7 @@ recomp_imports! {
     func_800321F0, // stat update
     func_80033590, // a point on a node pair
     func_80033E08, // Mtx ring next
+    func_80034374, // 3x4 stack top as 4x4
     func_800344F4, // 4x4 float to Mtx
     func_80034650, // 4x3 float to Mtx
     func_80034948, // matrices to the RSP
@@ -159,6 +160,8 @@ recomp_imports! {
     func_800390C0, // crc32_table_init
     func_80039178, // crc32
     func_8003A568, // spline walker point
+    func_8003A5D0, // evaluate a spline segment
+    func_8003ABA0, // spline walker step
     func_8003B250, // start a spline walker
     func_8003B300, // four screen words
     func_8003D110, // render state reset

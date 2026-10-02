@@ -557,7 +557,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80036094,func_80036094,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
 0x8003609C,func_8003609C,ours,0,render,rust_verified,unit_diff,high,render mode switches: two-bit fields to SetOtherMode_H at [0x80112C90] (game::render)
 0x80036314,func_80036314,ours,1,,rust_verified,unit_diff,high,"material texture: render mode, gSPTexture, load block, TLUT, tiles (game::render)"
-0x800366DC,func_800366DC,ours,2,,recomp,,,
+0x800366DC,func_800366DC,ours,2,,rust_verified,unit_diff,high,reflection-mapping LookAt from the stack top and camera; two G_MOVEMEM lookat commands (game::render)
 0x80036A1C,func_80036A1C,ours,0,render,rust_verified,unit_diff,high,"box culling against the clip matrix at 0x80112E60 (0 culled, 1 visible, 2 all inside) (game::render)"
 0x80036F7C,func_80036F7C,ours,0,,rust_verified,unit_diff,high,"[0x800A3D30] = 0x800DB930, [0x800A3D38] = 0 (game::misc)"
 0x80036F98,func_80036F98,ours,3,,recomp,,,
@@ -569,7 +569,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80038294,func_80038294,ours,1,,rust_verified,unit_diff,high,"count of keys below 10.0 before -1.0, or -1 / 0 (game::misc)"
 0x80038388,func_80038388,ours,6,,recomp,,,
 0x800387F8,func_800387F8,ours,7,,recomp,,,
-0x80038950,func_80038950,ours,2,,recomp,,,
+0x80038950,func_80038950,ours,2,,rust_verified,unit_diff,high,"render state reset into a caller's list, with fog and lights by flags (game::render)"
 0x80038C3C,func_80038C3C,ours,2,,rust_verified,unit_diff,high,render state reset and display list commands (game::render)
 0x80038D5C,func_80038D5C,ours,1,,rust_verified,unit_diff,high,append gSPMatrix of the 4x4 at 0x80112E20 (game::misc)
 0x80038DBC,func_80038DBC,ours,0,,rust_verified,unit_diff,high,"settings [0x800D697C] bit 6 set for 0, cleared otherwise (game::misc)"
@@ -613,7 +613,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8003A568,func_8003A568,ours,0,spline,rust_verified,unit_diff,high,"walker point index, or point halfword +0x42 by path bits (QUIRK) (game::spline)"
 0x8003A5D0,func_8003A5D0,ours,1,,rust_verified,unit_diff,high,"evaluate a segment: T x basis weights, 4 control points (type 0 or point/handles), position, up, tangent, second derivative by flags (game::spline)"
 0x8003ABA0,func_8003ABA0,ours,0,spline,rust_verified,unit_diff,high,"spline walker step, forward/backward, fork choice and path bits; do_break unreachable (game::spline)"
-0x8003AE64,func_8003AE64,ours,2,,recomp,,,
+0x8003AE64,func_8003AE64,ours,2,,rust_verified,unit_diff,high,"advance a spline walker by speed x frame time, step whole segments, clamp, evaluate (game::spline)"
 0x8003B02C,func_8003B02C,ours,3,,recomp,,,
 0x8003B184,func_8003B184,ours,4,,recomp,,,
 0x8003B1F0,func_8003B1F0,ours,4,,recomp,,,
