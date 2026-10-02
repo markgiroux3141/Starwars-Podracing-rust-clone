@@ -95,7 +95,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80007D44,func_80007D44,ours,17,,recomp,,,
 0x80007E80,func_80007E80,ours,15,,recomp,,,"only caller heap_set_level. For each nonzero word in 0x8009A32C..A388 and A388..A3A8: func_80007A80, func_80007A44, zero it; if any: [0x800B05B0] = 0 and func_80008F28 until another thread raises it to 5"
 0x80007F5C,func_80007F5C,ours,1,,rust_verified,unit_diff,high,"a handle's length: f32(n) * K through the object func_80007CE4 finds, 0.0 if none (game::misc)"
-0x80007FC8,func_80007FC8,ours,1,,recomp,,,
+0x80007FC8,func_80007FC8,ours,1,,rust_verified,unit_diff,high,"sound player record (alSndpAllocate) for a handle's sound, or -1 (game::misc)"
 0x8000803C,func_8000803C,ours,0,,rust_verified,unit_diff,high,1 if table entry k has room ([q]+[q+4] <u [p+0x54]) (game::misc)
 0x80008090,func_80008090,ours,3,,recomp,,,
 0x80008530,func_80008530,ours,0,,rust_verified,unit_diff,high,empty (game::misc)

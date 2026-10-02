@@ -829,6 +829,68 @@ pub unsafe extern "C" fn func_80007F5C(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x18);
 }
 
+/// `func_80007FC8(handle)` (allocate a sound player record for a handle's
+/// sound, **guess**): with `o` = [`func_80007CE4`]`(handle)`, `-1` if `o`
+/// is 0. Otherwise, with `j = handle & 0x7FFF` and `ins = [o + 0xC]` (by
+/// shape libaudio's `ALBank` with its first `ALInstrument`), if `j` is
+/// below the signed halfword `[ins + 0xE]` (the sound count), the result
+/// is [`func_800894D0`]`([0x8009A2BC], [ins + 0x10 + 4j])`
+/// (`alSndpAllocate` of that sound on the player at `[0x8009A2BC]`, a
+/// record's index or -1); else `-1`. (A test `j < 0` before the count is
+/// dead: `j` is 15 bits.)
+///
+/// Frame (`sp - 0x28`): `ra` at `+0x14`, the `-1` result at `+0x18`;
+/// `handle` spilled to its home slot `sp + 0` around the first call.
+/// Leaves `a1` = the result, `a2 = handle` (sign-extended low word), and
+/// for a nonzero `o`: `t6 = j`, `v1 = ins`, and when the count is read `t7`
+/// = the count, `t8 = 4j`, `t9 = ins + 4j`, `at` the comparison, `a0 =
+/// 0x800A0000` (or the player, and the callee's registers, when it runs).
+///
+/// Domain: the callees'; for a nonzero `o`, `ins` and the sound pointer in
+/// RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80007FC8(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    g[A1] = u64::MAX;
+    sw(m, g[SP], 0x18, g[A1]);
+    sw(m, g[SP], 0x28, g[A0]);
+    call(imports::func_80007CE4, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A1] = lw(m, g[SP], 0x18);
+    g[A2] = lw(m, g[SP], 0x28);
+    if g[V0] != 0 {
+        g[T6] = g[A2] & 0x7FFF;
+        g[V1] = lw(m, g[V0], 0xC);
+        if (g[T6] as i64) >= 0 {
+            g[T7] = lh(m, g[V1], 0xE);
+            g[T8] = sll(g[T6], 2);
+            g[T9] = addu(g[V1], g[T8]);
+            g[AT] = slt(g[T6], g[T7]);
+            g[A0] = li(0x800A_0000);
+            if g[AT] != 0 {
+                g[A1] = lw(m, g[T9], 0x10);
+                g[A0] = lw(m, g[A0], -0x5D44);
+                call(imports::func_800894D0, m, ctx);
+                let g = &mut ctx.gpr;
+                g[A1] = g[V0];
+            }
+        }
+        let g = &mut ctx.gpr;
+        g[V0] = g[A1];
+    } else {
+        g[V0] = u64::MAX;
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x28);
+}
+
 /// `func_8000803C(o, k)`: 1 if entry `k` of `o`'s table has room, else 0.
 ///
 /// The table is at `[o + 0x40]`, 0x30-byte entries. `p = [entry + 8]`; if

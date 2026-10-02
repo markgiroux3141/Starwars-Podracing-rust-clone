@@ -200,6 +200,7 @@ recomp_imports! {
     func_80088020, // alUnlink
     func_80088050, // alLink
     func_800883E0, // osAiGetLength (a double)
+    func_800894D0, // sound player record allocate
     func_8008A750, // cosf
     func_8008A8C0, // sinf
     func_8008AB84, // __ll_lshift
