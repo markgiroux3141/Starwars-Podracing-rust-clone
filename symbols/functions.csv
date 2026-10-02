@@ -1151,11 +1151,11 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80089790,func_80089790,ours,2,,recomp,,,
 0x80089800,func_80089800,ours,7,,recomp,,,
 0x80089870,func_80089870,ours,6,,recomp,,,
-0x800899E0,func_800899E0,ours,0,,recomp,,,
-0x80089AB0,func_80089AB0,ours,0,,recomp,,,
+0x800899E0,func_800899E0,ours,0,,rust_verified,unit_diff,high,__osContGetInitData by shape: PIF records to OSContStatus and a pattern byte (game::libultra)
+0x80089AB0,func_80089AB0,ours,0,,rust_verified,unit_diff,high,"__osPackRequestData by shape: clear PIF RAM, a request record per controller, 0xFE (game::libultra)"
 0x80089BB0,osContStartReadData,libultra,7,,recomp,,high,"SI access, pack, SI DMA, osRecvMesg"
 0x80089C34,osContGetReadData,libultra,0,,recomp,,high,copies from __osContPifRam 0x80149C70
-0x80089CC0,func_80089CC0,ours,0,,recomp,,,
+0x80089CC0,func_80089CC0,ours,0,,rust_verified,unit_diff,high,"__osPackReadData by shape: clear PIF RAM, a read record per controller, 0xFE (game::libultra)"
 0x80089D90,func_80089D90,ours,12,,recomp,,,
 0x80089E50,func_80089E50,ours,10,,recomp,,,
 0x80089F70,func_80089F70,ours,10,,recomp,,,
@@ -1164,7 +1164,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008A360,func_8008A360,ours,1,,recomp,,,
 0x8008A3B0,func_8008A3B0,ours,1,,recomp,,,
 0x8008A420,func_8008A420,ours,11,,recomp,,,
-0x8008A5F8,func_8008A5F8,ours,0,,recomp,,,
+0x8008A5F8,func_8008A5F8,ours,0,,rust_verified,unit_diff,high,__osPfsReleasePages by shape: free an inode page chain (game::libultra)
 0x8008A690,func_8008A690,ours,1,,recomp,,,
 0x8008A6B4,sprintf,libultra,5,,recomp,,high,_Printf (0x80093180) with proutSprintf 0x8008A690 (indirect call)
 0x8008A710,func_8008A710,ours,7,,recomp,,,
@@ -1195,7 +1195,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008B960,func_8008B960,ours,3,,recomp,,,
 0x8008BAB0,func_8008BAB0,ours,4,,recomp,,,
 0x8008BC30,func_8008BC30,ours,6,,recomp,,,
-0x8008BD90,func_8008BD90,ours,0,,recomp,,,
+0x8008BD90,func_8008BD90,ours,0,,rust_verified,unit_diff,high,an epilogue on its own (guess: func_8008BC30's tail) (game::libultra)
 0x8008BDC0,osCreatePiManager,libultra,6,os,recomp,,high,
 0x8008BF3C,func_8008BF3C,ours,0,,recomp,,,
 0x8008BFB0,func_8008BFB0,ours,3,,recomp,,,
@@ -1203,9 +1203,9 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008C100,func_8008C100,ours,8,,recomp,,,libultra range?
 0x8008C190,func_8008C190,ours,8,,recomp,,,libultra range?
 0x8008C280,func_8008C280,ours,7,,recomp,,,libultra range?
-0x8008C2F0,func_8008C2F0,ours,0,,recomp,,,libultra range?
-0x8008C31C,func_8008C31C,ours,0,,recomp,,,libultra range?
-0x8008C344,func_8008C344,ours,0,,recomp,,,libultra range?
+0x8008C2F0,func_8008C2F0,ours,0,,rust_verified,unit_diff,high,memcpy (game::libultra)
+0x8008C31C,func_8008C31C,ours,0,,rust_verified,unit_diff,high,strlen (game::libultra)
+0x8008C344,func_8008C344,ours,0,,rust_verified,unit_diff,high,strchr (game::libultra)
 0x8008C390,func_8008C390,ours,1,,recomp,,,libultra range?
 0x8008C550,osGetCount,libultra,0,,recomp,,high,mfc0 Count
 0x8008C560,func_8008C560,ours,0,,recomp,,,libultra range?
@@ -1222,7 +1222,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008C930,osSendMesg,libultra,4,,recomp,,high,index (first + validCount) % msgCount
 0x8008CA80,__osDisableInt,libultra,0,,rust_verified,unit_diff,high,"clear CP0 Status IE through the runtime hooks, return the old IE (game::libultra)"
 0x8008CAA0,__osRestoreInt,libultra,0,,rust_verified,unit_diff,high,CP0 Status |= a0 through the runtime hooks (game::libultra)
-0x8008CAC0,func_8008CAC0,ours,0,,recomp,,,libultra range?
+0x8008CAC0,func_8008CAC0,ours,0,,rust_verified,unit_diff,high,__osDequeueThread (game::libultra)
 0x8008CB00,func_8008CB00,ours,0,,recomp,,,libultra range?; indirect jr
 0x8008CB10,func_8008CB10,ours,2,,recomp,,,libultra range?; privileged instrs; runtime-provided
 0x8008D044,func_8008D044,ours,1,,recomp,,,libultra range?; indirect jr
