@@ -1227,11 +1227,11 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008CB10,func_8008CB10,ours,2,,recomp,,,libultra range?; privileged instrs; runtime-provided
 0x8008D044,func_8008D044,ours,1,,recomp,,,libultra range?; indirect jr
 0x8008D12C,func_8008D12C,ours,2,,recomp,,,libultra range?
-0x8008D22C,func_8008D22C,ours,0,,recomp,,,libultra range?
-0x8008D274,func_8008D274,ours,0,,recomp,,,libultra range?
+0x8008D22C,func_8008D22C,ours,0,,rust_verified,unit_diff,high,__osEnqueueThread by shape: insert a thread by priority (game::libultra)
+0x8008D274,func_8008D274,ours,0,,rust_verified,unit_diff,high,__osPopThread by shape: unlink the first thread (game::libultra)
 0x8008D284,func_8008D284,ours,1,,recomp,,,libultra range?; privileged instrs; runtime-provided
 0x8008D400,func_8008D400,ours,3,,recomp,,,libultra range?; falls through into func_8008D410
-0x8008D410,func_8008D410,ours,0,,recomp,,,libultra range?
+0x8008D410,func_8008D410,ours,0,,rust_verified,unit_diff,high,[p] = 0 (guess alSynDelete) (game::libultra)
 0x8008D420,func_8008D420,ours,0,,recomp,,,libultra range?
 0x8008D450,func_8008D450,ours,0,,recomp,,,libultra range?; privileged instrs; runtime-provided
 0x8008D510,func_8008D510,ours,1,,recomp,,,libultra range?
@@ -1243,7 +1243,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008D7D0,func_8008D7D0,ours,0,,recomp,,,libultra range?
 0x8008D870,func_8008D870,ours,1,,recomp,,,libultra range?
 0x8008DCB0,func_8008DCB0,ours,2,,recomp,,,libultra range?
-0x8008DD50,func_8008DD50,ours,0,,recomp,,,libultra range?
+0x8008DD50,func_8008DD50,ours,0,,rust_verified,unit_diff,high,alAuxBusParam or alMainBusParam by shape: id 2 appends a source (game::libultra)
 0x8008DD80,func_8008DD80,ours,0,,recomp,,,libultra range?
 0x8008DEA0,func_8008DEA0,ours,1,,recomp,,,libultra range?
 0x8008E074,func_8008E074,ours,0,,recomp,,,libultra range?
@@ -1258,9 +1258,9 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008F0B4,func_8008F0B4,ours,2,,recomp,,,libultra range?
 0x8008F34C,func_8008F34C,ours,0,,recomp,,,libultra range?
 0x8008F3FC,func_8008F3FC,ours,3,,recomp,,,libultra range?
-0x8008F950,func_8008F950,ours,0,,recomp,,,libultra range?
+0x8008F950,func_8008F950,ours,0,,rust_verified,unit_diff,high,alAuxBusParam or alMainBusParam by shape (same code as 8008DD50) (game::libultra)
 0x8008F980,func_8008F980,ours,0,,recomp,,,libultra range?
-0x8008FA60,func_8008FA60,ours,0,,recomp,,,libultra range?
+0x8008FA60,func_8008FA60,ours,0,,rust_verified,unit_diff,high,"guess alSaveParam: id 1 sets +0, id 6 sets +0x14 (game::libultra)"
 0x8008FA94,func_8008FA94,ours,0,,recomp,,,libultra range?
 0x8008FB20,func_8008FB20,ours,1,,rust_verified,unit_diff,high,alEvtqFlushType (game::libultra)
 0x8008FBCC,func_8008FBCC,ours,1,,rust_verified,unit_diff,high,alEvtqFlush (game::libultra)
@@ -1285,10 +1285,10 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800906F0,func_800906F0,ours,2,,recomp,,,libultra range?
 0x800907D0,func_800907D0,ours,2,,recomp,,,libultra range?
 0x80090880,func_80090880,ours,5,,recomp,,,libultra range?
-0x8009094C,func_8009094C,ours,0,,recomp,,,libultra range?
-0x80090A0C,func_80090A0C,ours,0,,recomp,,,libultra range?
-0x80090AB0,func_80090AB0,ours,0,,recomp,,,libultra range?
-0x80090B24,func_80090B24,ours,0,,recomp,,,libultra range?
+0x8009094C,func_8009094C,ours,0,,rust_verified,unit_diff,high,"__osPfsRequestOneChannel by shape: skip bytes, status request, 0xFE (game::libultra)"
+0x80090A0C,func_80090A0C,ours,0,,rust_verified,unit_diff,high,__osPfsGetOneChannelData by shape: one channel's status reply (game::libultra)
+0x80090AB0,func_80090AB0,ours,0,,rust_verified,unit_diff,high,__osSumcalc by shape: byte sum masked to 16 bits (game::libultra)
+0x80090B24,func_80090B24,ours,0,,rust_verified,unit_diff,high,__osIdCheckSum by shape: sum and complement sum of 14 halfwords (game::libultra)
 0x80090C20,func_80090C20,ours,9,,recomp,,,libultra range?
 0x80090F70,func_80090F70,ours,9,,recomp,,,libultra range?
 0x800910D4,func_800910D4,ours,10,,recomp,,,libultra range?

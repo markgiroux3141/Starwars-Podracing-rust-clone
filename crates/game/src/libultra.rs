@@ -1630,6 +1630,161 @@ pub unsafe extern "C" fn func_8008CAC0(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 8);
 }
 
+/// `func_8008D22C(queue, t)` (by shape libultra's `__osEnqueueThread`):
+/// inserts the thread `t` into the list whose `next` words are at `+0`,
+/// from the word at `queue`, after every node whose priority (the word
+/// `+4`, signed) is not below `t`'s: `t->next = pred->next` (re-read),
+/// `pred->next = t`, then `t->queue` (`+8`) `= queue`, in that order.
+///
+/// Leaves `t7` = `t`'s priority, `t9` the predecessor, `t8` its old next,
+/// `t6` the priority that stopped the walk, `at = 1`.
+///
+/// Domain: canonical pointers in RDRAM, the walk reaching a node of lower
+/// priority than `t` (libultra's `__osThreadTail` has priority -1).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008D22C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[T8] = lw(m, g[A0], 0);
+    g[T7] = lw(m, g[A1], 4);
+    g[T9] = g[A0];
+    g[T6] = lw(m, g[T8], 4);
+    g[AT] = slt(g[T6], g[T7]);
+    while g[AT] == 0 {
+        g[T9] = g[T8];
+        g[T8] = lw(m, g[T8], 0);
+        g[T6] = lw(m, g[T8], 4);
+        g[AT] = slt(g[T6], g[T7]);
+    }
+    g[T8] = lw(m, g[T9], 0);
+    sw(m, g[A1], 0, g[T8]);
+    sw(m, g[T9], 0, g[A1]);
+    sw(m, g[A1], 8, g[A0]);
+}
+
+/// `func_8008D274(queue)` (by shape libultra's `__osPopThread`): returns
+/// `v0` = the first node `[queue]` and unlinks it: `[queue] = [v0]`.
+///
+/// Leaves `t9` the new first node.
+///
+/// Domain: canonical `queue` and a nonzero first node in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008D274(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[V0] = lw(m, g[A0], 0);
+    g[T9] = lw(m, g[V0], 0);
+    sw(m, g[A0], 0, g[T9]);
+}
+
+/// `func_8008D410(p)`: `[p] = 0` (**guess**: libaudio's `alSynDelete`,
+/// `drvr->head = 0`; its caller `func_80088074` has `alClose`'s shape).
+///
+/// Domain: canonical `p` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008D410(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    sw(m, g[A0], 0, 0);
+}
+
+/// `func_8008DD50(bus, id, param)` (by shape libaudio's `alAuxBusParam` or
+/// `alMainBusParam`, whose code is the same as [`func_8008F950`]'s; which
+/// is which is a **guess**): if `id` is 2 (`AL_FILTER_ADD_SOURCE`, a
+/// whole-register compare), `sources[count] = param` with `sources = [bus +
+/// 0x1C]` and `count = [bus + 0x14]`, then `count` (re-read) `+= 1`.
+/// Returns `v0 = 0`.
+///
+/// Leaves `at = 2`, and `t6`..`t9`, `t0` on an add.
+///
+/// Domain: canonical `bus` (and the source array on an add) in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008DD50(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[AT] = 2;
+    g[V0] = lw(m, g[A0], 0x1C);
+    if g[A1] == g[AT] {
+        g[T6] = lw(m, g[A0], 0x14);
+        g[T7] = sll(g[T6], 2);
+        g[T8] = addu(g[V0], g[T7]);
+        sw(m, g[T8], 0, g[A2]);
+        g[T9] = lw(m, g[A0], 0x14);
+        g[T0] = addu(g[T9], 1);
+        sw(m, g[A0], 0x14, g[T0]);
+    }
+    g[V0] = 0;
+}
+
+/// `func_8008F950(bus, id, param)`: the same code as [`func_8008DD50`]
+/// (the other of libaudio's `alAuxBusParam` / `alMainBusParam`, a
+/// **guess**): on `id == 2` appends `param` to the array `[bus + 0x1C]` at
+/// the count `[bus + 0x14]` (re-read and incremented). Returns `v0 = 0`.
+///
+/// Leaves `at = 2`, and `t6`..`t9`, `t0` on an add.
+///
+/// Domain: canonical `bus` (and the source array on an add) in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008F950(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[AT] = 2;
+    g[V0] = lw(m, g[A0], 0x1C);
+    if g[A1] == g[AT] {
+        g[T6] = lw(m, g[A0], 0x14);
+        g[T7] = sll(g[T6], 2);
+        g[T8] = addu(g[V0], g[T7]);
+        sw(m, g[T8], 0, g[A2]);
+        g[T9] = lw(m, g[A0], 0x14);
+        g[T0] = addu(g[T9], 1);
+        sw(m, g[A0], 0x14, g[T0]);
+    }
+    g[V0] = 0;
+}
+
+/// `func_8008FA60(f, id, param)` (**guess**: libaudio's `alSaveParam`):
+/// `id == 1` (`AL_FILTER_SET_SOURCE`) stores `[f] = param`; `id == 6` stores
+/// `[f + 0x14] = param` (the output buffer, by shape); anything else
+/// nothing (whole-register compares). Returns `v0 = 0`.
+///
+/// Leaves `at` = the last constant compared (1 or 6).
+///
+/// Domain: canonical `f` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8008FA60(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[AT] = 1;
+    g[V0] = 0;
+    if g[A1] == g[AT] {
+        sw(m, g[A0], 0, g[A2]);
+        return;
+    }
+    g[AT] = 6;
+    if g[A1] == g[AT] {
+        sw(m, g[A0], 0x14, g[A2]);
+    }
+    g[V0] = 0;
+}
+
 /// `func_8008FB20(q, type)` (by shape libaudio's `alEvtqFlushType`): with
 /// interrupts masked (`osSetIntMask(1)`, the old mask saved in the frame
 /// and restored at the end), for each event item `n` of the allocation
@@ -1980,6 +2135,319 @@ pub unsafe extern "C" fn func_8008FE60(rdram: *mut u8, ctx: *mut RecompContext) 
     let g = &mut ctx.gpr;
     g[RA] = lw(m, g[SP], 0x14);
     g[SP] = addu(g[SP], 0x18);
+}
+
+/// `func_8009094C(channel)` (by shape libultra's
+/// `__osPfsRequestOneChannel`): `__osContLastCmd` (the byte `0x80149CB0`)
+/// `= 0`, the status word of `__osPfsPifRam` (`0x8014D720 + 0x3C`) `= 1`,
+/// then from `0x8014D720`: `channel` zero bytes (`CONT_CMD_SKIP_CHNL`;
+/// signed, none unless positive; `channel & 3` one at a time, then four per
+/// step), the 6-byte request `01 03 00 FF FF FF` (built in the frame, its
+/// first word stored with `swl`/`swr`, so at any alignment) and `0xFE`.
+///
+/// QUIRK: for `channel` 1..3 (only the single-byte loop) `v1` ends at
+/// `channel + 4` (a delay slot on the taken exit), otherwise `channel` (0
+/// if not positive).
+///
+/// Frame (`sp - 0x18`): the request at `+0xC..+0x11`. Leaves `a1 = a2 =
+/// channel & 3` (if positive), `v0` the `0xFE` byte's address, `at` the
+/// request's byte 4, `t2 = sp + 0xC`, `t4`, `t5 = 0xFE`, and `t6`..`t9`,
+/// `t0`, `t1` the record's constants.
+///
+/// Domain: canonical `sp` and `channel`, the bytes written in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8009094C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[A1] = li(0x8015_0000);
+    g[AT] = li(0x8015_0000);
+    g[V0] = addu(g[A1], (-0x28E0i64) as u64);
+    sb(m, g[AT], -0x6350, 0);
+    g[T6] = 1;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    sw(m, g[V0], 0x3C, g[T6]);
+    g[T7] = 1;
+    g[T8] = 3;
+    g[T9] = 0xFF;
+    g[T0] = 0xFF;
+    g[T1] = 0xFF;
+    sb(m, g[SP], 0xC, g[T7]);
+    sb(m, g[SP], 0xD, g[T8]);
+    sb(m, g[SP], 0xE, 0);
+    sb(m, g[SP], 0xF, g[T9]);
+    sb(m, g[SP], 0x10, g[T0]);
+    sb(m, g[SP], 0x11, g[T1]);
+    g[V1] = 0;
+    'b_800909D8: {
+        if (g[A0] as i64) > 0 {
+            g[A2] = g[A0] & 3;
+            g[A1] = g[A2];
+            if g[A2] != 0 {
+                loop {
+                    g[V1] = addu(g[V1], 1);
+                    sb(m, g[V0], 0, 0);
+                    g[V0] = addu(g[V0], 1);
+                    if g[A1] == g[V1] {
+                        break;
+                    }
+                }
+                if g[V1] == g[A0] {
+                    g[V1] = addu(g[V1], 4);
+                    break 'b_800909D8;
+                }
+            }
+            loop {
+                g[V1] = addu(g[V1], 4);
+                sb(m, g[V0], 1, 0);
+                sb(m, g[V0], 2, 0);
+                sb(m, g[V0], 3, 0);
+                g[V0] = addu(g[V0], 4);
+                sb(m, g[V0], -4, 0);
+                if g[V1] == g[A0] {
+                    break;
+                }
+            }
+        }
+    }
+    g[T2] = addu(g[SP], 0xC);
+    g[AT] = lw(m, g[T2], 0);
+    g[T5] = 0xFE;
+    g[V0] = addu(g[V0], 6);
+    swl(m, g[V0], -6, g[AT]);
+    swr(m, g[V0], -3, g[AT]);
+    g[AT] = lbu(m, g[T2], 4);
+    sb(m, g[V0], -2, g[AT]);
+    g[T4] = lbu(m, g[T2], 5);
+    sb(m, g[V0], 0, g[T5]);
+    g[SP] = addu(g[SP], 0x18);
+    sb(m, g[V0], -1, g[T4]);
+}
+
+/// `func_80090A0C(channel, data)` (by shape libultra's
+/// `__osPfsGetOneChannelData`): reads the 6-byte status reply at
+/// `0x8014D720 + channel` (`__osPfsPifRam`, `channel` signed, 0 unless
+/// positive; the pointer stepped like [`func_8009094C`]'s) into the frame
+/// (`lwl`/`lwr` and two bytes, so at any alignment); `data->errno` (the
+/// byte `+3`) `= (rxsize & 0xC0) >> 4` with `rxsize` the reply's byte 1;
+/// if that is 0 also the halfword `+0 = (byte 4 << 8) | byte 3` (type) and
+/// the byte `+2` = byte 5 (status).
+///
+/// QUIRK: as [`func_8009094C`], `v1` ends at `channel + 4` for `channel`
+/// 1..3.
+///
+/// Frame (`sp - 0x18`): the reply at `+0xC..+0x11`. Leaves `v0` the reply's
+/// address, `a2 = a3 = channel & 3` (if positive), `at` the reply's byte 4,
+/// `t6`, `t8`..`t2` (and `t3`..`t5`, `t7` with a zero errno).
+///
+/// Domain: canonical `sp`, `data` and `channel`, the bytes in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80090A0C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[V0] = li(0x8015_0000);
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    g[V0] = addu(g[V0], (-0x28E0i64) as u64);
+    g[V1] = 0;
+    'b_80090A48: {
+        if (g[A0] as i64) > 0 {
+            g[A3] = g[A0] & 3;
+            g[A2] = g[A3];
+            if g[A3] != 0 {
+                loop {
+                    g[V1] = addu(g[V1], 1);
+                    g[V0] = addu(g[V0], 1);
+                    if g[A2] == g[V1] {
+                        break;
+                    }
+                }
+                if g[V1] == g[A0] {
+                    g[V1] = addu(g[V1], 4);
+                    break 'b_80090A48;
+                }
+            }
+            loop {
+                g[V1] = addu(g[V1], 4);
+                g[V0] = addu(g[V0], 4);
+                if g[V1] == g[A0] {
+                    break;
+                }
+            }
+        }
+    }
+    g[AT] = lwl(m, g[AT], g[V0], 0);
+    g[AT] = lwr(m, g[AT], g[V0], 3);
+    g[T6] = addu(g[SP], 0xC);
+    sw(m, g[T6], 0, g[AT]);
+    g[AT] = lbu(m, g[V0], 4);
+    sb(m, g[T6], 4, g[AT]);
+    g[T8] = lbu(m, g[V0], 5);
+    sb(m, g[T6], 5, g[T8]);
+    g[T9] = lbu(m, g[SP], 0xD);
+    g[T0] = g[T9] & 0xC0;
+    g[T1] = sra(g[T0], 4);
+    g[T2] = g[T1] & 0xFF;
+    sb(m, g[A1], 3, g[T1]);
+    if g[T2] == 0 {
+        g[T3] = lbu(m, g[SP], 0x10);
+        g[T5] = lbu(m, g[SP], 0xF);
+        g[T4] = sll(g[T3], 8);
+        g[T7] = g[T4] | g[T5];
+        sh(m, g[A1], 0, g[T7]);
+        g[T6] = lbu(m, g[SP], 0x11);
+        sb(m, g[A1], 2, g[T6]);
+    }
+    g[SP] = addu(g[SP], 0x18);
+}
+
+/// `func_80090AB0(p, n)` (by shape libultra's `__osSumcalc`): `v0` = the
+/// sum of the `n` bytes from `p` (`n` signed, 0 unless positive; `n & 3`
+/// one at a time, then four per step), 32-bit wrapping, masked to 16 bits.
+///
+/// Leaves `v1` the whole sum, `t1` the result, `a2 = n` (0 if not
+/// positive), `a0 = a3 = n & 3` (if positive), the last bytes in `t6`..`t0`.
+///
+/// Domain: canonical `p` and `n` (the loops end on whole-register
+/// compares), the bytes in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80090AB0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mem, ctx) = enter(rdram, ctx);
+    let m = &mem;
+    let g = &mut ctx.gpr;
+    g[V1] = 0;
+    g[V0] = g[A0];
+    g[A2] = 0;
+    'b_80090B18: {
+        if (g[A1] as i64) > 0 {
+            g[A3] = g[A1] & 3;
+            g[A0] = g[A3];
+            if g[A3] != 0 {
+                loop {
+                    g[T6] = lbu(m, g[V0], 0);
+                    g[A2] = addu(g[A2], 1);
+                    g[V0] = addu(g[V0], 1);
+                    g[V1] = addu(g[V1], g[T6]);
+                    if g[A0] == g[A2] {
+                        break;
+                    }
+                }
+                if g[A2] == g[A1] {
+                    g[V0] = g[V1];
+                    break 'b_80090B18;
+                }
+            }
+            loop {
+                g[T7] = lbu(m, g[V0], 0);
+                g[T8] = lbu(m, g[V0], 1);
+                g[T9] = lbu(m, g[V0], 2);
+                g[V1] = addu(g[V1], g[T7]);
+                g[T0] = lbu(m, g[V0], 3);
+                g[V1] = addu(g[V1], g[T8]);
+                g[A2] = addu(g[A2], 4);
+                g[V1] = addu(g[V1], g[T9]);
+                g[V0] = addu(g[V0], 4);
+                g[V1] = addu(g[V1], g[T0]);
+                if g[A2] == g[A1] {
+                    break;
+                }
+            }
+        }
+        g[V0] = g[V1];
+    }
+    g[T1] = g[V0] & 0xFFFF;
+    g[V0] = g[T1];
+}
+
+/// `func_80090B24(p, csum, icsum)` (by shape libultra's `__osIdCheckSum`):
+/// the halfwords `[icsum] = 0`, `[csum] = 0`, then for each of the 14
+/// halfwords `d` from `p`: `[csum] += d`, `[icsum] += !d` (each re-read and
+/// stored in that order, 16-bit wrapping; the first `[csum]` is `0 + d`
+/// without a re-read). Returns `v0 = 0`.
+///
+/// Leaves `a0 = 0x1C`, `v1 = 0x1C`, `a3 = p + 0x1C`, `t1`..`t3` the other
+/// cursors, `t5 = !d` (64-bit), `t6`..`t9` from the last step.
+///
+/// Domain: canonical, 2-aligned pointers, the halfwords in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80090B24(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    sh(m, g[A2], 0, 0);
+    sh(m, g[A1], 0, 0);
+    g[V0] = lhu(m, g[A0], 0);
+    g[A3] = addu(g[A0], 4);
+    g[T1] = addu(g[A3], 2);
+    g[T8] = addu(0, g[V0]);
+    sh(m, g[A1], 0, g[T8]);
+    g[T9] = lhu(m, g[A2], 0);
+    g[T5] = !g[V0];
+    g[T2] = addu(g[A3], 4);
+    g[T6] = addu(g[T9], g[T5]);
+    sh(m, g[A2], 0, g[T6]);
+    g[T7] = lhu(m, g[A1], 0);
+    g[V0] = lhu(m, g[A0], 2);
+    g[A0] = 0x1C;
+    g[T3] = addu(g[A3], 6);
+    g[T8] = addu(g[T7], g[V0]);
+    sh(m, g[A1], 0, g[T8]);
+    g[T9] = lhu(m, g[A2], 0);
+    g[T5] = !g[V0];
+    g[V1] = 4;
+    g[T6] = addu(g[T9], g[T5]);
+    sh(m, g[A2], 0, g[T6]);
+    loop {
+        g[V0] = lhu(m, g[A3], 0);
+        g[T7] = lhu(m, g[A1], 0);
+        g[V1] = addu(g[V1], 8);
+        g[T5] = !g[V0];
+        g[T8] = addu(g[T7], g[V0]);
+        sh(m, g[A1], 0, g[T8]);
+        g[T9] = lhu(m, g[A2], 0);
+        g[A3] = addu(g[A3], 8);
+        g[T1] = addu(g[T1], 8);
+        g[T6] = addu(g[T9], g[T5]);
+        sh(m, g[A2], 0, g[T6]);
+        g[T7] = lhu(m, g[A1], 0);
+        g[V0] = lhu(m, g[T1], -8);
+        g[T2] = addu(g[T2], 8);
+        g[T3] = addu(g[T3], 8);
+        g[T8] = addu(g[T7], g[V0]);
+        sh(m, g[A1], 0, g[T8]);
+        g[T9] = lhu(m, g[A2], 0);
+        g[T5] = !g[V0];
+        g[T6] = addu(g[T9], g[T5]);
+        sh(m, g[A2], 0, g[T6]);
+        g[T7] = lhu(m, g[A1], 0);
+        g[V0] = lhu(m, g[T2], -8);
+        g[T8] = addu(g[T7], g[V0]);
+        sh(m, g[A1], 0, g[T8]);
+        g[T9] = lhu(m, g[A2], 0);
+        g[T5] = !g[V0];
+        g[T6] = addu(g[T9], g[T5]);
+        sh(m, g[A2], 0, g[T6]);
+        g[T7] = lhu(m, g[A1], 0);
+        g[V0] = lhu(m, g[T3], -8);
+        g[T8] = addu(g[T7], g[V0]);
+        sh(m, g[A1], 0, g[T8]);
+        g[T9] = lhu(m, g[A2], 0);
+        g[T5] = !g[V0];
+        g[T6] = addu(g[T9], g[T5]);
+        sh(m, g[A2], 0, g[T6]);
+        if g[V1] == g[A0] {
+            break;
+        }
+    }
+    g[V0] = 0;
 }
 
 /// `func_80095AA0(e, a, b, c)` (**guess**: initialise a 0x14-byte event or
