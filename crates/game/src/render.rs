@@ -5204,6 +5204,47 @@ pub unsafe extern "C" fn func_800479A4(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x40);
 }
 
+/// `func_80060030(x)` (set the default light, **guess**):
+/// [`func_80086A20`]`(-1, ambient, diffuse, dir)` with the frame triples
+/// `ambient = (64, 64, 64)` at `sp + 0x34`, `diffuse = (255, 255, 255)` at
+/// `+0x28` and `dir = (0, 0, -100)` at `+0x1C` (stored in that order of
+/// triples, component by component). `x` is only spilled.
+///
+/// Frame (`sp - 0x40`): `ra` at `+0x14`, `x` spilled to its slot `+0x40`.
+/// Leaves `a0 = -1` (64-bit), `a1`..`a3` the triples, `f0 = 64.0`, `f2 =
+/// 255.0`, `f12 = 0.0`, `f4 = -100.0`, `at = 0xC2C80000` (where the callee
+/// leaves them), and the callee's registers.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80060030(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x40i64) as u64);
+    g[AT] = li(0x4280_0000);
+    f[0].set_u32l(g[AT] as u32);
+    g[AT] = li(0x437F_0000);
+    f[2].set_u32l(g[AT] as u32);
+    f[12].set_u32l(0);
+    g[AT] = li(0xC2C8_0000);
+    f[4].set_u32l(g[AT] as u32);
+    sw(m, g[SP], 0x14, g[RA]);
+    sw(m, g[SP], 0x40, g[A0]);
+    g[A0] = u64::MAX;
+    g[A1] = addu(g[SP], 0x34);
+    g[A2] = addu(g[SP], 0x28);
+    g[A3] = addu(g[SP], 0x1C);
+    for (off, r) in [(0x34, 0), (0x38, 0), (0x3C, 0), (0x28, 2), (0x2C, 2), (0x30, 2), (0x1C, 12), (0x20, 12), (0x24, 4)] {
+        sw(m, g[SP], off, u64::from(f[r].u32l()));
+    }
+    call(imports::func_80086A20, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x40);
+}
+
 /// `func_80084C30(type)`: fill the `OSTask` at `[0x801488C0]` (read again
 /// before every field): `ucode_boot` (`+8`) = rspboot at `0x80097FF0`,
 /// `ucode_boot_size` (`+0xC`) = `0xD0` (NOTES.md, "Code segment"),

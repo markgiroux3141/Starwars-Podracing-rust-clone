@@ -85,6 +85,7 @@ recomp_imports! {
     func_800152CC, // vec3 equal
     func_80015328, // vec3 add
     func_8001535C, // vec3 subtract
+    func_80015390, // vec3 dot
     func_800153C0, // vec3 length
     func_800153EC, // vec3 squared distance
     func_80015470, // vec3 distance
@@ -149,6 +150,7 @@ recomp_imports! {
     func_80031BBC, // stop channel
     func_800321F0, // stat update
     func_80033590, // a point on a node pair
+    func_80033878, // place a node pair
     func_80033E08, // Mtx ring next
     func_80034374, // 3x4 stack top as 4x4
     func_800344F4, // 4x4 float to Mtx
@@ -180,6 +182,7 @@ recomp_imports! {
     func_8003F99C, // element callback
     func_8003FA24, // pool broadcast
     func_8003FB78, // pool count and base
+    func_8003FD7C, // free an element
     func_8003FDCC, // nearest pool elements
     func_8004110C, // save a pose
     func_8004E488, // mask bits set/clear
@@ -205,6 +208,7 @@ recomp_imports! {
     func_80083D80, // first box in world space (self)
     func_80085F78, // camera record +0x154
     func_80086A20, // light from floats
+    func_80086CC8, // three halfwords at 0x801488B8
     func_80087814, // queue a screen rectangle
     func_80087FC0, // alHeapDBAlloc
     func_80088020, // alUnlink

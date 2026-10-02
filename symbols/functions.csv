@@ -833,17 +833,17 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8005F948,func_8005F948,ours,5,,recomp,,,
 0x8005F9CC,func_8005F9CC,ours,19,,recomp,,,
 0x8005FA38,func_8005FA38,ours,5,,recomp,,,
-0x80060030,func_80060030,ours,2,,recomp,,,
+0x80060030,func_80060030,ours,2,,rust_verified,unit_diff,high,default light (game::render)
 0x800600A0,func_800600A0,ours,20,,recomp,,,
 0x80060668,func_80060668,ours,0,,rust_verified,unit_diff,high,table-driven settings pick; QUIRK: unbounded table index (game::misc)
 0x80060880,func_80060880,ours,23,,recomp,,,
-0x80060C6C,func_80060C6C,ours,2,,recomp,,,
+0x80060C6C,func_80060C6C,ours,2,,rust_verified,unit_diff,high,show or hide the node [0x8011AC80] by flag bit 2; a late bit by three globals (game::misc)
 0x80060D70,func_80060D70,ours,20,,recomp,,,
 0x80060DE4,func_80060DE4,ours,21,,recomp,,,
 0x80062270,func_80062270,ours,23,,recomp,,,
 0x80062C78,func_80062C78,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
-0x80062C80,func_80062C80,ours,2,,recomp,,,
-0x80062E14,func_80062E14,ours,2,,recomp,,,
+0x80062C80,func_80062C80,ours,2,,rust_verified,unit_diff,high,an object's nodes hidden and shown by state and kind; pending count added (game::misc)
+0x80062E14,func_80062E14,ours,2,,rust_verified,unit_diff,high,"element messages: Aloc/Free/Modl 1, Load/RSet free, else 0 (game::misc)"
 0x80062EC8,func_80062EC8,ours,3,,recomp,,,
 0x80063084,func_80063084,ours,22,,recomp,,,
 0x80063344,func_80063344,ours,0,,rust_verified,unit_diff,high,float pair by [obj+8] type and [obj+0x88] index (jump table) (game::misc)
@@ -851,7 +851,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8006373C,func_8006373C,ours,22,,recomp,,,
 0x80063AA0,func_80063AA0,ours,22,,recomp,,,
 0x80063AE0,func_80063AE0,ours,3,,recomp,,,
-0x80063B60,func_80063B60,ours,2,,recomp,,,
+0x80063B60,func_80063B60,ours,2,,rust_verified,unit_diff,high,"turn toward a target: move along d until cos >= 0.5 (40 moves at most), place the nodes (game::misc)"
 0x80063D0C,func_80063D0C,ours,0,,rust_verified,unit_diff,high,point lookup in 16 entries at 0x800A5100 (game::misc)
 0x80063E08,func_80063E08,ours,1,,rust_verified,unit_diff,high,place at a start point (table 0x800A5100) (game::misc)
 0x80063E4C,func_80063E4C,ours,22,,recomp,,,
@@ -861,7 +861,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80064A88,func_80064A88,ours,0,,rust_verified,unit_diff,high,"[0x8011A240] += x * dt, clamped to 0..1 (game::misc)"
 0x80064AF4,func_80064AF4,ours,0,,rust_verified,unit_diff,high,[0x8011A278] counted down by dt (game::misc)
 0x80064B44,func_80064B44,ours,4,,recomp,,,
-0x80064E90,func_80064E90,ours,2,,recomp,,,
+0x80064E90,func_80064E90,ours,2,,rust_verified,unit_diff,high,"hide an object's nodes, clear its pointed word, free it (game::misc)"
 0x80064F1C,func_80064F1C,ours,3,,recomp,,,
 0x8006506C,func_8006506C,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
 0x80065074,func_80065074,ours,4,,recomp,,,
