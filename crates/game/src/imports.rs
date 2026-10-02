@@ -215,6 +215,7 @@ recomp_imports! {
     func_8008AB84, // __ll_lshift
     func_8008C550, // osGetCount (no C: a double in tests)
     func_80090500, // osSetIntMask (a double)
+    func_80096710, // alCopy
 }
 
 /// Hooks into the runtime that N64Recomp's generated code calls (recomp.h),
