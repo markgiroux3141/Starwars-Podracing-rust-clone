@@ -19717,6 +19717,675 @@ pub unsafe extern "C" fn func_800521C0(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x18);
 }
 
+/// `func_80052208(o)` (**guess**: race positions and gaps): ranks the `n =
+/// [o + 0x1BC]` racer records at `R = [0x8011B1B8]` (0x88 bytes each,
+/// `R` re-read at every use; `q = [r + 0x84]` a record's pod object) by
+/// their progress figures, with the players' records `P1 = [0x8011B1BC]`,
+/// `P2 = [0x8011B1C0]`. `s[i]` is a float array in the frame.
+///
+/// 1. For each record `i` (while `i < n`, `n` re-read): the rank halfword
+///    `[r + 0x5C] = -1`, bits 15 then 16 of `[q + 0x60]` cleared, `s[i]` =
+///    [`func_800521C0`]`(r)`; if `r == P1`, `f20 = s[i]` and `j1 = i`; if
+///    `r == P2`, `f22 = s[i]` and `j2 = i`; if bit 8 of `[q + 0x60]` is
+///    set, the reference `f18` = [`func_80052134`]`(r)` if bit 1 of `[r +
+///    8]` is set, else `s[i]` (`f18` starts as -1.0; the last such record
+///    wins).
+/// 2. Two top-3 tables (distance, index), `A` at `sp + 0x70`/`0x7C` and
+///    `B` at `sp + 0x58`/`0x64`, start as `(K1, -1)` (`K1 = [0x800ACE3C]`,
+///    10000.0 in the ROM). With `P2` set, unless `f22 < f20` the players
+///    swap (`f20`, `j1` become the leading player's).
+/// 3. `n` times (`n` re-read after each ranked record): `k` = the first
+///    index with the largest `s[k] > 0.0` (strict compares, from 0.0); if
+///    none, nothing. Else with `rank` = 1, 2, ..: if bit 1 of `[r + 8]`,
+///    `s[k]` = [`func_80052134`]`(r)`; for `rank` 1 the leader's figure `L
+///    = s[k]` (`[sp + 0x9C]`); `[q + 0x128] = L - s[k]`;
+///    - without `P1`: `[q + 0x130] = -100.0`;
+///    - one player: `[q + 0x130]` = 0.0 for `k == j1`, else `d = f20 -
+///      s[k]`, and `(|d|, k)` goes into `A`;
+///    - two: for `k == j1`, `[q + 0x130] = 0.0`, `[q + 0x134] = f22 - f20`;
+///      for `k == j2`, `[q + 0x134] = 0.0`, `[q + 0x130] = f20 - f22`; else
+///      `[q + 0x130] = d1 = f20 - s[k]`, `[q + 0x134] = d2 = f22 - s[k]`,
+///      `(|d1|, k)` into `A` and `(|d2|, k)` into `B`;
+///
+///    then `[q + 0x12C] = f18 - s[k]`, `s[k] = 0.0`, `[r + 0x5C] = rank`.
+///    Insertion keeps a table ascending: before the first entry it is
+///    smaller than (`<`), shifting the rest down, the third dropped. `|d|`
+///    negates `d < 0.0` only.
+/// 4. With `P2` set, `B`'s first and second entries `k` (if not -1) get bit
+///    16 of `[q + 0x60]` if `s[k] < f32([o + 0x1C8]) - K` (`K` = `[0x800ACE40]`,
+///    `[0x800ACE44]`); `A`'s first and second get bit 15 set and bit 16
+///    cleared under the same test with `K = [0x800ACE48]` (0.1 in the ROM,
+///    all three). QUIRK: `s[k]` was zeroed when `k` was ranked, so each
+///    test is `0.0 < f32([o + 0x1C8]) - K`.
+///
+/// QUIRK: `f20`, `f22`, `j1`, `j2` live in the frame words `[sp + 0x98]`,
+/// `[sp + 0x94]`, `[sp + 0x8C]`, `[sp + 0x88]`, read before anything
+/// writes them: a player whose record isn't among the `n` (or `n <= 0`)
+/// leaves the uninitialised words in use (an index there that names a
+/// racer makes it a player).
+///
+/// Frame (`sp - 0xE8`): `s0`..`s3`, `ra` saved at `+0x24`..`+0x34`, `f20`,
+/// `f22` (64-bit) at `+0x10`, `+0x18`; `s[i]` at `+0xAC + 4i` (unbounded:
+/// from `i = 12` it runs into the spill slots `+0xDC`, `+0xE4`); spills of
+/// `v1`, `a2`, `f18` at `+0x3C`, `+0xE4`, `+0x90` and of `a1`, `a2`, `a3` at
+/// `+0xA4`, `+0xDC`, `+0xA8` around the calls. In the walks `s1 =
+/// 0x8011B1B8`, `s0 = 0x88 i`, `s2 = -1`, `s3 = o`. Restores `s0`..`s3`
+/// (sign-extended) and `f20`, `f22`; leaves `f18`, `f14 = f16 = 0.0`, `t0 =
+/// P2`, `t1 = 0x88`, `t2 = sp + 0xAC`, `a3` = the next rank, the last
+/// iteration's and the threshold tests' registers.
+///
+/// Domain: `n <= 12`; the records, pods and their fields in RDRAM; the
+/// callees' domains (no NaN figures); `f20`, `f22` (including the
+/// uninitialised words, when used) not NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80052208(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    let mut c1cs;
+    g[SP] = addu(g[SP], (-0xE8i64) as u64);
+    sw(m, g[SP], 0x34, g[RA]);
+    sw(m, g[SP], 0x30, g[S3]);
+    sw(m, g[SP], 0x2C, g[S2]);
+    sw(m, g[SP], 0x28, g[S1]);
+    sw(m, g[SP], 0x24, g[S0]);
+    sd(m, g[SP], 0x18, f[22].u64);
+    sd(m, g[SP], 0x10, f[20].u64);
+    // Pass 1 (n = [o + 0x1BC] > 0): f18 = -1.0 the reference; f22, f20 the
+    // players' figures from their (QUIRK: uninitialised) slots; s2 = -1, s0 =
+    // 0x88 i, v1 = &s[i].
+    g[T6] = lw(m, g[A0], 0x1BC);
+    g[AT] = li(0xBF80_0000);
+    f[18].set_u32l(g[AT] as u32);
+    g[S3] = g[A0];
+    g[A2] = 0;
+    if (g[T6] as i64) > 0 {
+        g[S1] = li(0x8011_B1B8);
+        g[S0] = 0;
+        g[V1] = addu(g[SP], 0xAC);
+        f[22].set_u32l(lw(m, g[SP], 0x94) as u32);
+        f[20].set_u32l(lw(m, g[SP], 0x98) as u32);
+        g[S2] = u64::MAX;
+        loop {
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            g[T7] = lw(m, g[S1], 0);
+            g[AT] = li(0xFFFF_7FFF);
+            g[T8] = addu(g[T7], g[S0]);
+            sh(m, g[T8], 0x5C, g[S2]);
+            g[T9] = lw(m, g[S1], 0);
+            g[T3] = addu(g[T9], g[S0]);
+            g[V0] = lw(m, g[T3], 0x84);
+            g[T4] = lw(m, g[V0], 0x60);
+            g[T5] = g[T4] & g[AT];
+            sw(m, g[V0], 0x60, g[T5]);
+            g[T6] = lw(m, g[S1], 0);
+            g[AT] = li(0xFFFE_FFFF);
+            g[T7] = addu(g[T6], g[S0]);
+            g[V0] = lw(m, g[T7], 0x84);
+            g[T8] = lw(m, g[V0], 0x60);
+            g[T9] = g[T8] & g[AT];
+            sw(m, g[V0], 0x60, g[T9]);
+            g[T3] = lw(m, g[S1], 0);
+            sw(m, g[SP], 0x90, u64::from(f[18].u32l()));
+            sw(m, g[SP], 0xE4, g[A2]);
+            sw(m, g[SP], 0x3C, g[V1]);
+            g[A0] = addu(g[S0], g[T3]);
+            call(imports::func_800521C0, m, ctx);
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            g[V1] = lw(m, g[SP], 0x3C);
+            g[A2] = lw(m, g[SP], 0xE4);
+            f[18].set_u32l(lw(m, g[SP], 0x90) as u32);
+            g[V0] = lw(m, g[S1], 0);
+            g[T4] = li(0x8012_0000);
+            sw(m, g[V1], 0, u64::from(f[0].u32l()));
+            g[T4] = lw(m, g[T4], -0x4E44);
+            g[A1] = addu(g[S0], g[V0]);
+            g[T5] = li(0x8012_0000);
+            g[A0] = addu(g[V0], g[S0]);
+            if g[T4] == g[A1] {
+                sw(m, g[SP], 0x8C, g[A2]);
+                f[20].set_u32l(lw(m, g[V1], 0) as u32);
+            }
+            g[T5] = lw(m, g[T5], -0x4E40);
+            if g[T5] != g[A1] {
+                g[T6] = lw(m, g[A0], 0x84);
+            } else {
+                sw(m, g[SP], 0x88, g[A2]);
+                f[22].set_u32l(lw(m, g[V1], 0) as u32);
+                g[T6] = lw(m, g[A0], 0x84);
+            }
+            g[T7] = lw(m, g[T6], 0x60);
+            g[T8] = g[T7] & 0x100;
+            if g[T8] == 0 {
+                g[T4] = lw(m, g[S3], 0x1BC);
+            } else {
+                g[T9] = lw(m, g[A0], 8);
+                g[A0] = g[A1];
+                g[T3] = g[T9] & 2;
+                if g[T3] == 0 {
+                    f[18].set_u32l(lw(m, g[V1], 0) as u32);
+                } else {
+                    sw(m, g[SP], 0x3C, g[V1]);
+                    sw(m, g[SP], 0xE4, g[A2]);
+                    call(imports::func_80052134, m, ctx);
+                    let g = &mut ctx.gpr;
+                    let f = &mut ctx.fpr;
+                    g[V1] = lw(m, g[SP], 0x3C);
+                    g[A2] = lw(m, g[SP], 0xE4);
+                    f[18].set_u32l(f[0].u32l());
+                }
+                let g = &mut ctx.gpr;
+                g[T4] = lw(m, g[S3], 0x1BC);
+            }
+            let g = &mut ctx.gpr;
+            g[A2] = addu(g[A2], 1);
+            g[S0] = addu(g[S0], 0x88);
+            g[AT] = slt(g[A2], g[T4]);
+            g[V1] = addu(g[V1], 4);
+            if g[AT] == 0 {
+                break;
+            }
+        }
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        sw(m, g[SP], 0x98, u64::from(f[20].u32l()));
+        sw(m, g[SP], 0x94, u64::from(f[22].u32l()));
+    }
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[S1] = li(0x8012_0000);
+    // Pass 2: f20, f22 re-read; the tables A (sp + 0x70, indices + 0x7C) and
+    // B (sp + 0x58, + 0x64) = (K1, -1) three times.
+    g[T0] = li(0x8012_0000);
+    g[AT] = li(0x800B_0000);
+    g[S1] = addu(g[S1], (-0x4E48i64) as u64);
+    g[S2] = u64::MAX;
+    f[20].set_u32l(lw(m, g[SP], 0x98) as u32);
+    f[22].set_u32l(lw(m, g[SP], 0x94) as u32);
+    g[A3] = 1;
+    f[0].set_u32l(lw(m, g[AT], -0x31C4) as u32);
+    g[T0] = lw(m, g[T0], -0x4E40);
+    g[V1] = addu(g[SP], 0x7C);
+    g[A0] = addu(g[SP], 0x70);
+    g[A1] = addu(g[SP], 0x64);
+    g[V0] = addu(g[SP], 0x58);
+    g[A2] = addu(g[SP], 0x64);
+    loop {
+        g[V0] = addu(g[V0], 4);
+        g[AT] = sltu(g[V0], g[A2]);
+        g[V1] = addu(g[V1], 4);
+        g[A0] = addu(g[A0], 4);
+        g[A1] = addu(g[A1], 4);
+        sw(m, g[V1], -4, g[S2]);
+        sw(m, g[A0], -4, u64::from(f[0].u32l()));
+        sw(m, g[A1], -4, g[S2]);
+        sw(m, g[V0], -4, u64::from(f[0].u32l()));
+        if g[AT] == 0 {
+            break;
+        }
+    }
+    // With P2: unless f22 < f20 the players swap (and j1 = [sp + 0x8C], j2 =
+    // [sp + 0x88] with them).
+    'b_80052408: {
+        g[T2] = addu(g[SP], 0xAC);
+        if g[T0] != 0 {
+            c1cs = f[22].fl() < f[20].fl();
+            g[A2] = lw(m, g[SP], 0x8C);
+            g[T5] = lw(m, g[SP], 0x88);
+            if c1cs {
+                g[A0] = lw(m, g[S3], 0x1BC);
+                break 'b_80052408;
+            }
+            f[0].set_u32l(f[20].u32l());
+            f[20].set_u32l(f[22].u32l());
+            sw(m, g[SP], 0x8C, g[T5]);
+            sw(m, g[SP], 0x88, g[A2]);
+            f[22].set_u32l(f[0].u32l());
+        }
+        g[A0] = lw(m, g[S3], 0x1BC);
+    }
+    // Pass 3, n times: a1 = the first index of the largest s > 0.0.
+    'b_80052804: {
+        g[A2] = 0;
+        if (g[A0] as i64) > 0 {
+            f[16].set_u32l(0);
+            f[14].set_u32l(0);
+            g[T1] = 0x88;
+            g[A1] = g[S2];
+            loop {
+                let g = &mut ctx.gpr;
+                let f = &mut ctx.fpr;
+                f[2].set_u32l(f[14].u32l());
+                g[V0] = 0;
+                if (g[A0] as i64) > 0 {
+                    g[V1] = addu(g[SP], 0xAC);
+                    loop {
+                        f[0].set_u32l(lw(m, g[V1], 0) as u32);
+                        if !(f[2].fl() < f[0].fl()) {
+                            g[V0] = addu(g[V0], 1);
+                        } else {
+                            g[A1] = g[V0];
+                            f[2].set_u32l(f[0].u32l());
+                            g[V0] = addu(g[V0], 1);
+                        }
+                        g[AT] = slt(g[V0], g[A0]);
+                        g[V1] = addu(g[V1], 4);
+                        if g[AT] == 0 {
+                            break;
+                        }
+                    }
+                }
+                // None: the next round. Else s0 = 0x88 k, v1 = the record; a finished
+                // racer (bit 1 of [r + 8]) gets s[k] = func_80052134(r).
+                if g[A1] == g[S2] {
+                    g[A2] = addu(g[A2], 1);
+                } else {
+                    let (lo, _) = multu(g[A1], g[T1]);
+                    g[V0] = lw(m, g[S1], 0);
+                    g[S0] = lo;
+                    g[V1] = addu(g[V0], g[S0]);
+                    g[T6] = lw(m, g[V1], 8);
+                    g[A0] = addu(g[S0], g[V0]);
+                    g[T7] = g[T6] & 2;
+                    if g[T7] == 0 {
+                        g[T4] = sll(g[A1], 2);
+                    } else {
+                        sw(m, g[SP], 0xA4, g[A1]);
+                        sw(m, g[SP], 0xDC, g[A2]);
+                        sw(m, g[SP], 0xA8, g[A3]);
+                        sw(m, g[SP], 0x90, u64::from(f[18].u32l()));
+                        call(imports::func_80052134, m, ctx);
+                        let g = &mut ctx.gpr;
+                        let f = &mut ctx.fpr;
+                        g[A1] = lw(m, g[SP], 0xA4);
+                        g[T2] = addu(g[SP], 0xAC);
+                        g[A2] = lw(m, g[SP], 0xDC);
+                        g[T8] = sll(g[A1], 2);
+                        g[T9] = addu(g[T2], g[T8]);
+                        g[A3] = lw(m, g[SP], 0xA8);
+                        f[18].set_u32l(lw(m, g[SP], 0x90) as u32);
+                        sw(m, g[T9], 0, u64::from(f[0].u32l()));
+                        g[T3] = lw(m, g[S1], 0);
+                        f[14].set_u32l(0);
+                        f[16].set_u32l(0);
+                        g[T1] = 0x88;
+                        g[V1] = addu(g[T3], g[S0]);
+                        g[T4] = sll(g[A1], 2);
+                    }
+                    let g = &mut ctx.gpr;
+                    let f = &mut ctx.fpr;
+                    // Rank 1: the leader's figure L at [sp + 0x9C]; [q + 0x128] = L - s[k].
+                    g[AT] = 1;
+                    g[V0] = addu(g[T2], g[T4]);
+                    if g[A3] == g[AT] {
+                        f[4].set_u32l(lw(m, g[V0], 0) as u32);
+                        sw(m, g[SP], 0x9C, u64::from(f[4].u32l()));
+                    }
+                    'b_800527BC: {
+                        f[6].set_u32l(lw(m, g[SP], 0x9C) as u32);
+                        f[8].set_u32l(lw(m, g[V0], 0) as u32);
+                        g[T5] = lw(m, g[V1], 0x84);
+                        g[T6] = li(0x8012_0000);
+                        f[10].set_fl(f[6].fl() - f[8].fl());
+                        g[T3] = li(0x8012_0000);
+                        sw(m, g[T5], 0x128, u64::from(f[10].u32l()));
+                        g[T6] = lw(m, g[T6], -0x4E44);
+                        if g[T6] != 0 {
+                            g[T3] = lw(m, g[T3], -0x4E40);
+                            g[T4] = lw(m, g[SP], 0x8C);
+                            g[T9] = lw(m, g[SP], 0x8C);
+                            // One player (P2 == 0): [q + 0x130] = 0.0 for j1, else d = f20 - s[k]
+                            // and (|d|, k) into A.
+                            if g[T3] == 0 {
+                                if g[T9] != g[A1] {
+                                    f[10].set_u32l(lw(m, g[V0], 0) as u32);
+                                    g[T6] = lw(m, g[S1], 0);
+                                    f[0].set_fl(f[20].fl() - f[10].fl());
+                                    g[T7] = addu(g[T6], g[S0]);
+                                    g[T8] = lw(m, g[T7], 0x84);
+                                    c1cs = f[0].fl() < f[14].fl();
+                                    sw(m, g[T8], 0x130, u64::from(f[0].u32l()));
+                                    f[4].set_u32l(lw(m, g[SP], 0x70) as u32);
+                                    g[T9] = lw(m, g[SP], 0x80);
+                                    f[8].set_u32l(lw(m, g[SP], 0x74) as u32);
+                                    if c1cs {
+                                        f[0].set_fl(-f[0].fl());
+                                    }
+                                    if !(f[0].fl() < f[4].fl()) {
+                                        c1cs = f[0].fl() < f[8].fl();
+                                        g[T4] = lw(m, g[SP], 0x80);
+                                        f[10].set_u32l(lw(m, g[SP], 0x78) as u32);
+                                        if !c1cs {
+                                            c1cs = f[0].fl() < f[10].fl();
+                                            if !c1cs {
+                                                f[6].set_u32l(lw(m, g[V0], 0) as u32);
+                                                break 'b_800527BC;
+                                            }
+                                            sw(m, g[SP], 0x84, g[A1]);
+                                            sw(m, g[SP], 0x78, u64::from(f[0].u32l()));
+                                        } else {
+                                            sw(m, g[SP], 0x84, g[T4]);
+                                            sw(m, g[SP], 0x78, u64::from(f[8].u32l()));
+                                            sw(m, g[SP], 0x80, g[A1]);
+                                            sw(m, g[SP], 0x74, u64::from(f[0].u32l()));
+                                        }
+                                    } else {
+                                        f[6].set_u32l(lw(m, g[SP], 0x74) as u32);
+                                        g[T3] = lw(m, g[SP], 0x7C);
+                                        sw(m, g[SP], 0x84, g[T9]);
+                                        sw(m, g[SP], 0x74, u64::from(f[4].u32l()));
+                                        sw(m, g[SP], 0x7C, g[A1]);
+                                        sw(m, g[SP], 0x70, u64::from(f[0].u32l()));
+                                        sw(m, g[SP], 0x78, u64::from(f[6].u32l()));
+                                        sw(m, g[SP], 0x80, g[T3]);
+                                    }
+                                } else {
+                                    g[T3] = lw(m, g[S1], 0);
+                                    g[T4] = addu(g[T3], g[S0]);
+                                    g[T5] = lw(m, g[T4], 0x84);
+                                    sw(m, g[T5], 0x130, u64::from(f[16].u32l()));
+                                }
+                            } else if g[T4] != g[A1] {
+                                // Two players, k not j1 (j1: the last branch): j2, or d1 into A, d2 into B.
+                                g[T4] = lw(m, g[SP], 0x88);
+                                if g[T4] != g[A1] {
+                                    f[2].set_u32l(lw(m, g[V0], 0) as u32);
+                                    g[T4] = lw(m, g[S1], 0);
+                                    f[0].set_fl(f[20].fl() - f[2].fl());
+                                    g[T5] = addu(g[T4], g[S0]);
+                                    g[T6] = lw(m, g[T5], 0x84);
+                                    f[12].set_fl(f[22].fl() - f[2].fl());
+                                    sw(m, g[T6], 0x130, u64::from(f[0].u32l()));
+                                    g[T7] = lw(m, g[S1], 0);
+                                    c1cs = f[0].fl() < f[14].fl();
+                                    g[T8] = addu(g[T7], g[S0]);
+                                    g[T9] = lw(m, g[T8], 0x84);
+                                    sw(m, g[T9], 0x134, u64::from(f[12].u32l()));
+                                    f[10].set_u32l(lw(m, g[SP], 0x70) as u32);
+                                    if c1cs {
+                                        f[0].set_fl(-f[0].fl());
+                                    }
+                                    'b_80052660: {
+                                        c1cs = f[0].fl() < f[10].fl();
+                                        g[T3] = lw(m, g[SP], 0x80);
+                                        f[6].set_u32l(lw(m, g[SP], 0x74) as u32);
+                                        if !c1cs {
+                                            c1cs = f[0].fl() < f[6].fl();
+                                            g[T5] = lw(m, g[SP], 0x80);
+                                            f[8].set_u32l(lw(m, g[SP], 0x78) as u32);
+                                            if !c1cs {
+                                                c1cs = f[0].fl() < f[8].fl();
+                                                if !c1cs {
+                                                    c1cs = f[12].fl() < f[14].fl();
+                                                    break 'b_80052660;
+                                                }
+                                                sw(m, g[SP], 0x84, g[A1]);
+                                                sw(m, g[SP], 0x78, u64::from(f[0].u32l()));
+                                            } else {
+                                                sw(m, g[SP], 0x84, g[T5]);
+                                                sw(m, g[SP], 0x78, u64::from(f[6].u32l()));
+                                                sw(m, g[SP], 0x80, g[A1]);
+                                                sw(m, g[SP], 0x74, u64::from(f[0].u32l()));
+                                            }
+                                        } else {
+                                            f[4].set_u32l(lw(m, g[SP], 0x74) as u32);
+                                            g[T4] = lw(m, g[SP], 0x7C);
+                                            sw(m, g[SP], 0x84, g[T3]);
+                                            sw(m, g[SP], 0x74, u64::from(f[10].u32l()));
+                                            sw(m, g[SP], 0x7C, g[A1]);
+                                            sw(m, g[SP], 0x70, u64::from(f[0].u32l()));
+                                            sw(m, g[SP], 0x78, u64::from(f[4].u32l()));
+                                            sw(m, g[SP], 0x80, g[T4]);
+                                        }
+                                        c1cs = f[12].fl() < f[14].fl();
+                                    }
+                                    f[4].set_u32l(lw(m, g[SP], 0x58) as u32);
+                                    g[T6] = lw(m, g[SP], 0x68);
+                                    f[6].set_u32l(lw(m, g[SP], 0x5C) as u32);
+                                    if !c1cs {
+                                        f[0].set_u32l(f[12].u32l());
+                                    } else {
+                                        f[0].set_fl(-f[12].fl());
+                                    }
+                                    if !(f[0].fl() < f[4].fl()) {
+                                        c1cs = f[0].fl() < f[6].fl();
+                                        g[T8] = lw(m, g[SP], 0x68);
+                                        f[8].set_u32l(lw(m, g[SP], 0x60) as u32);
+                                        if !c1cs {
+                                            c1cs = f[0].fl() < f[8].fl();
+                                            if !c1cs {
+                                                f[6].set_u32l(lw(m, g[V0], 0) as u32);
+                                                break 'b_800527BC;
+                                            }
+                                            sw(m, g[SP], 0x6C, g[A1]);
+                                            sw(m, g[SP], 0x60, u64::from(f[0].u32l()));
+                                        } else {
+                                            sw(m, g[SP], 0x6C, g[T8]);
+                                            sw(m, g[SP], 0x60, u64::from(f[6].u32l()));
+                                            sw(m, g[SP], 0x68, g[A1]);
+                                            sw(m, g[SP], 0x5C, u64::from(f[0].u32l()));
+                                        }
+                                    } else {
+                                        f[10].set_u32l(lw(m, g[SP], 0x5C) as u32);
+                                        g[T7] = lw(m, g[SP], 0x64);
+                                        sw(m, g[SP], 0x6C, g[T6]);
+                                        sw(m, g[SP], 0x5C, u64::from(f[4].u32l()));
+                                        sw(m, g[SP], 0x64, g[A1]);
+                                        sw(m, g[SP], 0x58, u64::from(f[0].u32l()));
+                                        sw(m, g[SP], 0x60, u64::from(f[10].u32l()));
+                                        sw(m, g[SP], 0x68, g[T7]);
+                                    }
+                                } else {
+                                    g[T5] = lw(m, g[S1], 0);
+                                    f[8].set_fl(f[20].fl() - f[22].fl());
+                                    g[T6] = addu(g[T5], g[S0]);
+                                    g[T7] = lw(m, g[T6], 0x84);
+                                    sw(m, g[T7], 0x134, u64::from(f[16].u32l()));
+                                    g[T8] = lw(m, g[S1], 0);
+                                    g[T9] = addu(g[T8], g[S0]);
+                                    g[T3] = lw(m, g[T9], 0x84);
+                                    sw(m, g[T3], 0x130, u64::from(f[8].u32l()));
+                                }
+                            } else {
+                                g[T5] = lw(m, g[S1], 0);
+                                f[6].set_fl(f[22].fl() - f[20].fl());
+                                g[T6] = addu(g[T5], g[S0]);
+                                g[T7] = lw(m, g[T6], 0x84);
+                                sw(m, g[T7], 0x130, u64::from(f[16].u32l()));
+                                g[T8] = lw(m, g[S1], 0);
+                                g[T9] = addu(g[T8], g[S0]);
+                                g[T3] = lw(m, g[T9], 0x84);
+                                sw(m, g[T3], 0x134, u64::from(f[6].u32l()));
+                            }
+                        } else {
+                            // No P1: [q + 0x130] = -100.0.
+                            g[T7] = lw(m, g[S1], 0);
+                            g[AT] = li(0xC2C8_0000);
+                            f[4].set_u32l(g[AT] as u32);
+                            g[T8] = addu(g[T7], g[S0]);
+                            g[T9] = lw(m, g[T8], 0x84);
+                            sw(m, g[T9], 0x130, u64::from(f[4].u32l()));
+                        }
+                        f[6].set_u32l(lw(m, g[V0], 0) as u32);
+                    }
+                    // [q + 0x12C] = f18 - s[k], s[k] = 0.0, the rank halfword; n re-read.
+                    g[T5] = lw(m, g[S1], 0);
+                    f[4].set_fl(f[18].fl() - f[6].fl());
+                    g[T6] = addu(g[T5], g[S0]);
+                    g[T7] = lw(m, g[T6], 0x84);
+                    sw(m, g[T7], 0x12C, u64::from(f[4].u32l()));
+                    g[T8] = lw(m, g[S1], 0);
+                    sw(m, g[V0], 0, u64::from(f[14].u32l()));
+                    g[T9] = addu(g[T8], g[S0]);
+                    sh(m, g[T9], 0x5C, g[A3]);
+                    g[A0] = lw(m, g[S3], 0x1BC);
+                    g[A3] = addu(g[A3], 1);
+                    g[A2] = addu(g[A2], 1);
+                }
+                let g = &mut ctx.gpr;
+                g[AT] = slt(g[A2], g[A0]);
+                if g[AT] == 0 {
+                    break;
+                }
+                g[A1] = g[S2];
+            }
+            let g = &mut ctx.gpr;
+            g[T0] = li(0x8012_0000);
+            g[T0] = lw(m, g[T0], -0x4E40);
+            g[T1] = 0x88;
+            break 'b_80052804;
+        }
+        let g = &mut ctx.gpr;
+        g[T1] = 0x88;
+    }
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    // Pass 4: B's first two entries with K2, K3 (with P2), then A's first two
+    // with K4, against f32([o + 0x1C8]) - K and the (zeroed: QUIRK) s[k].
+    'b_800528D8: {
+        g[T2] = addu(g[SP], 0xAC);
+        if g[T0] != 0 {
+            g[T3] = lw(m, g[SP], 0x64);
+            if g[S2] == g[T3] {
+                g[T6] = lw(m, g[SP], 0x68);
+            } else {
+                g[T6] = lw(m, g[S3], 0x1C8);
+                g[AT] = li(0x800B_0000);
+                f[0].set_u32l(lw(m, g[AT], -0x31C0) as u32);
+                f[10].set_u32l(g[T6] as u32);
+                g[T4] = sll(g[T3], 2);
+                g[T5] = addu(g[T2], g[T4]);
+                f[6].set_fl(fpu::cvt_s_w(f[10].u32l(), fpu::NEAREST));
+                f[8].set_u32l(lw(m, g[T5], 0) as u32);
+                f[4].set_fl(f[6].fl() - f[0].fl());
+                if !(f[8].fl() < f[4].fl()) {
+                    g[T6] = lw(m, g[SP], 0x68);
+                } else {
+                    let (lo, _) = multu(g[T3], g[T1]);
+                    g[T7] = lw(m, g[S1], 0);
+                    g[AT] = li(0x1_0000);
+                    g[T8] = lo;
+                    g[T9] = addu(g[T7], g[T8]);
+                    g[V0] = lw(m, g[T9], 0x84);
+                    g[T4] = lw(m, g[V0], 0x60);
+                    g[T5] = g[T4] | g[AT];
+                    sw(m, g[V0], 0x60, g[T5]);
+                    g[T6] = lw(m, g[SP], 0x68);
+                }
+            }
+            g[AT] = li(0x800B_0000);
+            f[0].set_u32l(lw(m, g[AT], -0x31BC) as u32);
+            if g[S2] == g[T6] {
+                g[T8] = lw(m, g[SP], 0x7C);
+                break 'b_800528D8;
+            }
+            g[T8] = lw(m, g[S3], 0x1C8);
+            g[T3] = sll(g[T6], 2);
+            g[T7] = addu(g[T2], g[T3]);
+            f[6].set_u32l(g[T8] as u32);
+            f[10].set_u32l(lw(m, g[T7], 0) as u32);
+            f[8].set_fl(fpu::cvt_s_w(f[6].u32l(), fpu::NEAREST));
+            f[4].set_fl(f[8].fl() - f[0].fl());
+            if !(f[10].fl() < f[4].fl()) {
+                g[T8] = lw(m, g[SP], 0x7C);
+                break 'b_800528D8;
+            }
+            let (lo, _) = multu(g[T6], g[T1]);
+            g[T9] = lw(m, g[S1], 0);
+            g[AT] = li(0x1_0000);
+            g[T4] = lo;
+            g[T5] = addu(g[T9], g[T4]);
+            g[V0] = lw(m, g[T5], 0x84);
+            g[T3] = lw(m, g[V0], 0x60);
+            g[T7] = g[T3] | g[AT];
+            sw(m, g[V0], 0x60, g[T7]);
+        }
+        g[T8] = lw(m, g[SP], 0x7C);
+    }
+    g[AT] = li(0x800B_0000);
+    f[0].set_u32l(lw(m, g[AT], -0x31B8) as u32);
+    if g[S2] == g[T8] {
+        g[T9] = lw(m, g[SP], 0x80);
+    } else {
+        g[T4] = lw(m, g[S3], 0x1C8);
+        g[T6] = sll(g[T8], 2);
+        g[T9] = addu(g[T2], g[T6]);
+        f[8].set_u32l(g[T4] as u32);
+        f[6].set_u32l(lw(m, g[T9], 0) as u32);
+        f[10].set_fl(fpu::cvt_s_w(f[8].u32l(), fpu::NEAREST));
+        f[4].set_fl(f[10].fl() - f[0].fl());
+        if !(f[6].fl() < f[4].fl()) {
+            g[T9] = lw(m, g[SP], 0x80);
+        } else {
+            let (lo, _) = multu(g[T8], g[T1]);
+            g[T5] = lw(m, g[S1], 0);
+            g[AT] = li(0xFFFE_FFFF);
+            g[T3] = lo;
+            g[T7] = addu(g[T5], g[T3]);
+            g[V0] = lw(m, g[T7], 0x84);
+            g[T6] = lw(m, g[V0], 0x60);
+            g[T9] = g[T6] | 0x8000;
+            sw(m, g[V0], 0x60, g[T9]);
+            g[T8] = lw(m, g[SP], 0x7C);
+            g[T4] = lw(m, g[S1], 0);
+            let (lo, _) = multu(g[T8], g[T1]);
+            g[T5] = lo;
+            g[T3] = addu(g[T4], g[T5]);
+            g[V0] = lw(m, g[T3], 0x84);
+            g[T7] = lw(m, g[V0], 0x60);
+            g[T6] = g[T7] & g[AT];
+            sw(m, g[V0], 0x60, g[T6]);
+            g[T9] = lw(m, g[SP], 0x80);
+        }
+    }
+    if g[S2] == g[T9] {
+        g[RA] = lw(m, g[SP], 0x34);
+    } else {
+        g[T5] = lw(m, g[S3], 0x1C8);
+        g[T8] = sll(g[T9], 2);
+        g[T4] = addu(g[T2], g[T8]);
+        f[10].set_u32l(g[T5] as u32);
+        f[8].set_u32l(lw(m, g[T4], 0) as u32);
+        f[6].set_fl(fpu::cvt_s_w(f[10].u32l(), fpu::NEAREST));
+        f[4].set_fl(f[6].fl() - f[0].fl());
+        if !(f[8].fl() < f[4].fl()) {
+            g[RA] = lw(m, g[SP], 0x34);
+        } else {
+            let (lo, _) = multu(g[T9], g[T1]);
+            g[T3] = lw(m, g[S1], 0);
+            g[AT] = li(0xFFFE_FFFF);
+            g[T7] = lo;
+            g[T6] = addu(g[T3], g[T7]);
+            g[V0] = lw(m, g[T6], 0x84);
+            g[T8] = lw(m, g[V0], 0x60);
+            g[T4] = g[T8] | 0x8000;
+            sw(m, g[V0], 0x60, g[T4]);
+            g[T9] = lw(m, g[SP], 0x80);
+            g[T5] = lw(m, g[S1], 0);
+            let (lo, _) = multu(g[T9], g[T1]);
+            g[T3] = lo;
+            g[T7] = addu(g[T5], g[T3]);
+            g[V0] = lw(m, g[T7], 0x84);
+            g[T6] = lw(m, g[V0], 0x60);
+            g[T8] = g[T6] & g[AT];
+            sw(m, g[V0], 0x60, g[T8]);
+            g[RA] = lw(m, g[SP], 0x34);
+        }
+    }
+    f[20].u64 = ld(m, g[SP], 0x10);
+    f[22].u64 = ld(m, g[SP], 0x18);
+    g[S0] = lw(m, g[SP], 0x24);
+    g[S1] = lw(m, g[SP], 0x28);
+    g[S2] = lw(m, g[SP], 0x2C);
+    g[S3] = lw(m, g[SP], 0x30);
+    g[SP] = addu(g[SP], 0xE8);
+}
+
 /// `func_80053220(mask)` (**guess**: menu buttons pressed by whoever
 /// controls the menu): the pressed words are `P = 0x800D7700` (the pads'
 /// `+0x10` words, [`crate::input::BUTTON_WORDS`]), the selected pad `[0x800A59A8]`.

@@ -786,7 +786,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800520C8,func_800520C8,ours,0,,rust_verified,unit_diff,high,"index of x among the four words at 0x8011B1BC, or -1 (game::misc)"
 0x80052134,func_80052134,ours,0,,rust_verified,unit_diff,high,wrapped progress figure (game::misc)
 0x800521C0,func_800521C0,ours,1,,rust_verified,unit_diff,high,"progress figure, or K - [p+0x74] with bit 1 (game::misc)"
-0x80052208,func_80052208,ours,2,,recomp,,,
+0x80052208,func_80052208,ours,2,,rust_verified,unit_diff,high,"race positions: ranks the [o+0x1BC] racer records at [0x8011B1B8] by func_800521C0 figures (finished racers re-figured by func_80052134), rank halfword +0x5C, pod gaps to the leader (+0x128), players P1/P2 [0x8011B1BC/C0] (+0x130/+0x134, -100 without P1) and a reference racer (+0x12C); top-3 nearest to each player get pod bits 15/16 by f32([o+0x1C8]) - K; QUIRKs: player figures and indices from uninitialised frame words, thresholds read zeroed scores, unbounded score array (game::misc)"
 0x80052A08,func_80052A08,ours,5,,recomp,,,
 0x80052E44,func_80052E44,ours,24,,recomp,,,
 0x800530CC,func_800530CC,ours,6,,recomp,,,
