@@ -161,6 +161,7 @@ recomp_imports! {
     func_80034948, // matrices to the RSP
     func_80035BF0, // render state commands
     func_8003609C, // render mode switches
+    func_80038D5C, // append the projection matrix
     func_80038DBC, // settings bit 6
     func_80038DF8, // six halfwords
     func_80038E58, // default Lights1

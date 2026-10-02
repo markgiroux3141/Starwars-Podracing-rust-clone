@@ -242,6 +242,52 @@ pub unsafe extern "C" fn func_8002FEE4(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x20);
 }
 
+/// `func_80030B90()` (`mask_buffer_init`, **guess** at the use: a
+/// screen-sized buffer on the heap): with `p` = the heap cursor
+/// ([`func_8002FAFC`]), the word `[0x80114528] = p` and then `(p + 0x3F) &
+/// !0x3F` (64-aligned); then the cursor becomes `480 w + p + 0x40`
+/// ([`func_8002FAC4`]), from the unaligned `p`, with `w = 320` if the RDRAM
+/// size `[0x80000318]` is below 8 MB (unsigned), else 640 (`0x25800` or
+/// `0x4B000` bytes). The twin of [`func_80030C08`].
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`. Leaves `v1 = 0x80114528`, `a1 =
+/// p`, `a2 = 0x800000`, `at` the size test, `v0 = w`, `t7 = p + 0x3F`, `t8`
+/// the aligned value, `t9 = 15 w`, `t0 = 480 w`, and the callee's
+/// registers.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80030B90(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    call(imports::func_8002FAFC, m, ctx);
+    let g = &mut ctx.gpr;
+    g[V1] = li(0x8011_4528);
+    g[T7] = addu(g[V0], 0x3F);
+    g[AT] = (-0x40i64) as u64;
+    sw(m, g[V1], 0, g[V0]);
+    g[T8] = g[T7] & g[AT];
+    sw(m, g[V1], 0, g[T8]);
+    g[A0] = lw(m, li(0x8000_0000), 0x318);
+    g[A2] = li(0x80_0000);
+    g[A1] = g[V0];
+    g[AT] = sltu(g[A0], g[A2]);
+    g[V0] = if g[AT] == 0 { 0x280 } else { 0x140 };
+    g[T9] = subu(sll(g[V0], 4), g[V0]);
+    g[T0] = sll(g[T9], 5);
+    g[A0] = addu(g[T0], g[A1]);
+    g[A0] = addu(g[A0], 0x40);
+    call(imports::func_8002FAC4, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
+}
+
 /// `func_80030C08()` (carve an aligned buffer from the heap, **guess**):
 /// with `p` = the heap cursor ([`func_8002FAFC`]), the word `[0x800DB894] =
 /// p` and then `(p + 0x3F) & !0x3F` (64-aligned); with `s = 0x4000` if the

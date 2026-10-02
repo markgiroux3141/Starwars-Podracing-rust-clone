@@ -481,7 +481,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80030964,func_80030964,ours,1,,rust_verified,unit_diff,high,"skip to -1, optional Data chunk, start each object of an Anim chunk; heap words by the lowest entry (game::anim)"
 0x80030A7C,func_80030A7C,ours,0,,rust_verified,unit_diff,high,"merge q into model-style header p: node list, skip Data/Anim, AltN pointers (game::misc)"
 0x80030B68,model_load_stats,ours,0,,rust_verified,unit_diff,high,"*a/*c/*b = model bytes, texture bytes, 0 (game::misc)"
-0x80030B90,mask_buffer_init,ours,2,asset,recomp,,med,[0x80114528] = align64(cursor); cursor += 0x4B000/0x25800 + 0x40
+0x80030B90,mask_buffer_init,ours,2,asset,rust_verified,unit_diff,high,"[0x80114528] = align64(cursor); cursor += 480 w + 0x40 (w 320/640 by RDRAM size), from the unaligned cursor (game::heap)"
 0x80030C08,func_80030C08,ours,2,,rust_verified,unit_diff,high,carve a 64-aligned buffer from the heap (game::heap)
 0x80030C98,func_80030C98,ours,20,,recomp,,,
 0x80030EA0,func_80030EA0,ours,21,,recomp,,,
@@ -1021,7 +1021,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80080498,func_80080498,ours,4,,recomp,,,
 0x800807E0,func_800807E0,ours,5,,recomp,,,
 0x800808E0,func_800808E0,ours,4,,recomp,,,
-0x80080A1C,func_80080A1C,ours,2,,recomp,,,
+0x80080A1C,func_80080A1C,ours,2,,rust_verified,unit_diff,high,"lap progress step: progress, timer, wrap/backward tests on ROM thresholds, result (guess) (game::misc)"
 0x80080BEC,func_80080BEC,ours,6,,recomp,,,
 0x80080D08,func_80080D08,ours,0,,rust_verified,unit_diff,high,copy 16 words from 0x8011DCB8 if [0x800A6704] >= 0 (game::misc)
 0x80080DB4,func_80080DB4,ours,4,,recomp,,,
@@ -1056,7 +1056,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80082BE0,func_80082BE0,ours,2,,rust_verified,unit_diff,high,"the random number generator: LCG x*0x41C64E6D+0x3039 seeded from the tick count, |x| (game::math)"
 0x80082C80,func_80082C80,ours,1,,rust_verified,unit_diff,high,a node's world matrix (self; QUIRK: 0xD064 pivot from an uninitialised frame word) (game::misc)
 0x80082FA4,func_80082FA4,ours,1,,rust_verified,unit_diff,high,the bit-15 nodes on the path to a node (self) (game::misc)
-0x80083134,func_80083134,ours,2,,recomp,,,
+0x80083134,func_80083134,ours,2,,rust_verified,unit_diff,high,func_80082FA4 from depth 0; [path] = 0 if root null or not found (game::misc)
 0x80083190,func_80083190,ours,1,,rust_verified,unit_diff,high,a path's matrix (QUIRK: first pivot from an uninitialised frame word) (game::misc)
 0x800833B4,func_800833B4,ours,1,,rust_verified,unit_diff,high,set the weights of a tree's 0x5066 nodes (self) (game::misc)
 0x800834DC,func_800834DC,ours,0,,rust_verified,unit_diff,high,"empty, spills a0..a3 (game::misc)"
@@ -1068,7 +1068,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800844C8,func_800844C8,ours,1,,rust_verified,unit_diff,high,"the last key below 20 of a node's weights, -1 past the child count (game::misc)"
 0x800845A0,func_800845A0,ours,7,,recomp,,,
 0x80084A3C,func_80084A3C,ours,8,,recomp,,,
-0x80084BDC,func_80084BDC,ours,2,,recomp,,,
+0x80084BDC,func_80084BDC,ours,2,,rust_verified,unit_diff,high,"path matrix (func_80083190), point and direction through it; inherits the uninitialised-pivot QUIRK (game::misc)"
 0x80084C30,func_80084C30,ours,0,render,rust_verified,unit_diff,high,"fill the RSP graphics OSTask at [0x801488C0] (rspboot, F3DEX2 for type 5) (game::render)"
 0x80084CC4,func_80084CC4,ours,2,,recomp,,,
 0x80084D44,func_80084D44,ours,15,,recomp,,,
@@ -1094,7 +1094,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80086CA0,func_80086CA0,ours,1,,rust_verified,unit_diff,high,a light slot from the default unless -1 (game::render)
 0x80086CC8,func_80086CC8,ours,0,,rust_verified,unit_diff,high,three halfwords at 0x801488B8 (game::misc)
 0x80086CE0,func_80086CE0,ours,8,,recomp,,,
-0x80086EB4,func_80086EB4,ours,2,,recomp,,,
+0x80086EB4,func_80086EB4,ours,2,,rust_verified,unit_diff,high,"camera record viewport G_MOVEMEM, scissor scaled by screen size (doubles), PERSPNORM, projection (game::misc)"
 0x80087080,func_80087080,ours,5,,recomp,,,
 0x800870D0,func_800870D0,ours,8,,recomp,,,
 0x80087198,func_80087198,ours,11,,recomp,,,
