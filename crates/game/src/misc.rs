@@ -27339,6 +27339,349 @@ pub unsafe extern "C" fn func_8007C3BC(rdram: *mut u8, ctx: *mut RecompContext) 
 /// on, `T[0..8]` (9), then the half-widths `hx`, `h` at `0x8011C88C`/`90`.
 pub const GRID: u32 = 0x8011_C858;
 
+/// `func_8007C3C4(e, msg)` (**guess**: the `"Trig"` pool's message handler,
+/// a pool callback `cb(elem, msg)`), by the word `[msg]`:
+/// - `"Aloc"`: `[e + 8]`, `[e + 0xC]`, `[e + 0x10]`, `[e + 0x14]` = 0, the
+///   vec3 `e + 0x30` = 0.0 ([`func_80015268`](crate::math::func_80015268)),
+///   then `[e + 0x3C]`, `[e + 0x40]`, `[e + 0x44]`, `[e + 0x4C]` = 0;
+/// - `"Free"`: the vec3 `e + 0x30` = 0.0, then `[e + 0x3C]`, `[e + 0x40]`,
+///   `[e + 0x44]`, `[e + 0x4C]`, `[e + 0xC]` = 0;
+/// - `"Load"`, `"RSet"`: [`func_8003FD7C`](crate::pools::func_8003FD7C)`(e)`
+///   (free it: a `"Free"` message, through its pool's callback, unless
+///   already free);
+///
+/// returning `v0 = 1`, or 0 for any other message (nothing done).
+///
+/// Frame (`sp - 0x20`): `ra` at `+0x1C`, `s0` (= `e`) at `+0x18`, restored
+/// sign-extended; `a2` spilled to its home slot `+0x28`. Leaves `at` = the
+/// last tag compared (`"Aloc"`; `0x4C6F0000` for `"Free"`; `0x52530000`
+/// for `"Load"`; `"RSet"` otherwise), and on the vec3 paths `f0`'s low word
+/// 0, `a0 = e + 0x30`, `a1`..`a3` = 0 and the callee's registers; on the
+/// free paths the callee's registers.
+///
+/// Domain: canonical pointers; `e` and `msg` in RDRAM; for `"Load"` and
+/// `"RSet"`, [`func_8003FD7C`](crate::pools::func_8003FD7C)'s (a valid
+/// pool registry and callback).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007C3C4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x18, g[S0]);
+    sw(m, g[SP], 0x28, g[A2]);
+    g[V0] = lw(m, g[A1], 0);
+    g[AT] = li(0x416C_6F63); // "Aloc"
+    g[S0] = g[A0];
+    if g[V0] == g[AT] {
+        ctx.fpr[0].set_u32l(0);
+        sw(m, g[S0], 8, 0);
+        sw(m, g[S0], 0xC, 0);
+        g[A1] = s32(ctx.fpr[0].u32l());
+        g[A2] = s32(ctx.fpr[0].u32l());
+        g[A3] = s32(ctx.fpr[0].u32l());
+        g[A0] = addu(g[S0], 0x30);
+        sw(m, g[S0], 0x10, u64::from(ctx.fpr[0].u32l()));
+        sw(m, g[S0], 0x14, u64::from(ctx.fpr[0].u32l()));
+        call(imports::func_80015268, m, ctx);
+        let g = &mut ctx.gpr;
+        sw(m, g[S0], 0x3C, 0);
+        sw(m, g[S0], 0x40, 0);
+        sw(m, g[S0], 0x44, 0);
+        sw(m, g[S0], 0x4C, 0);
+        g[V0] = 1;
+    } else {
+        g[AT] = li(0x4672_6565); // "Free"
+        let free = g[V0] == g[AT];
+        g[AT] = li(0x4C6F_0000);
+        if free {
+            ctx.fpr[0].set_u32l(0);
+            g[A0] = addu(g[S0], 0x30);
+            g[A1] = s32(ctx.fpr[0].u32l());
+            g[A2] = s32(ctx.fpr[0].u32l());
+            g[A3] = s32(ctx.fpr[0].u32l());
+            call(imports::func_80015268, m, ctx);
+            let g = &mut ctx.gpr;
+            sw(m, g[S0], 0x3C, 0);
+            sw(m, g[S0], 0x40, 0);
+            sw(m, g[S0], 0x44, 0);
+            sw(m, g[S0], 0x4C, 0);
+            sw(m, g[S0], 0xC, 0);
+            g[V0] = 1;
+        } else {
+            g[AT] = g[AT] | 0x6164; // "Load"
+            let load = g[V0] == g[AT];
+            g[AT] = li(0x5253_0000);
+            if !load {
+                g[AT] = g[AT] | 0x6574; // "RSet"
+            }
+            if load || g[V0] == g[AT] {
+                g[A0] = g[S0];
+                call(imports::func_8003FD7C, m, ctx);
+                ctx.gpr[V0] = 1;
+            } else {
+                g[V0] = 0;
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x20);
+}
+
+/// `func_8007C4C8(o)` (**guess**: the `"Trig"` element of an object, found
+/// or made): for `i` from 0 below the `"Trig"` pool's count
+/// ([`func_8003F7B8`](crate::pools::func_8003F7B8), read once, signed), `e`
+/// = [`func_8003F800`](crate::pools::func_8003F800)`("Trig", i)`; the
+/// first nonzero `e` in use (bit 8 of the halfword `[e + 6]` clear) with
+/// `[e + 0x4C] == o` is returned, or 0 if bit 1 of `[e + 0xC]` is set.
+/// Otherwise `e` = [`func_8003FBD4`](crate::pools::func_8003FBD4)`("Trig")`
+/// (allocate; 0 is returned if none), and with `id = [o + 0x20]`:
+/// - `[e + 0x4C] = o`, `[e + 0x3C] = id`, `[e + 8]` = the halfword `[o +
+///   0x24]` (sign-extended);
+/// - `[e + 0x40]`, `[e + 0x44]` = the animation objects of kinds 8 and 9
+///   of `id` ([`func_80006D5C`](crate::anim::func_80006D5C), `id` re-read
+///   from `[e + 0x3C]` for the second);
+/// - if `id` is nonzero, `e + 0x30` = the translation row of `id`'s world
+///   matrix: [`func_80082C80`]`(id, M, root, I)` with `root =
+///   [0x8011AC8C]` ([`func_8005EEFC`]), `I` an identity
+///   ([`func_80017874`](crate::math::func_80017874)) and `M` in the frame,
+///   then [`func_80015288`](crate::math::func_80015288)`(e + 0x30, M +
+///   0x30)`;
+/// - each nonzero animation object `a` (8, then 9) gets
+///   [`func_80006E74`](crate::anim::func_80006E74)`(a, 0.0)` and
+///   [`func_80006EB4`](crate::anim::func_80006EB4)`(a, 0.0)` (time and
+///   rate 0);
+///
+/// and `e` is returned.
+///
+/// QUIRK: if `id` isn't `root` or a node below it, `M` is never written and
+/// `e + 0x30` gets the uninitialised frame words `[sp + 0xA8..0xB4]`.
+/// QUIRK (inherited): for a `0xD064` root with bit 4,
+/// [`func_80082C80`]'s uninitialised pivot pointer is the word 0x14 below
+/// this function's frame, where
+/// [`func_8003FBD4`](crate::pools::func_8003FBD4) left the element `e`: the
+/// pivot is the floats at `e + 0x4C` (the bits of `o`, then `[e + 0x50]`,
+/// `[e + 0x54]`).
+///
+/// Frame (`sp - 0xC8`): `s0`..`s4`, `ra` saved at `+0x18`..`+0x2C`
+/// (restored sign-extended); `I` at `+0x38`, `M` at `+0x78`. In the search
+/// `s4 = "Trig"`, `s3 = o`, `s2` = the count, `s0 = i + 1` (after each
+/// element), then `s1 = e` and `s0 = sp + 0x38`. Leaves `v0` = the result
+/// and the registers as the search or the last callee left them (`t6` ..
+/// `t0`, `at` from the element tests).
+///
+/// Domain: the callees' (a valid pool registry with the `"Trig"` pool's
+/// callback, objects with at least two keys, a tree below `root`).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007C4C8(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0xC8i64) as u64);
+    sw(m, g[SP], 0x28, g[S4]);
+    g[S4] = li(0x5472_0000);
+    sw(m, g[SP], 0x24, g[S3]);
+    g[S3] = g[A0];
+    g[S4] = g[S4] | 0x6967; // "Trig"
+    sw(m, g[SP], 0x2C, g[RA]);
+    sw(m, g[SP], 0x20, g[S2]);
+    sw(m, g[SP], 0x1C, g[S1]);
+    sw(m, g[SP], 0x18, g[S0]);
+    'done: {
+        // Search: s2 = the count, s0 = the next index.
+        g[A0] = g[S4];
+        call(imports::func_8003F7B8, m, ctx);
+        let g = &mut ctx.gpr;
+        g[S2] = g[V0];
+        g[S0] = 0;
+        if (g[V0] as i64) > 0 {
+            g[A0] = g[S4];
+            loop {
+                let g = &mut ctx.gpr;
+                g[A1] = g[S0];
+                call(imports::func_8003F800, m, ctx);
+                let g = &mut ctx.gpr;
+                g[S0] = addu(g[S0], 1);
+                if g[V0] != 0 {
+                    g[T6] = lh(m, g[V0], 6);
+                    g[T7] = g[T6] & 0x100;
+                    if g[T7] == 0 {
+                        g[T8] = lw(m, g[V0], 0x4C);
+                        if g[S3] == g[T8] {
+                            // Found: e (in v0), or 0 if bit 1 of [e + 0xC].
+                            g[T9] = lw(m, g[V0], 0xC);
+                            g[T0] = g[T9] & 2;
+                            if g[T0] != 0 {
+                                g[V0] = 0;
+                            }
+                            break 'done;
+                        }
+                    }
+                }
+                g[AT] = slt(g[S0], g[S2]);
+                if g[AT] == 0 {
+                    break;
+                }
+                g[A0] = g[S4];
+            }
+        }
+        // Allocate: s1 = e.
+        let g = &mut ctx.gpr;
+        g[A0] = g[S4];
+        call(imports::func_8003FBD4, m, ctx);
+        let g = &mut ctx.gpr;
+        g[S1] = g[V0];
+        if g[V0] == 0 {
+            g[V0] = 0;
+            break 'done;
+        }
+        sw(m, g[S1], 0x4C, g[S3]);
+        g[A0] = lw(m, g[S3], 0x20);
+        g[A1] = 8;
+        sw(m, g[S1], 0x3C, g[A0]);
+        g[T2] = lh(m, g[S3], 0x24);
+        sw(m, g[S1], 8, g[T2]);
+        call(imports::func_80006D5C, m, ctx);
+        let g = &mut ctx.gpr;
+        sw(m, g[S1], 0x40, g[V0]);
+        g[A0] = lw(m, g[S1], 0x3C);
+        g[A1] = 9;
+        call(imports::func_80006D5C, m, ctx);
+        let g = &mut ctx.gpr;
+        g[T3] = lw(m, g[S1], 0x3C);
+        sw(m, g[S1], 0x44, g[V0]);
+        g[S0] = addu(g[SP], 0x38);
+        if g[T3] != 0 {
+            // e + 0x30 = the translation of id's world matrix (M at sp + 0x78).
+            g[A0] = g[S0];
+            call(imports::func_80017874, m, ctx);
+            call(imports::func_8005EEFC, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A0] = lw(m, g[S1], 0x3C);
+            g[A1] = addu(g[SP], 0x78);
+            g[A2] = g[V0];
+            g[A3] = g[S0];
+            call(imports::func_80082C80, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A0] = addu(g[S1], 0x30);
+            g[A1] = addu(g[SP], 0xA8);
+            call(imports::func_80015288, m, ctx);
+        }
+        // Each animation object (kinds 8, 9): time and rate 0.0.
+        let g = &mut ctx.gpr;
+        g[A0] = lw(m, g[S1], 0x40);
+        for off in [0x40, 0x44] {
+            let g = &mut ctx.gpr;
+            if g[A0] != 0 {
+                g[A1] = 0;
+                call(imports::func_80006E74, m, ctx);
+                let g = &mut ctx.gpr;
+                g[A0] = lw(m, g[S1], off);
+                g[A1] = 0;
+                call(imports::func_80006EB4, m, ctx);
+            }
+            if off == 0x40 {
+                let g = &mut ctx.gpr;
+                g[A0] = lw(m, g[S1], 0x44);
+            }
+        }
+        let g = &mut ctx.gpr;
+        g[V0] = g[S1];
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x2C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[S1] = lw(m, g[SP], 0x1C);
+    g[S2] = lw(m, g[SP], 0x20);
+    g[S3] = lw(m, g[SP], 0x24);
+    g[S4] = lw(m, g[SP], 0x28);
+    g[SP] = addu(g[SP], 0xC8);
+}
+
+/// `func_8007D310(n, flags, k)` (**guess**: give `n` a transform node from
+/// [`func_8007BB28`]'s pool and list it): `t` = [`func_8007BB28`]`(n)`;
+/// if `t` is nonzero, its child count `[t + 0x14] = 1` and child list
+/// `[t + 0x18] = 0x8011C930 + 4k` (one word of a table there, not read),
+/// `t` is appended to the list at `0x8011C970` (count `[0x8011C964]`,
+/// read, used as the index and stored incremented: unbounded), and its
+/// flag word `[t + 4]` gets [`func_800181BC`]`(t, 2, 0xF, 0x10, 3)` (AND)
+/// then `(t, 2, flags & !0xF, 0x10, 2)` (OR). Returns `t` (0 if none).
+///
+/// Frame (`sp - 0x28`): `ra` at `+0x1C`, `flags`, `k` spilled to their
+/// home slots `+0x2C`, `+0x30`, `t` at `+0x24`, the op at `+0x10`. Leaves
+/// `a0 = v0 = t`, and the other registers as the second call (without `t`,
+/// [`func_8007BB28`]) left them.
+///
+/// Domain: [`func_8007BB28`]'s; the count such that the list entry lies
+/// in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007D310(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x2C, g[A1]);
+    sw(m, g[SP], 0x30, g[A2]);
+    call(imports::func_8007BB28, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = g[V0];
+    if g[V0] != 0 {
+        // One child, the word at 0x8011C930 + 4k.
+        g[T6] = 1;
+        sw(m, g[V0], 0x14, g[T6]);
+        g[T7] = lw(m, g[SP], 0x30);
+        g[T9] = li(0x8011_C930);
+        g[T8] = sll(g[T7], 2);
+        g[V1] = li(0x8012_0000);
+        g[T0] = addu(g[T8], g[T9]);
+        g[V1] = addu(g[V1], (-0x36B0i64) as u64);
+        sw(m, g[V0], 0x18, g[T0]);
+        // Append t: [0x8011C970 + 4 count] = t, count += 1 (v1 = 0x8011C950).
+        g[V0] = lw(m, g[V1], 0x14);
+        g[AT] = li(0x8012_0000);
+        g[T3] = 3;
+        g[T1] = sll(g[V0], 2);
+        g[AT] = addu(g[AT], g[T1]);
+        sw(m, g[AT], -0x3690, g[A0]);
+        g[T2] = addu(g[V0], 1);
+        sw(m, g[V1], 0x14, g[T2]);
+        sw(m, g[SP], 0x10, g[T3]);
+        sw(m, g[SP], 0x24, g[A0]);
+        // [t + 4] &= 0xF, then |= flags & !0xF.
+        g[A1] = 2;
+        g[A2] = 0xF;
+        g[A3] = 0x10;
+        call(imports::func_800181BC, m, ctx);
+        let g = &mut ctx.gpr;
+        g[A2] = lw(m, g[SP], 0x2C);
+        g[AT] = (-0x10i64) as u64;
+        g[T5] = 2;
+        g[T4] = g[A2] & g[AT];
+        g[A0] = lw(m, g[SP], 0x24);
+        g[A2] = g[T4];
+        sw(m, g[SP], 0x10, g[T5]);
+        g[A1] = 2;
+        g[A3] = 0x10;
+        call(imports::func_800181BC, m, ctx);
+        let g = &mut ctx.gpr;
+        g[A0] = lw(m, g[SP], 0x24);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[SP] = addu(g[SP], 0x28);
+    g[V0] = g[A0];
+}
+
 /// `func_8007DA20()` (grid setup, **guess**): picks four floats by the mode
 /// `[0x800A5B5C]`: `(C, D, A, B)` = the floats at `0x800ADC10` for mode 1,
 /// `0x800ADC20` for mode 2 (through the frame: `C` at `sp - 0xC`, `D` at
@@ -27457,6 +27800,167 @@ pub unsafe extern "C" fn func_8007DA20(rdram: *mut u8, ctx: *mut RecompContext) 
     f[8].set_fl(f[18].fl() / f[6].fl());
     sw(m, g[AT], -0x3770, u64::from(f[8].u32l()));
 }
+
+/// `func_8007DBA4(n)` (**guess**: which cells of the 3 x 8 [`GRID`] a box
+/// node overlaps; the box form of [`func_8006B304`]): with the floats
+/// `y0 = [n + 0x20]`, `y1 = [n + 0x2C]`, `x0 = [n + 0x1C]`, `x1 = [n +
+/// 0x28]` (**guess**: the box's min and max), `T[k] = [0x8011C868 + 4k]`
+/// and `U[k] = [0x8011C858 + 4k]`, all compared with `<` only:
+/// - rows `r`: `0xFF0000 << k` (as 24 bits) for the first `k` (0..7) with
+///   `y0 < T[k + 1]`, else 0; then, if `r != 0`, 0 if `y1 < T[0]`, else
+///   `r & ((2 << k) - 1) << 16` (`0x10000`, `0x30000`, .. `0x7F0000`) for
+///   the first `k` (0..6) with `y1 < T[k + 1]`, else `r`;
+/// - columns: `c0 = r << 8`, `c1 = r`, `c2 = r >> 8` (arithmetic), and if
+///   `c0 != 0`: `c0 = 0` if `x1 < U[0]` or `U[1] < x0`; `c1 = 0` if `x1 <
+///   U[1]` or `U[2] < x0`; `c2 = 0` if `x1 < U[2]` or `U[3] < x0`.
+///
+/// Then the node's flag word `[n + 8]` keeps its low byte and gets the mask:
+/// [`func_800181BC`]`(n, 0, 0xFF, 0x10, 3)` (AND), then `(n, 0, c0 | c1 |
+/// c2, 0x10, 2)` (OR); the mask is returned in `v0`. A NaN coordinate or
+/// threshold just makes its compares false.
+///
+/// Frame (`sp - 0x38`): `ra` at `+0x1C`, `n` spilled to its home slot
+/// `+0x38` (and re-read), the callee's op at `+0x10`, `c1`, `c0`, `c2` at
+/// `+0x2C`, `+0x30`, `+0x28` across the first call, the mask at `+0x20`.
+/// Leaves `v0` = the mask, `f0`..`f18` as the tests loaded them, and the
+/// other registers as the second call leaves them (set before it: `v1`,
+/// `t0`, `t1` = `c1`, `c0`, `c2`, `t9 = c0 | c1`, `t2 = 2`, `a2` = the
+/// mask; from the tests `t7 = n`, `at` and the masks `t2`..`t7`, `t9`).
+///
+/// Domain: `n` canonical; the node and the grid in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007DBA4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    // v0 = T; f4 = y0, f2 = T[1] (kept for the top test).
+    g[SP] = addu(g[SP], (-0x38i64) as u64);
+    g[V0] = li(GRID + 0x10);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x38, g[A0]);
+    f[4].set_u32l(lw(m, g[A0], 0x20) as u32);
+    f[2].set_u32l(lw(m, g[V0], 4) as u32);
+    g[T7] = lw(m, g[SP], 0x38);
+    g[T8] = lw(m, g[SP], 0x38);
+    let below = f[4].fl() < f[2].fl();
+    g[A0] = li(0x8012_0000);
+    g[A1] = 0;
+    g[A2] = 0xFF;
+    g[A3] = 0x10;
+    // Rows from y0 (f0, re-read): v1 = 0xFF0000 << k for the first k with
+    // y0 < T[k + 1], else 0.
+    if below {
+        g[V1] = li(0xFF_0000);
+    } else {
+        f[0].set_u32l(lw(m, g[T7], 0x20) as u32);
+        for (k, &(r, off)) in DBA4_ROWS.iter().enumerate() {
+            f[r].set_u32l(lw(m, g[V0], off) as u32);
+            if k == DBA4_ROWS.len() - 1 {
+                g[V1] = 0;
+            }
+            if f[0].fl() < f[r].fl() {
+                g[V1] = li((0xFE_0000u32 << k) & 0xFF_0000);
+                break;
+            }
+        }
+    }
+    // Then by y1 (f0): 0 below T[0], else kept up to the first k with y1 <
+    // T[k + 1] (the masks in t9, t2..t7, each computed before its test).
+    if g[V1] != 0 {
+        f[0].set_u32l(lw(m, g[T8], 0x2C) as u32);
+        f[8].set_u32l(lw(m, g[V0], 0) as u32);
+        if f[0].fl() < f[8].fl() {
+            g[V1] = 0;
+        } else {
+            let top = f[0].fl() < f[2].fl();
+            g[AT] = li(0x1_0000);
+            g[T9] = g[V1] & g[AT];
+            if top {
+                g[V1] = g[T9];
+            } else {
+                for (k, &(t, r, off)) in DBA4_TOPS.iter().enumerate() {
+                    f[r].set_u32l(lw(m, g[V0], off) as u32);
+                    g[AT] = li(((4u32 << k) - 1) << 16);
+                    g[t] = g[V1] & g[AT];
+                    if f[0].fl() < f[r].fl() {
+                        g[V1] = g[t];
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    // Columns: t0 = r << 8, v1 = r, t1 = r >> 8; each cleared unless the
+    // box's x range [x0, x1] meets [U[j], U[j + 1]].
+    g[T0] = sll(g[V1], 8);
+    g[T1] = sra(g[V1], 8);
+    if g[T0] != 0 {
+        g[V0] = lw(m, g[SP], 0x38);
+        g[A0] = addu(g[A0], (-0x37A8i64) as u64);
+        f[10].set_u32l(lw(m, g[A0], 0) as u32);
+        g[V0] = addu(g[V0], 0x1C);
+        f[2].set_u32l(lw(m, g[V0], 0xC) as u32);
+        let mut left = f[2].fl() < f[10].fl();
+        for (j, &(r, fu, fx)) in DBA4_COLUMNS.iter().enumerate() {
+            let off = 4 * (j as i32 + 1);
+            if left {
+                g[r] = 0;
+                if j == 2 {
+                    break;
+                }
+                f[0].set_u32l(lw(m, g[A0], off) as u32);
+            } else {
+                f[fu].set_u32l(lw(m, g[A0], off) as u32);
+                f[fx].set_u32l(lw(m, g[V0], 0) as u32);
+                if f[fu].fl() < f[fx].fl() {
+                    g[r] = 0;
+                }
+                if j == 2 {
+                    break;
+                }
+            }
+            left = f[2].fl() < f[0].fl();
+        }
+    }
+    g[T8] = 3;
+    // [n + 8] &= 0xFF, then |= the mask.
+    sw(m, g[SP], 0x10, g[T8]);
+    g[A0] = lw(m, g[SP], 0x38);
+    sw(m, g[SP], 0x2C, g[V1]);
+    sw(m, g[SP], 0x30, g[T0]);
+    sw(m, g[SP], 0x28, g[T1]);
+    call(imports::func_800181BC, m, ctx);
+    let g = &mut ctx.gpr;
+    g[V1] = lw(m, g[SP], 0x2C);
+    g[T0] = lw(m, g[SP], 0x30);
+    g[T1] = lw(m, g[SP], 0x28);
+    g[T2] = 2;
+    g[T9] = g[T0] | g[V1];
+    g[A2] = g[T9] | g[T1];
+    sw(m, g[SP], 0x20, g[A2]);
+    sw(m, g[SP], 0x10, g[T2]);
+    g[A0] = lw(m, g[SP], 0x38);
+    g[A1] = 0;
+    g[A3] = 0x10;
+    call(imports::func_800181BC, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[V0] = lw(m, g[SP], 0x20);
+    g[SP] = addu(g[SP], 0x38);
+}
+
+/// [`func_8007DBA4`]'s row thresholds `T[2]..T[8]`: (FPR, offset from `T`).
+const DBA4_ROWS: [(usize, i32); 7] = [(6, 8), (8, 0xC), (10, 0x10), (16, 0x14), (18, 0x18), (4, 0x1C), (6, 0x20)];
+
+/// [`func_8007DBA4`]'s top tests `T[2]..T[7]`: (mask register, FPR, offset).
+const DBA4_TOPS: [(usize, usize, i32); 6] = [(T2, 10, 8), (T3, 16, 0xC), (T4, 18, 0x10), (T5, 4, 0x14), (T6, 6, 0x18), (T7, 8, 0x1C)];
+
+/// [`func_8007DBA4`]'s columns: (mask register, FPR of `U[j + 1]`, FPR of
+/// `x0`).
+const DBA4_COLUMNS: [(usize, usize, usize); 3] = [(T0, 0, 16), (V1, 0, 18), (T1, 4, 6)];
 
 /// `func_8007E0AC()` (**guess**: reset a scene root): the node at
 /// `0x8011C950` gets a header of type `0x5064` ([`func_80018324`]), an

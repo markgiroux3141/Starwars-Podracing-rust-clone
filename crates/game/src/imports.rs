@@ -190,12 +190,14 @@ recomp_imports! {
     func_8005058C, // camera transition start
     func_80051FF4, // first zero of four words
     func_80052134, // progress figure
+    func_8005EEFC, // root
     func_800736AC, // any object of a list stopped or finished
     func_80073C58, // float clamp
     func_8007531C, // material collect (self)
     func_80075490, // material hand-out (self)
     func_8007B430, // first textured material (self)
     func_8007B544, // set a tree's animations (self)
+    func_8007BB28, // transform node
     func_800811DC, // 64-bit tick count
     func_80081530, // n bytes equal
     func_80081700, // 1 - r / (r + a)

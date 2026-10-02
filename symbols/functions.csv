@@ -986,16 +986,16 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8007BE68,func_8007BE68,ours,4,,recomp,,,
 0x8007C074,func_8007C074,ours,2,,recomp,,,
 0x8007C3BC,func_8007C3BC,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
-0x8007C3C4,func_8007C3C4,ours,2,,recomp,,,
-0x8007C4C8,func_8007C4C8,ours,2,,recomp,,,
+0x8007C3C4,func_8007C3C4,ours,2,,rust_verified,unit_diff,high,"Trig pool message handler: Aloc clears +8..+0x14, the vec3 +0x30 and +0x3C..+0x4C; Free the vec3, +0x3C..+0x4C and +0xC; Load/RSet free the element (func_8003FD7C); v0 = 1, or 0 for other messages (game::misc)"
+0x8007C4C8,func_8007C4C8,ours,2,,rust_verified,unit_diff,high,"the Trig element of an object o: the first in-use element with [e+0x4C] == o (0 if bit 1 of [e+0xC]), else a new one (func_8003FBD4) with o, id = [o+0x20], the halfword [o+0x24], animation objects of kinds 8/9 (time and rate 0) and the position of id's world matrix (func_80082C80 from root [0x8011AC8C]); QUIRKs: id not under the root copies uninitialised frame words; a 0xD064 root with bit 4 takes its pivot from the element func_8003FBD4 left in the frame (game::misc)"
 0x8007C64C,func_8007C64C,ours,5,,recomp,,,
 0x8007C818,func_8007C818,ours,5,,recomp,,,
 0x8007CC48,func_8007CC48,ours,3,,recomp,,,
 0x8007CD50,func_8007CD50,ours,21,,recomp,,,
-0x8007D310,func_8007D310,ours,2,,recomp,,,
+0x8007D310,func_8007D310,ours,2,,rust_verified,unit_diff,high,"transform node for n (func_8007BB28): one child 0x8011C930 + 4k, appended to the list 0x8011C970 (count 0x8011C964, unbounded), flags [t+4] = ([t+4] & 0xF) | (flags & ~0xF); returns it (game::misc)"
 0x8007D3CC,func_8007D3CC,ours,3,,recomp,,,
 0x8007DA20,func_8007DA20,ours,0,,rust_verified,unit_diff,high,grid setup for 8006B304; QUIRK: stale frame words for other modes (game::misc)
-0x8007DBA4,func_8007DBA4,ours,2,,recomp,,,
+0x8007DBA4,func_8007DBA4,ours,2,,rust_verified,unit_diff,high,"3 x 8 grid cell mask of a box node (y rows against T at 0x8011C868, x columns against U at GRID 0x8011C858; compares only) into [n+8] above its low byte; returns the mask (game::misc)"
 0x8007DED8,func_8007DED8,ours,4,,recomp,,,
 0x8007E0AC,func_8007E0AC,ours,1,,rust_verified,unit_diff,high,reset the scene root at 0x8011C950 (game::misc)
 0x8007E0EC,func_8007E0EC,ours,20,,recomp,,,
