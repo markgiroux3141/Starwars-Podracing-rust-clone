@@ -726,14 +726,14 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80047DB0,func_80047DB0,ours,9,,recomp,,,
 0x8004850C,func_8004850C,ours,5,,recomp,,,
 0x80048A50,func_80048A50,ours,4,,recomp,,,
-0x80048F74,func_80048F74,ours,2,,recomp,,,
+0x80048F74,func_80048F74,ours,2,,rust_verified,unit_diff,high,"group objects split by facing, ids reordered by key passes (keys never move), object slots replaced (game::misc)"
 0x800494D0,func_800494D0,ours,5,,recomp,,,
 0x80049C14,func_80049C14,ours,4,,recomp,,,
 0x8004A36C,func_8004A36C,ours,5,,recomp,,,
 0x8004A5B4,func_8004A5B4,ours,5,,recomp,,,
 0x8004A6A4,func_8004A6A4,ours,19,,recomp,,,
-0x8004A780,func_8004A780,ours,2,,recomp,,,
-0x8004A7F8,func_8004A7F8,ours,2,,recomp,,,
+0x8004A780,func_8004A780,ours,2,,rust_verified,unit_diff,high,clear bits 0-1 of every listed object's node flags (game::misc)
+0x8004A7F8,func_8004A7F8,ours,2,,rust_verified,unit_diff,high,"set bits 0-1 of o's two nodes' flags, camera mode 5 to 0 (game::misc)"
 0x8004A880,func_8004A880,ours,27,,recomp,,,
 0x8004AE74,func_8004AE74,ours,10,,recomp,,,
 0x8004AF60,func_8004AF60,ours,27,,recomp,,,
@@ -750,10 +750,10 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8004CA50,func_8004CA50,ours,23,,recomp,,,
 0x8004DC0C,func_8004DC0C,ours,25,,recomp,,,
 0x8004DFEC,func_8004DFEC,ours,0,,rust_verified,unit_diff,high,"mask arrays 0x800A4B94 = -1, 0x800A4BA4 = 0 (x4) (game::misc)"
-0x8004E034,func_8004E034,ours,2,,recomp,,,
+0x8004E034,func_8004E034,ours,2,,rust_verified,unit_diff,high,cosine ease d sin^2(90 t/d) (game::misc)
 0x8004E0A0,func_8004E0A0,ours,1,,rust_verified,unit_diff,high,"menu input: 24 held bits into the state word, stick directions, band bits set directions (game::misc)"
 0x8004E488,func_8004E488,ours,0,,rust_verified,unit_diff,high,"clear mask bits, or set them and record newly set (game::misc)"
-0x8004E4F4,func_8004E4F4,ours,2,,recomp,,,
+0x8004E4F4,func_8004E4F4,ours,2,,rust_verified,unit_diff,high,"selection screen layout by mode (carousel, presets, grid), positions copied (game::misc)"
 0x8004EA08,func_8004EA08,ours,20,,recomp,,,
 0x8004F254,func_8004F254,ours,1,,rust_verified,unit_diff,high,NAsn messages to the cMan elements for Locl or flagged records (game::misc)
 0x8004F358,func_8004F358,ours,18,,recomp,,,
@@ -764,7 +764,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8004FFA8,func_8004FFA8,ours,23,,recomp,,,
 0x80050208,func_80050208,ours,0,,rust_verified,unit_diff,high,"init record (+0x64..+0x90, +0x72+i = i) (game::misc)"
 0x80050290,func_80050290,ours,24,,recomp,,,
-0x800503E8,func_800503E8,ours,2,,recomp,,,
+0x800503E8,func_800503E8,ours,2,,rust_verified,unit_diff,high,"camera preset k via the transition, mode word unless -1 (game::misc)"
 0x80050450,func_80050450,ours,23,,recomp,,,
 0x8005058C,func_8005058C,ours,1,,rust_verified,unit_diff,high,"camera transition start (targets, matrix saves) (game::misc)"
 0x8005065C,func_8005065C,ours,1,,rust_verified,unit_diff,high,camera transition step (translations toward targets) (game::misc)
