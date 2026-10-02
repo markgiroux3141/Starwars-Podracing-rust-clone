@@ -121,6 +121,32 @@ pub unsafe extern "C" fn func_80088050(rdram: *mut u8, ctx: *mut RecompContext) 
     sw(m, g[A1], 0, g[A0]);
 }
 
+/// `func_800880E0(mq, msg, count)` (libultra's `osCreateMesgQueue`): the
+/// `OSMesgQueue` at `mq` gets `mtqueue` (`+0`) and `fullqueue` (`+4`) =
+/// `&__osThreadTail` (`0x800A7BB0`), `validCount` (`+8`) and `first`
+/// (`+0xC`) 0, `msgCount` (`+0x10`) = `count` and `msg` (`+0x14`) = `msg`
+/// (the low words), stored in that order.
+///
+/// Leaves `t6 = t7 = 0x800A7BB0`.
+///
+/// Domain: `mq` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800880E0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[T6] = li(0x800A_7BB0);
+    g[T7] = li(0x800A_7BB0);
+    sw(m, g[A0], 0, g[T6]);
+    sw(m, g[A0], 4, g[T7]);
+    sw(m, g[A0], 8, 0);
+    sw(m, g[A0], 0xC, 0);
+    sw(m, g[A0], 0x10, g[A2]);
+    sw(m, g[A0], 0x14, g[A1]);
+}
+
 /// `func_80088110(heap, base, len)` (libultra's `alHeapInit`): the heap
 /// record at `heap` becomes `{b, b, len, 0}` (`+0` base, `+4` cur, `+8`
 /// len, `+0xC` count), `b` = `base` rounded up to 16 (`base + 16 - (base &

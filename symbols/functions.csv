@@ -1111,7 +1111,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80088050,func_80088050,ours,0,,rust_verified,unit_diff,high,"alLink by shape: insert a {next, prev} node after another (game::libultra)"
 0x80088074,func_80088074,ours,1,,recomp,,,
 0x800880AC,alInit,libultra,4,,recomp,,med,"sets alGlobals 0x800A6990 once, calls 0x800887D0"
-0x800880E0,osCreateMesgQueue,libultra,0,,recomp,,high,OSMesgQueue: +0 mtqueue +4 fullqueue (&__osThreadTail 0x800A7BB0) +8 validCount +0xC first +0x10 msgCount +0x14 msg
+0x800880E0,osCreateMesgQueue,libultra,0,,rust_verified,unit_diff,high,OSMesgQueue: +0 mtqueue +4 fullqueue (&__osThreadTail 0x800A7BB0) +8 validCount +0xC first +0x10 msgCount +0x14 msg (game::libultra)
 0x80088110,func_80088110,ours,0,,rust_verified,unit_diff,high,"alHeapInit by shape: {align16(base), same, len, 0} (game::libultra)"
 0x80088150,func_80088150,ours,0,,recomp,,,
 0x800882B0,func_800882B0,ours,2,,recomp,,,

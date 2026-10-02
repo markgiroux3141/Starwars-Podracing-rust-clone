@@ -708,6 +708,7 @@ pub const PORTED: &[Ported] = &[
     Ported { vram: 0x8008_7FC0, name: "func_80087FC0", func: libultra::func_80087FC0 },
     Ported { vram: 0x8008_8020, name: "func_80088020", func: libultra::func_80088020 },
     Ported { vram: 0x8008_8050, name: "func_80088050", func: libultra::func_80088050 },
+    Ported { vram: 0x8008_80E0, name: "func_800880E0", func: libultra::func_800880E0 },
     Ported { vram: 0x8008_8110, name: "func_80088110", func: libultra::func_80088110 },
     Ported { vram: 0x8008_83F0, name: "func_800883F0", func: libultra::func_800883F0 },
     Ported { vram: 0x8008_83F8, name: "func_800883F8", func: libultra::func_800883F8 },
