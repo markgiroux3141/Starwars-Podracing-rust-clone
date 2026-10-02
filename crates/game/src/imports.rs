@@ -101,6 +101,7 @@ recomp_imports! {
     func_800167E4, // lubksb (n = 3)
     func_80016BF4, // vec3 x 3x3
     func_80016CAC, // point x 4x4
+    func_80016D78, // vec4 set
     func_80016DD8, // vec4 x 4x4
     func_80017520, // 4x4 scale
     func_80017580, // 4x4 translation
