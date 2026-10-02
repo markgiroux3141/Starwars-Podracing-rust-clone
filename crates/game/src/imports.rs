@@ -195,6 +195,7 @@ recomp_imports! {
     func_80075490, // material hand-out (self)
     func_8007B430, // first textured material (self)
     func_8007B544, // set a tree's animations (self)
+    func_800811DC, // 64-bit tick count
     func_80081530, // n bytes equal
     func_80081700, // 1 - r / (r + a)
     func_80081730, // point x 4x4 (w = 1)
@@ -202,6 +203,7 @@ recomp_imports! {
     func_80081948, // 4x4 compose
     func_80081A2C, // closest point on a segment
     func_800827C0, // model_load's error path (not yet understood)
+    func_800827E0, // quaternion slerp (self)
     func_80082C80, // node world matrix (self)
     func_80082FA4, // path to a node (self)
     func_80083190, // path matrix

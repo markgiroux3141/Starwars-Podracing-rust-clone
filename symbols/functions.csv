@@ -1046,14 +1046,14 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800823A4,func_800823A4,ours,0,math,rust_verified,unit_diff,high,plane value d - n.p (game::math)
 0x800823DC,func_800823DC,ours,0,math,rust_verified,unit_diff,high,plane height over a point (game::math)
 0x8008241C,func_8008241C,ours,0,math,rust_verified,unit_diff,high,2D cross product (game::math)
-0x80082440,func_80082440,ours,2,,recomp,,,
+0x80082440,func_80082440,ours,2,,rust_verified,unit_diff,high,"look-at matrix: m[3] = d k + p, rows -d, up (or z when nearly parallel), crosses, normalised (game::math)"
 0x80082624,func_80082624,ours,4,,recomp,,,
 0x800827C0,model_error,ours,0,,recomp,,low,called by model_load on an unknown tag; not understood (test double returns)
 0x800827C8,func_800827C8,ours,0,,rust_verified,unit_diff,high,deliberate crash: unaligned store to address 1 (game::misc)
-0x800827E0,func_800827E0,ours,2,,recomp,,,
-0x800829F4,func_800829F4,ours,2,,recomp,,,
-0x80082B38,func_80082B38,ours,2,,recomp,,,
-0x80082BE0,func_80082BE0,ours,2,,recomp,,,
+0x800827E0,func_800827E0,ours,2,,rust_verified,unit_diff,high,quaternion slerp in degrees (negated a through the C when the dot is negative) (game::math)
+0x800829F4,func_800829F4,ours,2,,rust_verified,unit_diff,high,"a quaternion's axis and angle (2 acos w), (0,0,1,0) when degenerate (game::math)"
+0x80082B38,func_80082B38,ours,2,,rust_verified,unit_diff,high,quaternion from an axis and an angle in degrees (game::math)
+0x80082BE0,func_80082BE0,ours,2,,rust_verified,unit_diff,high,"the random number generator: LCG x*0x41C64E6D+0x3039 seeded from the tick count, |x| (game::math)"
 0x80082C80,func_80082C80,ours,1,,rust_verified,unit_diff,high,a node's world matrix (self; QUIRK: 0xD064 pivot from an uninitialised frame word) (game::misc)
 0x80082FA4,func_80082FA4,ours,1,,rust_verified,unit_diff,high,the bit-15 nodes on the path to a node (self) (game::misc)
 0x80083134,func_80083134,ours,2,,recomp,,,
