@@ -889,9 +889,9 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80068AAC,func_80068AAC,ours,4,,recomp,,,
 0x80068D04,func_80068D04,ours,2,,rust_verified,unit_diff,high,"steer a pod velocity: remove the into-surface part, blend toward n x, limit [o+0x24C] (game::misc)"
 0x8006907C,func_8006907C,ours,6,,recomp,,,
-0x800695D4,func_800695D4,ours,2,,recomp,,,
-0x80069A64,func_80069A64,ours,2,,recomp,,,
-0x80069EC0,func_80069EC0,ours,2,,recomp,,,
+0x800695D4,func_800695D4,ours,2,,rust_verified,unit_diff,high,"pod wall scrape: out = n x (n x h), w pushed by 400 e'^2, turn [o+0x1F8]; asin(e) to 0x8011C854 (game::misc)"
+0x80069A64,func_80069A64,ours,2,,rust_verified,unit_diff,high,"pod wall turn: push by -100 asin(e)/90 per speed band, turn [o+0x1F8] = asin(u.r) * -e (game::misc)"
+0x80069EC0,func_80069EC0,ours,2,,rust_verified,unit_diff,high,"pod wall hit: tangential velocity, bounce p, [o+0x1D0..] push, [o+0x1F4]; Hitt message (KPow/LtFt/RtFt/LtSd/RtSd) (game::misc)"
 0x8006A3EC,func_8006A3EC,ours,4,,recomp,,,
 0x8006A49C,func_8006A49C,ours,7,,recomp,,,
 0x8006A9D4,func_8006A9D4,ours,7,,recomp,,,
