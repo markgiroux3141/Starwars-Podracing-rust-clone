@@ -217,6 +217,7 @@ recomp_imports! {
     func_80086A20, // light from floats
     func_80086CC8, // three halfwords at 0x801488B8
     func_80087814, // queue a screen rectangle
+    func_80087E80, // osRecvMesg (difftest::mq double)
     func_80087FC0, // alHeapDBAlloc
     func_80088020, // alUnlink
     func_80088050, // alLink
@@ -226,6 +227,8 @@ recomp_imports! {
     func_8008A8C0, // sinf
     func_8008AB84, // __ll_lshift
     func_8008C550, // osGetCount (no C: a double in tests)
+    func_8008C7B0, // osJamMesg (difftest::mq double)
+    func_8008C930, // osSendMesg (difftest::mq double)
     func_80090500, // osSetIntMask (a double)
     func_80096710, // alCopy
 }

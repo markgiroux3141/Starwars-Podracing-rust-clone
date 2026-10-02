@@ -12,10 +12,12 @@
 //! Calls from the function under test go to the same callee on both sides
 //! (NOTES.md, "How ports call other functions"): recompiled C compiled into
 //! the oracle, or a stub running a test double ([`oracle::doubles`], and
-//! [`rom`] for reading the ROM). Every call through a stub is recorded, and
+//! [`rom`] for reading the ROM, [`hw`] for device registers, [`mq`] for
+//! message queues). Every call through a stub is recorded, and
 //! the two runs must make the same calls with the same registers.
 
 pub mod hw;
+pub mod mq;
 pub mod rom;
 pub mod world;
 
