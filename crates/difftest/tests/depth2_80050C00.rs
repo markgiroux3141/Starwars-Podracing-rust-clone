@@ -604,17 +604,29 @@ proptest! {
 // ---- func_800519C0: stats with and without a changed part ----
 
 const RECORD: u32 = 0x8011_3E60;
-const STATS_LO: [f32; 15] = [0.01, 50.0, -100.0, 0.1, 450.0, 1.0, -100.0, -100.0, -100.0, 1.0, -100.0, 0.0, -100.0, -100.0, -100.0];
-const STATS_HI: [f32; 15] = [1.0, 1000.0, 100.0, 5.0, 650.0, 1000.0, 100.0, 100.0, 100.0, 20.0, 100.0, 1.0, 100.0, 100.0, 100.0];
+/// The bounds func_800321F0 clamps each stat field to (+-100 for fields
+/// it doesn't clamp). Three are data-segment words, read from
+/// baserom.z64: field 0's low bound (0x800AA3D0), field 3's (0x800AA3F0)
+/// and field 4's high bound (0x800AA418); the rest are immediates.
+fn stats_bounds() -> ([f32; 15], [f32; 15]) {
+    let rom_f = |va: u32| {
+        let o = (va - 0x8000_0400 + 0x1000) as usize;
+        f32::from_be_bytes(baserom()[o..o + 4].try_into().unwrap())
+    };
+    let lo = [rom_f(0x800A_A3D0), 50.0, -100.0, rom_f(0x800A_A3F0), 450.0, 1.0, -100.0, -100.0, -100.0, 1.0, -100.0, 0.0, -100.0, -100.0, -100.0];
+    let hi = [1.0, 1000.0, 100.0, 5.0, rom_f(0x800A_A418), 1000.0, 100.0, 100.0, 100.0, 20.0, 100.0, 1.0, 100.0, 100.0, 100.0];
+    (lo, hi)
+}
 
 /// Stats within the bounds func_800321F0 clamps to (every value then stays
 /// finite through func_80032F2C and func_800320E0), and the bounds
 /// themselves.
 fn stats() -> BoxedStrategy<[f32; 15]> {
-    prop::array::uniform15((0.0f32..=1.0, 0u8..8)).prop_map(|v| {
+    let (los, his) = stats_bounds();
+    prop::array::uniform15((0.0f32..=1.0, 0u8..8)).prop_map(move |v| {
         let mut out = [0.0f32; 15];
         for k in 0..15 {
-            let (lo, hi) = (STATS_LO[k], STATS_HI[k]);
+            let (lo, hi) = (los[k], his[k]);
             out[k] = match v[k].1 {
                 0 => lo,
                 1 => hi,
