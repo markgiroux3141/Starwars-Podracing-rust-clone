@@ -1402,6 +1402,65 @@ pub unsafe extern "C" fn func_8003398C(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x60);
 }
 
+/// `func_800467F8()` (start every block's animations, **guess**): clear
+/// the object table ([`func_80005B80`]), then for each of the 151 words `p`
+/// at `0x8011A508..0x8011A764` (block pointers, **guess**), `[0x8011A768 +
+/// 4i] = `[`func_80030964`]`(p)` if `p != 0`; a null entry leaves its
+/// result word as it was.
+///
+/// Frame (`sp - 0x28`): `ra`, `s3`..`s0` at `+0x24..+0x14`, restored
+/// sign-extended (`s0` the cursor, `s1 = 4i`, `s2` the result's address,
+/// `s3 = 0x8011A764` the end, meanwhile). Leaves `a0` = the last word, `t6
+/// = 0x8011A768`, and the callees' registers.
+///
+/// Domain: each non-null word a block [`func_80030964`] can walk.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800467F8(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x24, g[RA]);
+    sw(m, g[SP], 0x20, g[S3]);
+    sw(m, g[SP], 0x1C, g[S2]);
+    sw(m, g[SP], 0x18, g[S1]);
+    sw(m, g[SP], 0x14, g[S0]);
+    call(imports::func_80005B80, m, ctx);
+    let g = &mut ctx.gpr;
+    g[S0] = li(0x8012_0000);
+    g[S3] = li(0x8011_A764);
+    g[S0] = addu(g[S0], (-0x5AF8i64) as u64); // 0x8011A508
+    g[S1] = 0;
+    loop {
+        let g = &mut ctx.gpr;
+        g[A0] = lw(m, g[S0], 0);
+        g[T6] = li(0x8011_A768);
+        if g[A0] == 0 {
+            g[S0] = addu(g[S0], 4);
+        } else {
+            g[S2] = addu(g[S1], g[T6]);
+            call(imports::func_80030964, m, ctx);
+            let g = &mut ctx.gpr;
+            sw(m, g[S2], 0, g[V0]);
+            g[S0] = addu(g[S0], 4);
+        }
+        let g = &mut ctx.gpr;
+        g[S1] = addu(g[S1], 4);
+        if g[S0] == g[S3] {
+            break;
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x24);
+    g[S0] = lw(m, g[SP], 0x14);
+    g[S1] = lw(m, g[SP], 0x18);
+    g[S2] = lw(m, g[SP], 0x1C);
+    g[S3] = lw(m, g[SP], 0x20);
+    g[SP] = addu(g[SP], 0x28);
+}
+
 /// `func_800736AC(list)`: 1 if any object in the 0-terminated pointer list
 /// is not running (bit 28 of `[o + 0x100]` clear) or has reached its end
 /// (`[o + 0x108] <= [o + 0x114]`, floats: the end against the time,

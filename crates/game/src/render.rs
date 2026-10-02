@@ -5016,6 +5016,194 @@ pub unsafe extern "C" fn func_8003D444(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x18);
 }
 
+/// `func_80046330(_, mode)` (fog and the default light by mode, **guess**:
+/// a track's environment): for `mode` 9..=0x12 (a full 64-bit test, signed
+/// below 9 and 0x10): [`func_80038DBC`]`(1)` (clear bit 6 of the settings
+/// word), [`func_80038DF8`]`(996, 1000, 200, 234, 229, 255)` (the last two
+/// on the stack at `+0x10`, `+0x14`); for `mode == 0x13`:
+/// [`func_80038DBC`]`(0)` (set bit 6) and nothing else; then, in both
+/// cases, three float triples in the frame through [`func_80015268`],
+/// diffuse `(225, 250, 247)` at `sp + 0x30`, direction `(140, -420, -300)`
+/// at `+0x24`, ambient `(88, 77, 58)` at `+0x3C`, and
+/// [`func_80086A20`]`(-1, ambient, diffuse, direction)` (the default
+/// light). Other modes do nothing.
+///
+/// Frame (`sp - 0x48`): `ra` at `+0x1C` (re-read, sign-extended, on every
+/// path); the first argument spilled to its home slot `+0x48` and never
+/// read. Leaves `at` from the mode tests (`0x11` for 0x11, `0` for 0x10,
+/// `1` for 9..0x10, `0x13` for 0x13, `0x12` for 0x12 and the modes that do
+/// nothing; the callees may overwrite it), `t6`/`t7` = 229/255 for
+/// 9..=0x11 or `t8`/`t9` for 0x12, and the callees' registers.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80046330(rdram: *mut u8, ctx: *mut RecompContext) {
+    /// The three triples and the light, shared by every mode that does
+    /// something, then `ra`'s reload.
+    fn light(m: &mut Mem, ctx: &mut RecompContext) {
+        for (off, x, y, z) in [(0x30, 0x4361_0000, 0x437A_0000, 0x4377_0000), (0x24, 0x430C_0000, 0xC3D2_0000, 0xC396_0000), (0x3C, 0x42B0_0000, 0x429A_0000, 0x4268_0000)] {
+            let g = &mut ctx.gpr;
+            g[A0] = addu(g[SP], off);
+            g[A1] = li(x);
+            g[A2] = li(y);
+            g[A3] = li(z);
+            call(imports::func_80015268, m, ctx);
+        }
+        let g = &mut ctx.gpr;
+        g[A0] = u64::MAX;
+        g[A1] = addu(g[SP], 0x3C);
+        g[A2] = addu(g[SP], 0x30);
+        g[A3] = addu(g[SP], 0x24);
+        call(imports::func_80086A20, m, ctx);
+        let g = &mut ctx.gpr;
+        g[RA] = lw(m, g[SP], 0x1C);
+    }
+    /// Fog on (bit 6 cleared) with its range and colour; `t` and `t + 1`
+    /// carry the two stack arguments.
+    fn fog(m: &mut Mem, ctx: &mut RecompContext, t: usize) {
+        let g = &mut ctx.gpr;
+        g[A0] = 1;
+        call(imports::func_80038DBC, m, ctx);
+        let g = &mut ctx.gpr;
+        g[t] = 0xE5;
+        g[t + 1] = 0xFF;
+        sw(m, g[SP], 0x14, g[t + 1]);
+        sw(m, g[SP], 0x10, g[t]);
+        g[A0] = 0x3E4;
+        g[A1] = 0x3E8;
+        g[A2] = 0xC8;
+        g[A3] = 0xEA;
+        call(imports::func_80038DF8, m, ctx);
+    }
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x48i64) as u64);
+    g[AT] = 0x11;
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x48, g[A0]);
+    // Which body runs: Some(t) fog with t, t + 1; None the fog off (0x13).
+    let body = 'mode: {
+        if g[A1] == g[AT] {
+            break 'mode Some(Some(T6));
+        }
+        g[AT] = 0x10;
+        let c0 = g[A1] != g[AT];
+        g[AT] = slt(g[A1], 9);
+        if !c0 {
+            break 'mode Some(Some(T6));
+        }
+        let below_9 = g[AT] != 0;
+        g[AT] = slt(g[A1], 0x10);
+        if !below_9 && g[AT] != 0 {
+            break 'mode Some(Some(T6));
+        }
+        g[AT] = 0x13;
+        if g[A1] == g[AT] {
+            break 'mode Some(None);
+        }
+        g[AT] = 0x12;
+        if g[A1] == g[AT] {
+            break 'mode Some(Some(T8));
+        }
+        g[RA] = lw(m, g[SP], 0x1C);
+        None
+    };
+    match body {
+        Some(Some(t)) => {
+            fog(m, ctx, t);
+            light(m, ctx);
+        }
+        Some(None) => {
+            ctx.gpr[A0] = 0;
+            call(imports::func_80038DBC, m, ctx);
+            light(m, ctx);
+        }
+        None => {}
+    }
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], 0x48);
+}
+
+/// `func_800479A4()` (two lights, **guess**: a menu or garage scene's):
+/// with float triples in the frame set through [`func_80015268`] (the
+/// values passed as bits from `f0`; 255.0 is rebuilt in `f0` for the
+/// second triple), light 0 = [`func_80086A20`]`(0, ambient (255, 255, 255)
+/// at sp + 0x34, diffuse (255, 255, 255) at + 0x28, direction (0, 120, 0)
+/// at + 0x1C)`, then light 1 with ambient `(0, 0, 0)` and diffuse `(128,
+/// 128, 128)` rewritten in the same slots and the same direction (re-read
+/// by the callee).
+///
+/// Frame (`sp - 0x40`): `ra` at `+0x14`, restored sign-extended. Leaves
+/// the callees' registers.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800479A4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[AT] = li(0x437F_0000);
+    f[0].set_u32l(g[AT] as u32);
+    g[SP] = addu(g[SP], (-0x40i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    g[A1] = s32(f[0].u32l());
+    g[A2] = s32(f[0].u32l());
+    g[A3] = s32(f[0].u32l());
+    g[A0] = addu(g[SP], 0x34);
+    call(imports::func_80015268, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[AT] = li(0x437F_0000);
+    f[0].set_u32l(g[AT] as u32);
+    g[A0] = addu(g[SP], 0x28);
+    g[A1] = s32(f[0].u32l());
+    g[A2] = s32(f[0].u32l());
+    g[A3] = s32(f[0].u32l());
+    call(imports::func_80015268, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    f[0].set_u32l(0);
+    g[A0] = addu(g[SP], 0x1C);
+    g[A2] = li(0x42F0_0000);
+    g[A1] = s32(f[0].u32l());
+    g[A3] = s32(f[0].u32l());
+    call(imports::func_80015268, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = 0;
+    g[A1] = addu(g[SP], 0x34);
+    g[A2] = addu(g[SP], 0x28);
+    g[A3] = addu(g[SP], 0x1C);
+    call(imports::func_80086A20, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    f[0].set_u32l(0);
+    g[A0] = addu(g[SP], 0x34);
+    g[A1] = s32(f[0].u32l());
+    g[A2] = s32(f[0].u32l());
+    g[A3] = s32(f[0].u32l());
+    call(imports::func_80015268, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[AT] = li(0x4300_0000);
+    f[0].set_u32l(g[AT] as u32);
+    g[A0] = addu(g[SP], 0x28);
+    g[A1] = s32(f[0].u32l());
+    g[A2] = s32(f[0].u32l());
+    g[A3] = s32(f[0].u32l());
+    call(imports::func_80015268, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = 1;
+    g[A1] = addu(g[SP], 0x34);
+    g[A2] = addu(g[SP], 0x28);
+    g[A3] = addu(g[SP], 0x1C);
+    call(imports::func_80086A20, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x40);
+}
+
 /// `func_80084C30(type)`: fill the `OSTask` at `[0x801488C0]` (read again
 /// before every field): `ucode_boot` (`+8`) = rspboot at `0x80097FF0`,
 /// `ucode_boot_size` (`+0xC`) = `0xD0` (NOTES.md, "Code segment"),

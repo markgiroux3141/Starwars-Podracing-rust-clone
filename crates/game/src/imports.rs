@@ -100,6 +100,8 @@ recomp_imports! {
     func_80016BF4, // vec3 x 3x3
     func_80016CAC, // point x 4x4
     func_80016DD8, // vec4 x 4x4
+    func_80017520, // 4x4 scale
+    func_80017580, // 4x4 translation
     func_80017874, // 4x4 identity
     func_80017918, // 4x4 rows scaled
     func_80017B7C, // node translation set
@@ -137,6 +139,7 @@ recomp_imports! {
     func_8002FF38, // sprite_load
     func_80030328, // texture_read
     func_800304AC, // texture_get
+    func_80030964, // start a block's animations
     func_800314DC, // channel set
     func_80031560, // channel start (self-call for all four)
     func_800315D8, // channel +0xC = 0 (self-call)
@@ -152,6 +155,7 @@ recomp_imports! {
     func_80034948, // matrices to the RSP
     func_80035BF0, // render state commands
     func_8003609C, // render mode switches
+    func_80038DBC, // settings bit 6
     func_80038DF8, // six halfwords
     func_80038E58, // default Lights1
     func_80038ED0, // light slot
@@ -195,9 +199,11 @@ recomp_imports! {
     func_800827C0, // model_load's error path (not yet understood)
     func_80082C80, // node world matrix (self)
     func_80082FA4, // path to a node (self)
+    func_80083190, // path matrix
     func_800833B4, // set a tree's weights (self)
     func_80083D80, // first box in world space (self)
     func_80085F78, // camera record +0x154
+    func_80086A20, // light from floats
     func_80087814, // queue a screen rectangle
     func_80087FC0, // alHeapDBAlloc
     func_80088020, // alUnlink
