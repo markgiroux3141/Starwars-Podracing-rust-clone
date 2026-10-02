@@ -621,7 +621,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8003B300,func_8003B300,ours,0,,rust_verified,unit_diff,high,four words at 0x80114540..4C (game::misc)
 0x8003B324,func_8003B324,ours,0,render,rust_verified,unit_diff,high,"rotated screen quad: 14 F3DEX2 commands, aspect-corrected (game::render)"
 0x8003B860,func_8003B860,ours,0,render,rust_verified,unit_diff,high,screen quad with one corner moved to a point (game::render)
-0x8003BAB0,func_8003BAB0,ours,1,,recomp,,,
+0x8003BAB0,func_8003BAB0,ours,1,,rust_verified,unit_diff,high,"textured screen rectangle: clip box, texture load by size (cached by image), texrect or quad (8003B324/B860) (game::render)"
 0x8003D110,func_8003D110,ours,0,render,rust_verified,unit_diff,high,render state reset commands (game::render)
 0x8003D370,func_8003D370,ours,0,render,rust_verified,unit_diff,high,"DL gSPTexture, combine, othermode; optional two by [0x800A4960] (game::render)"
 0x8003D444,func_8003D444,ours,1,,rust_verified,unit_diff,high,"8003D110, then 8003B300(0, W - 1, 0, H - 1) (game::render)"

@@ -175,6 +175,8 @@ recomp_imports! {
     func_8003ABA0, // spline walker step
     func_8003B250, // start a spline walker
     func_8003B300, // four screen words
+    func_8003B324, // rotated screen quad
+    func_8003B860, // screen quad with a moved corner
     func_8003D110, // render state reset
     func_8003D488, // [0x800A48D4] = v & 0xFFFF
     func_8003E0A0, // texture scroll

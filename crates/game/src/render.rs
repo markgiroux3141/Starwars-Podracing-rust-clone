@@ -4757,6 +4757,1542 @@ pub unsafe extern "C" fn func_8003B860(rdram: *mut u8, ctx: *mut RecompContext) 
     sw(m, g[T7], 0, g[V0]);
 }
 
+/// `func_8003BAB0(gfx, tex, img, x0, y0, x1, y1, px, py, s, t, dsdx, dtdy,
+/// flip_s, flip_t, sn, cs, flags)` (draw a textured screen rectangle,
+/// **guess**: a sprite or HUD element): `gfx` points to the display-list
+/// cursor (read at entry, written back at the end), `tex` to a texture
+/// header (`+0` and `+2` halfwords for the masks, `+4` the format byte, `+5`
+/// the size byte, `+0xE` the height `h`, signed), `img` to an image record
+/// (`+0` the width, a signed halfword; `+4` the image address); `x0` is a
+/// float in `a3`, the rest stack arguments: floats `y0`, `x1`, `y1` (`sp +
+/// 0x10..0x18`), words `px`, `py`, `s`, `t`, `dsdx`, `dtdy` (`+0x1C..0x30`),
+/// halfwords `flip_s`, `flip_t` (`+0x36`, `+0x3A`), floats `sn`, `cs`
+/// (`+0x3C`, `+0x40`) and the word `flags` (`+0x44`).
+///
+/// 1. The width is rounded up to the size's texel group: `w = (w + k) &
+///    !k` with `k` = 15, 7, 3, 1 for sizes 0..3. QUIRK: for other sizes `k`
+///    is the uninitialised frame word `[sp + 0x160]`.
+/// 2. With the clip box `xmax = [0x80114540]`, `ymax = [0x80114544]`, `xmin
+///    = [0x80114548]`, `ymin = [0x8011454C]` (words, converted to floats):
+///    nothing is drawn if `xmax <= x0`, `ymax <= y0`, `x1 < xmin` or `y1 <
+///    ymin` (in that order).
+/// 3. With flag bit 22: `PX = 4 cx(px)`, `PY = 4 cy(py)` (frame `+0x1D4`,
+///    `+0x1D0`), where `cx(px)` is `4 xmin` if `px < xmin`, then `4 xmax`
+///    if `xmax <` the value so far (signed). QUIRK: a clamped value is
+///    scaled by 4 twice (and the second test compares the scaled one).
+/// 4. Corners in quarter pixels: `X0 = 4 xmin` and `s += ((xmin -
+///    trunc(x0)) dsdx) >> 5` if `x0 < xmin`, else `X0 = trunc(4 x0)`; `Y0 =
+///    4 ymin` and `t -= ((ymin - trunc(y0)) dtdy) >> 5` if `y0 < ymin`, else
+///    `trunc(4 y0)`; `X1 = 4 xmax` if `xmax <= x1`, else `trunc(4 x1)`; `Y1`
+///    likewise (`>> 5` arithmetic on the low word of the `multu`; `4 x0` a
+///    product by 4.0, exact; `trunc` the C cast).
+/// 5. Wrap modes and masks: by flag bit 24, `cms = 0` and `masks` 2, 3 or
+///    4 for `[tex + 0]` below 8, below 16, or more (signed); else by bit 26
+///    `cms = 0, masks = 5`; else `cms = 2, masks = 0`. Bits 25 and 27 and
+///    `[tex + 2]` give `cmt`, `maskt` the same way.
+/// 6. Unless `[img + 4]` equals the last loaded image `[0x800A48D0]`, the
+///    texture is loaded (`gDPLoadTextureBlock`-style, by size): `SETTIMG`
+///    (`0xFD`, format `<< 21`, size 16 bit, or 32 bit for size 3; the
+///    image), `SETTILE` tile 7 (`0xF5` with the same size bits; `0x07 <<
+///    24`, `cmt << 18`, `maskt << 14`, `cms << 8`, `masks << 4`),
+///    `LOADSYNC` (`0xE6`), `LOADBLOCK` (`0xF3`, tile 7, `lrs = min(texels
+///    - 1, 0x7FF)` with texels `(w h + 3) >> 2`, `(w h + 1) >> 1`, `w h`,
+///    `w h` by size; `dxt = (0x7FF + q) / q`, `q = max(words, 1)`, words =
+///    `w / 16`, `w / 8`, `2w / 8`, `4w / 8` (signed divisions), or 0 with
+///    flag bit 10), `PIPESYNC` (`0xE7`), `SETTILE` tile 0 (the size's own
+///    bits, line `((w / 2 + 7) >> 3`, `(w + 7) >> 3`, `(2w + 7) >> 3`,
+///    `(2w + 7) >> 3`) `& 0x1FF << 9`, the same modes and masks), and
+///    `SETTILESIZE` (`0xF2`, `((w - 1) << 2) << 12 | ((h - 1) << 2)`, each
+///    `& 0xFFF`); then `[0x800A48D0] = [img + 4]` (re-read). For sizes above
+///    3 nothing is loaded but the image is still recorded.
+/// 7. The rectangle, with `dsdx` negated if `flip_s != 0` and `dtdy` if
+///    `flip_t != 0`: without flag bits 22 and 23, `TEXRECT` (`0xE4`, `X1 <<
+///    12 | Y1`, then `X0 << 12 | Y0`, each `& 0xFFF`), `0xE1` (`s << 16 | t
+///    & 0xFFFF`), `0xF1` (`dsdx << 16 | dtdy & 0xFFFF`) and `PIPESYNC`;
+///    otherwise texture coordinates `sa, sb = 0, w << 6` (swapped by
+///    `flip_s`), `ta, tb = 0, h << 6` (by `flip_t`) and
+///    [`func_8003B324`]`(&cursor, X0, X1, Y0, Y1, sa, sb, ta, tb, sn, cs)`
+///    (a rotated quad) without bit 22, or [`func_8003B860`]`(&cursor, X0,
+///    X1, Y0, Y1, PX, PY, sa, sb, ta, tb)` with it, then `PIPESYNC`.
+///
+/// Frame (`sp - 0x1E0`): `ra` at `+0x34`, restored sign-extended (IDO uses
+/// `ra` as a temporary holding `tex` on the drawing path); `gfx`, `tex`,
+/// `img` spilled
+/// to their home slots `+0x1E0..+0x1E8` and re-read; the cursor at
+/// `+0x1B4` (advanced by each command, passed to the callees by address);
+/// `w` at `+0x1B0`, `h` at `+0x1AC`; `X0`, `Y0`, `X1`, `Y1` at `+0x1CC`,
+/// `+0x1C8`, `+0x1C4`, `+0x1C0`; `s`, `t` at `+0x1DC`, `+0x1D8`; `PX`,
+/// `PY` at `+0x1D4`, `+0x1D0` (read and written back unchanged without bit
+/// 22: uninitialised words); `flags & 0x400000` at `+0x3C`; `+0x10..+0x28`
+/// the callees' stack arguments. Leaves the registers of the path taken
+/// (`t7` = the final cursor).
+///
+/// Domain: canonical pointers; `x0`..`y1` not NaN (the products'
+/// operands); `w h` such that the load arithmetic doesn't divide by zero
+/// (it can't: `q >= 1`); `sn`, `cs` and the callees' domains on the quad
+/// paths.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8003BAB0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x1E0i64) as u64);
+    sw(m, g[SP], 0x34, g[RA]);
+    sw(m, g[SP], 0x1E0, g[A0]);
+    sw(m, g[SP], 0x1E4, g[A1]);
+    sw(m, g[SP], 0x1E8, g[A2]);
+    g[T7] = lh(m, g[A2], 0);
+    f[12].set_u32l(g[A3] as u32);
+    g[AT] = 1;
+    sw(m, g[SP], 0x1B0, g[T7]);
+    g[T9] = lh(m, g[A1], 0xE);
+    g[A2] = li(0x8011_0000);
+    sw(m, g[SP], 0x1AC, g[T9]);
+    g[V1] = lbu(m, g[A1], 5);
+    g[A1] = li(0x8011_0000);
+    if g[V1] == 0 {
+        g[V0] = 0xF;
+    } else {
+        let c0 = g[V1] == g[AT];
+        g[AT] = 2;
+        if c0 {
+            g[V0] = 7;
+        } else {
+            let c1 = g[V1] == g[AT];
+            g[AT] = 3;
+            if c1 {
+                g[V0] = 3;
+            } else {
+                g[V0] = 1;
+                if g[V1] != g[AT] {
+                    g[V0] = lw(m, g[SP], 0x160);
+                }
+            }
+        }
+    }
+    g[A1] = lw(m, g[A1], 0x4540);
+    g[T6] = lw(m, g[SP], 0x1B0);
+    g[T9] = !g[V0];
+    f[4].set_u32l(g[A1] as u32);
+    g[T7] = addu(g[T6], g[V0]);
+    g[T6] = lw(m, g[SP], 0x1E0);
+    f[14].set_fl(fpu::cvt_s_w(f[4].u32l(), fpu::NEAREST));
+    g[T8] = g[T7] & g[T9];
+    sw(m, g[SP], 0x1B0, g[T8]);
+    g[T7] = lw(m, g[T6], 0);
+    let past_xmax = f[14].fl() <= f[12].fl();
+    sw(m, g[SP], 0x1B4, g[T7]);
+    // Off the clip box: nothing drawn (every path ends with the cursor in t7).
+    'draw: {
+        if past_xmax {
+            break 'draw;
+        }
+        g[A2] = lw(m, g[A2], 0x4544);
+        f[16].set_u32l(lw(m, g[SP], 0x1F0) as u32);
+        g[V0] = li(0x8011_0000);
+        f[6].set_u32l(g[A2] as u32);
+        f[18].set_fl(fpu::cvt_s_w(f[6].u32l(), fpu::NEAREST));
+        if f[18].fl() <= f[16].fl() {
+            break 'draw;
+        }
+        g[V0] = lw(m, g[V0], 0x4548);
+        f[10].set_u32l(lw(m, g[SP], 0x1F4) as u32);
+        g[V1] = li(0x8011_0000);
+        f[8].set_u32l(g[V0] as u32);
+        f[0].set_fl(fpu::cvt_s_w(f[8].u32l(), fpu::NEAREST));
+        if f[10].fl() < f[0].fl() {
+            break 'draw;
+        }
+        g[V1] = lw(m, g[V1], 0x454C);
+        f[6].set_u32l(lw(m, g[SP], 0x1F8) as u32);
+        g[T0] = lw(m, g[SP], 0x224);
+        f[4].set_u32l(g[V1] as u32);
+        g[AT] = li(0x40_0000);
+        g[T9] = g[T0] & g[AT];
+        f[2].set_fl(fpu::cvt_s_w(f[4].u32l(), fpu::NEAREST));
+        if f[6].fl() < f[2].fl() {
+            break 'draw;
+        }
+        sw(m, g[SP], 0x3C, g[T9]);
+        if g[T9] != 0 {
+            g[T1] = lw(m, g[SP], 0x1FC);
+            g[A3] = lw(m, g[SP], 0x200);
+            g[AT] = slt(g[T1], g[V0]);
+            g[T2] = g[A3];
+            if g[AT] != 0 {
+                g[T1] = sll(g[V0], 2);
+            }
+            g[AT] = slt(g[A1], g[T1]);
+            if g[AT] == 0 {
+                g[AT] = slt(g[A3], g[V1]);
+            } else {
+                g[T1] = sll(g[A1], 2);
+                g[AT] = slt(g[A3], g[V1]);
+            }
+            g[T6] = sll(g[T1], 2);
+            if g[AT] != 0 {
+                g[T2] = sll(g[V1], 2);
+            }
+            g[AT] = slt(g[A2], g[T2]);
+            if g[AT] == 0 {
+                g[T7] = sll(g[T2], 2);
+            } else {
+                g[T2] = sll(g[A2], 2);
+                g[T7] = sll(g[T2], 2);
+            }
+            sw(m, g[SP], 0x1D0, g[T7]);
+            sw(m, g[SP], 0x1D4, g[T6]);
+        }
+        let clip_x0 = f[12].fl() < f[0].fl();
+        g[T1] = lw(m, g[SP], 0x1D4);
+        g[T2] = lw(m, g[SP], 0x1D0);
+        g[AT] = li(0x4080_0000);
+        if !clip_x0 {
+            f[0].set_u32l(g[AT] as u32);
+            g[T7] = lw(m, g[SP], 0x204);
+            f[10].set_fl(f[12].fl() * f[0].fl());
+            sw(m, g[SP], 0x1DC, g[T7]);
+            f[4].set_u32l(fpu::trunc_w_s(f[10].fl()));
+            g[T6] = s32(f[4].u32l());
+            sw(m, g[SP], 0x1CC, g[T6]);
+        } else {
+            f[8].set_u32l(fpu::trunc_w_s(f[12].fl()));
+            g[T9] = sll(g[V0], 2);
+            sw(m, g[SP], 0x1CC, g[T9]);
+            g[T9] = lw(m, g[SP], 0x20C);
+            g[T6] = s32(f[8].u32l());
+            g[AT] = li(0x4080_0000);
+            f[0].set_u32l(g[AT] as u32);
+            g[T7] = subu(g[V0], g[T6]);
+            let (lo, _) = multu(g[T7], g[T9]);
+            g[T7] = lw(m, g[SP], 0x204);
+            g[T8] = lo;
+            g[T6] = sra(g[T8], 5);
+            g[T9] = addu(g[T6], g[T7]);
+            sw(m, g[SP], 0x1DC, g[T9]);
+        }
+        if !(f[16].fl() < f[2].fl()) {
+            f[8].set_fl(f[16].fl() * f[0].fl());
+            g[T6] = lw(m, g[SP], 0x208);
+            sw(m, g[SP], 0x1D8, g[T6]);
+            f[10].set_u32l(fpu::trunc_w_s(f[8].fl()));
+            g[T7] = s32(f[10].u32l());
+            sw(m, g[SP], 0x1C8, g[T7]);
+        } else {
+            f[6].set_u32l(fpu::trunc_w_s(f[16].fl()));
+            g[T9] = sll(g[V1], 2);
+            sw(m, g[SP], 0x1C8, g[T9]);
+            g[T9] = lw(m, g[SP], 0x210);
+            g[T6] = s32(f[6].u32l());
+            g[T7] = subu(g[V1], g[T6]);
+            let (lo, _) = multu(g[T7], g[T9]);
+            g[T7] = lw(m, g[SP], 0x208);
+            g[T8] = lo;
+            g[T6] = sra(g[T8], 5);
+            g[T9] = subu(g[T7], g[T6]);
+            sw(m, g[SP], 0x1D8, g[T9]);
+        }
+        f[4].set_u32l(lw(m, g[SP], 0x1F4) as u32);
+        g[T9] = sll(g[A1], 2);
+        g[T6] = sll(g[A2], 2);
+        if !(f[14].fl() <= f[4].fl()) {
+            f[6].set_u32l(lw(m, g[SP], 0x1F4) as u32);
+            f[8].set_fl(f[6].fl() * f[0].fl());
+            f[10].set_u32l(fpu::trunc_w_s(f[8].fl()));
+            g[T7] = s32(f[10].u32l());
+            sw(m, g[SP], 0x1C4, g[T7]);
+        } else {
+            sw(m, g[SP], 0x1C4, g[T9]);
+        }
+        f[4].set_u32l(lw(m, g[SP], 0x1F8) as u32);
+        g[T7] = sll(g[T0], 7);
+        g[T9] = sll(g[T0], 5);
+        if !(f[18].fl() <= f[4].fl()) {
+            f[6].set_u32l(lw(m, g[SP], 0x1F8) as u32);
+            f[8].set_fl(f[6].fl() * f[0].fl());
+            f[10].set_u32l(fpu::trunc_w_s(f[8].fl()));
+            g[T8] = s32(f[10].u32l());
+            sw(m, g[SP], 0x1C0, g[T8]);
+        } else {
+            sw(m, g[SP], 0x1C0, g[T6]);
+        }
+        g[T8] = sll(g[T0], 6);
+        if (g[T7] as i64) >= 0 {
+            g[T5] = 2;
+            if (g[T9] as i64) >= 0 {
+                g[A3] = 0;
+            } else {
+                g[T5] = 0;
+                g[A3] = 5;
+            }
+        } else {
+            g[T6] = lw(m, g[SP], 0x1E4);
+            g[T5] = 0;
+            g[V0] = lh(m, g[T6], 0);
+            g[AT] = slt(g[V0], 8);
+            if g[AT] == 0 {
+                g[AT] = slt(g[V0], 0x10);
+                if g[AT] == 0 {
+                    g[A3] = 4;
+                } else {
+                    g[A3] = 3;
+                }
+            } else {
+                g[A3] = 2;
+            }
+        }
+        g[T6] = sll(g[T0], 4);
+        if (g[T8] as i64) >= 0 {
+            g[A1] = 2;
+            if (g[T6] as i64) >= 0 {
+                g[A0] = 0;
+                sw(m, g[SP], 0x1D4, g[T1]);
+                sw(m, g[SP], 0x1D0, g[T2]);
+            } else {
+                g[A1] = 0;
+                g[A0] = 5;
+                sw(m, g[SP], 0x1D4, g[T1]);
+                sw(m, g[SP], 0x1D0, g[T2]);
+            }
+        } else {
+            g[T7] = lw(m, g[SP], 0x1E4);
+            g[A1] = 0;
+            g[V0] = lh(m, g[T7], 2);
+            g[AT] = slt(g[V0], 8);
+            if g[AT] == 0 {
+                g[AT] = slt(g[V0], 0x10);
+                g[A0] = 4;
+                if g[AT] != 0 {
+                    g[A0] = 3;
+                }
+            } else {
+                g[A0] = 2;
+            }
+            sw(m, g[SP], 0x1D4, g[T1]);
+            sw(m, g[SP], 0x1D0, g[T2]);
+        }
+        g[T9] = lw(m, g[SP], 0x1E8);
+        g[T8] = li(0x800A_0000);
+        g[T8] = lw(m, g[T8], 0x48D0);
+        g[V0] = lw(m, g[T9], 4);
+        g[RA] = lw(m, g[SP], 0x1E4);
+        if g[T8] == g[V0] {
+            g[V0] = lh(m, g[SP], 0x216);
+        } else {
+            g[V1] = lbu(m, g[RA], 5);
+            g[T7] = lw(m, g[SP], 0x224);
+            g[AT] = 1;
+            g[T6] = g[T7] & 0x400;
+            if g[V1] == 0 {
+                g[T9] = lw(m, g[SP], 0x1B4);
+                if g[T6] == 0 {
+                    g[T6] = addu(g[T9], 8);
+                    sw(m, g[SP], 0x1B4, g[T6]);
+                    g[T8] = lbu(m, g[RA], 4);
+                    g[V0] = g[T9];
+                    g[AT] = li(0xFD00_0000);
+                    g[T7] = g[T8] & 7;
+                    g[T9] = sll(g[T7], 21);
+                    g[T4] = li(0x10_0000);
+                    g[T6] = g[T9] | g[AT];
+                    g[T8] = g[T6] | g[T4];
+                    sw(m, g[V0], 0, g[T8]);
+                    g[T7] = lw(m, g[SP], 0x1E8);
+                    g[AT] = li(0xF500_0000);
+                    g[T0] = g[A1] & 3;
+                    g[T9] = lw(m, g[T7], 4);
+                    g[T1] = g[A0] & 0xF;
+                    g[T2] = g[T5] & 3;
+                    sw(m, g[V0], 4, g[T9]);
+                    g[V1] = lw(m, g[SP], 0x1B4);
+                    g[T3] = g[A3] & 0xF;
+                    g[A2] = 0x7FF;
+                    g[T8] = addu(g[V1], 8);
+                    sw(m, g[SP], 0x1B4, g[T8]);
+                    g[T7] = lbu(m, g[RA], 4);
+                    g[T9] = g[T7] & 7;
+                    g[T6] = sll(g[T9], 21);
+                    g[T8] = g[T6] | g[AT];
+                    g[T7] = g[T8] | g[T4];
+                    g[T9] = sll(g[T0], 18);
+                    g[T0] = g[T9];
+                    g[AT] = li(0x700_0000);
+                    g[T6] = sll(g[T1], 14);
+                    g[T1] = g[T6];
+                    g[T9] = g[T9] | g[AT];
+                    g[T8] = sll(g[T2], 8);
+                    sw(m, g[V1], 0, g[T7]);
+                    g[T7] = sll(g[T3], 4);
+                    g[T2] = g[T8];
+                    g[T6] = g[T9] | g[T6];
+                    g[T8] = g[T6] | g[T8];
+                    g[T3] = g[T7];
+                    g[T7] = g[T8] | g[T7];
+                    sw(m, g[V1], 4, g[T7]);
+                    g[T9] = lw(m, g[SP], 0x1B4);
+                    g[T8] = li(0xE600_0000);
+                    g[T6] = addu(g[T9], 8);
+                    sw(m, g[SP], 0x1B4, g[T6]);
+                    sw(m, g[T9], 4, 0);
+                    sw(m, g[T9], 0, g[T8]);
+                    g[T7] = lw(m, g[SP], 0x1B4);
+                    g[T6] = li(0xF300_0000);
+                    g[T9] = addu(g[T7], 8);
+                    sw(m, g[SP], 0x1B4, g[T9]);
+                    sw(m, g[T7], 0, g[T6]);
+                    g[A3] = g[T7];
+                    g[T7] = lw(m, g[SP], 0x1AC);
+                    g[T8] = lw(m, g[SP], 0x1B0);
+                    let (lo, _) = multu(g[T8], g[T7]);
+                    g[V0] = lo;
+                    g[V0] = addu(g[V0], 3);
+                    g[T9] = sra(g[V0], 2);
+                    g[V0] = addu(g[T9], u64::MAX);
+                    g[AT] = slt(g[V0], 0x7FF);
+                    if g[AT] != 0 {
+                        g[A2] = g[V0];
+                    }
+                    g[V0] = lw(m, g[SP], 0x1B0);
+                    g[T6] = sra(g[V0], 4);
+                    if (g[V0] as i64) < 0 {
+                        g[AT] = addu(g[V0], 0xF);
+                        g[T6] = sra(g[AT], 4);
+                    }
+                    g[V0] = g[T6];
+                    if (g[T6] as i64) > 0 {
+                        g[A1] = g[V0];
+                    } else {
+                        g[A1] = 1;
+                    }
+                    g[T8] = addu(g[A1], 0x7FF);
+                    if (g[V0] as i64) > 0 {
+                        g[V1] = g[V0];
+                    } else {
+                        g[V1] = 1;
+                    }
+                    let (lo, _) = div(g[T8], g[V1]);
+                    if g[V1] == 0 {
+                        imports::runtime::do_break(0x8003_C1D0);
+                    }
+                    g[AT] = u64::MAX;
+                    let c2 = g[V1] == g[AT];
+                    g[AT] = li(0x8000_0000);
+                    if c2 && g[T8] == g[AT] {
+                        imports::runtime::do_break(0x8003_C1E8);
+                    }
+                    g[T7] = lo;
+                    g[T9] = g[T7] & 0xFFF;
+                    g[AT] = li(0x700_0000);
+                    g[T8] = g[A2] & 0xFFF;
+                    g[T7] = sll(g[T8], 12);
+                    g[T6] = g[T9] | g[AT];
+                    g[T9] = g[T6] | g[T7];
+                    sw(m, g[A3], 4, g[T9]);
+                    g[T8] = lw(m, g[SP], 0x1B4);
+                    g[T7] = li(0xE700_0000);
+                    g[AT] = li(0xF500_0000);
+                    g[T6] = addu(g[T8], 8);
+                    sw(m, g[SP], 0x1B4, g[T6]);
+                    sw(m, g[T8], 4, 0);
+                    sw(m, g[T8], 0, g[T7]);
+                    g[T9] = lw(m, g[SP], 0x1B4);
+                    g[T8] = addu(g[T9], 8);
+                    sw(m, g[SP], 0x1B4, g[T8]);
+                    g[T6] = lbu(m, g[RA], 4);
+                    g[A0] = g[T9];
+                    g[T7] = g[T6] & 7;
+                    g[T6] = lw(m, g[SP], 0x1B0);
+                    g[T9] = sll(g[T7], 21);
+                    g[T8] = g[T9] | g[AT];
+                    g[T7] = sra(g[T6], 1);
+                    g[T9] = addu(g[T7], 7);
+                    g[T6] = sra(g[T9], 3);
+                    g[T7] = g[T6] & 0x1FF;
+                    g[T9] = sll(g[T7], 9);
+                    g[T6] = g[T8] | g[T9];
+                    g[T7] = g[T0] | g[T1];
+                    g[T8] = g[T7] | g[T2];
+                    g[T9] = g[T8] | g[T3];
+                    sw(m, g[A0], 4, g[T9]);
+                    sw(m, g[A0], 0, g[T6]);
+                    g[T6] = lw(m, g[SP], 0x1B4);
+                    g[T8] = li(0xF200_0000);
+                    g[T7] = addu(g[T6], 8);
+                    sw(m, g[SP], 0x1B4, g[T7]);
+                    sw(m, g[T6], 0, g[T8]);
+                    g[T9] = lw(m, g[SP], 0x1B0);
+                    g[V0] = g[T6];
+                    g[T6] = addu(g[T9], u64::MAX);
+                    g[T7] = sll(g[T6], 2);
+                    g[T6] = lw(m, g[SP], 0x1AC);
+                    g[T8] = g[T7] & 0xFFF;
+                    g[T9] = sll(g[T8], 12);
+                    g[T7] = addu(g[T6], u64::MAX);
+                    g[T8] = sll(g[T7], 2);
+                    g[T6] = g[T8] & 0xFFF;
+                    g[T7] = g[T9] | g[T6];
+                    sw(m, g[V0], 4, g[T7]);
+                } else {
+                    g[V0] = lw(m, g[SP], 0x1B4);
+                    g[AT] = li(0xFD00_0000);
+                    g[T4] = li(0x10_0000);
+                    g[T8] = addu(g[V0], 8);
+                    sw(m, g[SP], 0x1B4, g[T8]);
+                    g[T7] = lbu(m, g[RA], 4);
+                    g[T0] = g[A1] & 3;
+                    g[T1] = g[A0] & 0xF;
+                    g[T6] = g[T7] & 7;
+                    g[T9] = sll(g[T6], 21);
+                    g[T8] = g[T9] | g[AT];
+                    g[T7] = g[T8] | g[T4];
+                    sw(m, g[V0], 0, g[T7]);
+                    g[T6] = lw(m, g[SP], 0x1E8);
+                    g[AT] = li(0xF500_0000);
+                    g[T2] = g[T5] & 3;
+                    g[T9] = lw(m, g[T6], 4);
+                    g[T3] = g[A3] & 0xF;
+                    sw(m, g[V0], 4, g[T9]);
+                    g[V1] = lw(m, g[SP], 0x1B4);
+                    g[T7] = addu(g[V1], 8);
+                    sw(m, g[SP], 0x1B4, g[T7]);
+                    g[T6] = lbu(m, g[RA], 4);
+                    g[T9] = g[T6] & 7;
+                    g[T8] = sll(g[T9], 21);
+                    g[T7] = g[T8] | g[AT];
+                    g[T6] = g[T7] | g[T4];
+                    g[T9] = sll(g[T0], 18);
+                    g[T0] = g[T9];
+                    g[AT] = li(0x700_0000);
+                    g[T8] = sll(g[T1], 14);
+                    g[T1] = g[T8];
+                    g[T9] = g[T9] | g[AT];
+                    g[T7] = sll(g[T2], 8);
+                    sw(m, g[V1], 0, g[T6]);
+                    g[T6] = sll(g[T3], 4);
+                    g[T2] = g[T7];
+                    g[T8] = g[T9] | g[T8];
+                    g[T7] = g[T8] | g[T7];
+                    g[T3] = g[T6];
+                    g[T6] = g[T7] | g[T6];
+                    sw(m, g[V1], 4, g[T6]);
+                    g[T9] = lw(m, g[SP], 0x1B4);
+                    g[T7] = li(0xE600_0000);
+                    g[V1] = 0x7FF;
+                    g[T8] = addu(g[T9], 8);
+                    sw(m, g[SP], 0x1B4, g[T8]);
+                    sw(m, g[T9], 4, 0);
+                    sw(m, g[T9], 0, g[T7]);
+                    g[A1] = lw(m, g[SP], 0x1B4);
+                    g[T8] = li(0xF300_0000);
+                    g[T9] = addu(g[A1], 8);
+                    sw(m, g[SP], 0x1B4, g[T9]);
+                    sw(m, g[A1], 0, g[T8]);
+                    g[T6] = lw(m, g[SP], 0x1AC);
+                    g[T7] = lw(m, g[SP], 0x1B0);
+                    let (lo, _) = multu(g[T7], g[T6]);
+                    g[V0] = lo;
+                    g[V0] = addu(g[V0], 3);
+                    g[T9] = sra(g[V0], 2);
+                    g[V0] = addu(g[T9], u64::MAX);
+                    g[AT] = slt(g[V0], 0x7FF);
+                    if g[AT] != 0 {
+                        g[V1] = g[V0];
+                    }
+                    g[T8] = g[V1] & 0xFFF;
+                    g[T7] = sll(g[T8], 12);
+                    g[AT] = li(0x700_0000);
+                    g[T6] = g[T7] | g[AT];
+                    sw(m, g[A1], 4, g[T6]);
+                    g[T9] = lw(m, g[SP], 0x1B4);
+                    g[T7] = li(0xE700_0000);
+                    g[AT] = li(0xF500_0000);
+                    g[T8] = addu(g[T9], 8);
+                    sw(m, g[SP], 0x1B4, g[T8]);
+                    sw(m, g[T9], 4, 0);
+                    sw(m, g[T9], 0, g[T7]);
+                    g[A0] = lw(m, g[SP], 0x1B4);
+                    g[T9] = addu(g[A0], 8);
+                    sw(m, g[SP], 0x1B4, g[T9]);
+                    g[T8] = lbu(m, g[RA], 4);
+                    g[T7] = g[T8] & 7;
+                    g[T8] = lw(m, g[SP], 0x1B0);
+                    g[T6] = sll(g[T7], 21);
+                    g[T9] = g[T6] | g[AT];
+                    g[T7] = sra(g[T8], 1);
+                    g[T6] = addu(g[T7], 7);
+                    g[T8] = sra(g[T6], 3);
+                    g[T7] = g[T8] & 0x1FF;
+                    g[T6] = sll(g[T7], 9);
+                    g[T8] = g[T9] | g[T6];
+                    g[T7] = g[T0] | g[T1];
+                    g[T9] = g[T7] | g[T2];
+                    g[T6] = g[T9] | g[T3];
+                    sw(m, g[A0], 4, g[T6]);
+                    sw(m, g[A0], 0, g[T8]);
+                    g[A2] = lw(m, g[SP], 0x1B4);
+                    g[T9] = li(0xF200_0000);
+                    g[T7] = addu(g[A2], 8);
+                    sw(m, g[SP], 0x1B4, g[T7]);
+                    sw(m, g[A2], 0, g[T9]);
+                    g[T6] = lw(m, g[SP], 0x1B0);
+                    g[T8] = addu(g[T6], u64::MAX);
+                    g[T7] = sll(g[T8], 2);
+                    g[T8] = lw(m, g[SP], 0x1AC);
+                    g[T9] = g[T7] & 0xFFF;
+                    g[T6] = sll(g[T9], 12);
+                    g[T7] = addu(g[T8], u64::MAX);
+                    g[T9] = sll(g[T7], 2);
+                    g[T8] = g[T9] & 0xFFF;
+                    g[T7] = g[T6] | g[T8];
+                    sw(m, g[A2], 4, g[T7]);
+                }
+                g[T8] = lw(m, g[SP], 0x1E8);
+                g[V0] = lw(m, g[T8], 4);
+            } else {
+                g[T9] = lw(m, g[SP], 0x224);
+                if g[V1] == g[AT] {
+                    g[T6] = g[T9] & 0x400;
+                    g[V0] = lw(m, g[SP], 0x1B4);
+                    if g[T6] == 0 {
+                        g[T6] = lw(m, g[SP], 0x1B4);
+                        g[AT] = li(0xFD00_0000);
+                        g[T4] = li(0x10_0000);
+                        g[T7] = addu(g[T6], 8);
+                        sw(m, g[SP], 0x1B4, g[T7]);
+                        g[T8] = lbu(m, g[RA], 4);
+                        g[V0] = g[T6];
+                        g[T0] = g[A1] & 3;
+                        g[T9] = g[T8] & 7;
+                        g[T6] = sll(g[T9], 21);
+                        g[T7] = g[T6] | g[AT];
+                        g[T8] = g[T7] | g[T4];
+                        sw(m, g[V0], 0, g[T8]);
+                        g[T9] = lw(m, g[SP], 0x1E8);
+                        g[AT] = li(0xF500_0000);
+                        g[T1] = g[A0] & 0xF;
+                        g[T6] = lw(m, g[T9], 4);
+                        g[T2] = g[T5] & 3;
+                        g[T3] = g[A3] & 0xF;
+                        sw(m, g[V0], 4, g[T6]);
+                        g[V1] = lw(m, g[SP], 0x1B4);
+                        g[A2] = 0x7FF;
+                        g[T8] = addu(g[V1], 8);
+                        sw(m, g[SP], 0x1B4, g[T8]);
+                        g[T9] = lbu(m, g[RA], 4);
+                        g[T6] = g[T9] & 7;
+                        g[T7] = sll(g[T6], 21);
+                        g[T8] = g[T7] | g[AT];
+                        g[T9] = g[T8] | g[T4];
+                        g[T6] = sll(g[T0], 18);
+                        g[T0] = g[T6];
+                        g[AT] = li(0x700_0000);
+                        g[T7] = sll(g[T1], 14);
+                        g[T1] = g[T7];
+                        g[T6] = g[T6] | g[AT];
+                        g[T8] = sll(g[T2], 8);
+                        sw(m, g[V1], 0, g[T9]);
+                        g[T9] = sll(g[T3], 4);
+                        g[T2] = g[T8];
+                        g[T7] = g[T6] | g[T7];
+                        g[T8] = g[T7] | g[T8];
+                        g[T3] = g[T9];
+                        g[T9] = g[T8] | g[T9];
+                        sw(m, g[V1], 4, g[T9]);
+                        g[T6] = lw(m, g[SP], 0x1B4);
+                        g[T8] = li(0xE600_0000);
+                        g[T7] = addu(g[T6], 8);
+                        sw(m, g[SP], 0x1B4, g[T7]);
+                        sw(m, g[T6], 4, 0);
+                        sw(m, g[T6], 0, g[T8]);
+                        g[T9] = lw(m, g[SP], 0x1B4);
+                        g[T7] = li(0xF300_0000);
+                        g[T6] = addu(g[T9], 8);
+                        sw(m, g[SP], 0x1B4, g[T6]);
+                        sw(m, g[T9], 0, g[T7]);
+                        g[T4] = g[T9];
+                        g[T9] = lw(m, g[SP], 0x1AC);
+                        g[T8] = lw(m, g[SP], 0x1B0);
+                        g[A3] = lw(m, g[SP], 0x1B0);
+                        let (lo, _) = multu(g[T8], g[T9]);
+                        g[V0] = lo;
+                        g[V0] = addu(g[V0], 1);
+                        g[T6] = sra(g[V0], 1);
+                        g[V0] = addu(g[T6], u64::MAX);
+                        g[AT] = slt(g[V0], 0x7FF);
+                        if g[AT] != 0 {
+                            g[A2] = g[V0];
+                        }
+                        g[V0] = sra(g[A3], 3);
+                        if (g[A3] as i64) < 0 {
+                            g[AT] = addu(g[A3], 7);
+                            g[V0] = sra(g[AT], 3);
+                        }
+                        g[A1] = g[V0];
+                        if (g[V0] as i64) <= 0 {
+                            g[A1] = 1;
+                        }
+                        g[T7] = addu(g[A1], 0x7FF);
+                        if (g[V0] as i64) > 0 {
+                            g[V1] = g[V0];
+                        } else {
+                            g[V1] = 1;
+                        }
+                        let (lo, _) = div(g[T7], g[V1]);
+                        if g[V1] == 0 {
+                            imports::runtime::do_break(0x8003_C5E8);
+                        }
+                        g[AT] = u64::MAX;
+                        let c3 = g[V1] == g[AT];
+                        g[AT] = li(0x8000_0000);
+                        if c3 && g[T7] == g[AT] {
+                            imports::runtime::do_break(0x8003_C600);
+                        }
+                        g[T8] = lo;
+                        g[T9] = g[T8] & 0xFFF;
+                        g[AT] = li(0x700_0000);
+                        g[T7] = g[A2] & 0xFFF;
+                        g[T8] = sll(g[T7], 12);
+                        g[T6] = g[T9] | g[AT];
+                        g[T9] = g[T6] | g[T8];
+                        sw(m, g[T4], 4, g[T9]);
+                        g[T7] = lw(m, g[SP], 0x1B4);
+                        g[T8] = li(0xE700_0000);
+                        g[AT] = li(0xF500_0000);
+                        g[T6] = addu(g[T7], 8);
+                        sw(m, g[SP], 0x1B4, g[T6]);
+                        sw(m, g[T7], 4, 0);
+                        sw(m, g[T7], 0, g[T8]);
+                        g[T9] = lw(m, g[SP], 0x1B4);
+                        g[T7] = addu(g[T9], 8);
+                        sw(m, g[SP], 0x1B4, g[T7]);
+                        g[T6] = lbu(m, g[RA], 4);
+                        g[A0] = g[T9];
+                        g[T8] = g[T6] & 7;
+                        g[T9] = sll(g[T8], 21);
+                        g[T7] = g[T9] | g[AT];
+                        g[AT] = li(0x8_0000);
+                        g[T8] = addu(g[A3], 7);
+                        g[T9] = sra(g[T8], 3);
+                        g[T6] = g[T7] | g[AT];
+                        g[T7] = g[T9] & 0x1FF;
+                        g[T8] = sll(g[T7], 9);
+                        g[T9] = g[T6] | g[T8];
+                        g[T7] = g[T0] | g[T1];
+                        g[T6] = g[T7] | g[T2];
+                        g[T8] = g[T6] | g[T3];
+                        sw(m, g[A0], 4, g[T8]);
+                        sw(m, g[A0], 0, g[T9]);
+                        g[T9] = lw(m, g[SP], 0x1B4);
+                        g[T6] = li(0xF200_0000);
+                        g[T7] = addu(g[T9], 8);
+                        sw(m, g[SP], 0x1B4, g[T7]);
+                        sw(m, g[T9], 0, g[T6]);
+                        g[T8] = lw(m, g[SP], 0x1B0);
+                        g[V0] = g[T9];
+                        g[T9] = addu(g[T8], u64::MAX);
+                        g[T7] = sll(g[T9], 2);
+                        g[T9] = lw(m, g[SP], 0x1AC);
+                        g[T6] = g[T7] & 0xFFF;
+                        g[T8] = sll(g[T6], 12);
+                        g[T7] = addu(g[T9], u64::MAX);
+                        g[T6] = sll(g[T7], 2);
+                        g[T9] = g[T6] & 0xFFF;
+                        g[T7] = g[T8] | g[T9];
+                        sw(m, g[V0], 4, g[T7]);
+                    } else {
+                        g[T8] = addu(g[V0], 8);
+                        sw(m, g[SP], 0x1B4, g[T8]);
+                        g[T9] = lbu(m, g[RA], 4);
+                        g[AT] = li(0xFD00_0000);
+                        g[T4] = li(0x10_0000);
+                        g[T6] = g[T9] & 7;
+                        g[T7] = sll(g[T6], 21);
+                        g[T8] = g[T7] | g[AT];
+                        g[T9] = g[T8] | g[T4];
+                        sw(m, g[V0], 0, g[T9]);
+                        g[T6] = lw(m, g[SP], 0x1E8);
+                        g[AT] = li(0xF500_0000);
+                        g[T0] = g[A1] & 3;
+                        g[T7] = lw(m, g[T6], 4);
+                        g[T1] = g[A0] & 0xF;
+                        g[T2] = g[T5] & 3;
+                        sw(m, g[V0], 4, g[T7]);
+                        g[V1] = lw(m, g[SP], 0x1B4);
+                        g[T3] = g[A3] & 0xF;
+                        g[T9] = addu(g[V1], 8);
+                        sw(m, g[SP], 0x1B4, g[T9]);
+                        g[T6] = lbu(m, g[RA], 4);
+                        g[T7] = g[T6] & 7;
+                        g[T8] = sll(g[T7], 21);
+                        g[T9] = g[T8] | g[AT];
+                        g[T6] = g[T9] | g[T4];
+                        g[T7] = sll(g[T0], 18);
+                        g[T0] = g[T7];
+                        g[AT] = li(0x700_0000);
+                        g[T8] = sll(g[T1], 14);
+                        g[T1] = g[T8];
+                        g[T7] = g[T7] | g[AT];
+                        g[T9] = sll(g[T2], 8);
+                        sw(m, g[V1], 0, g[T6]);
+                        g[T6] = sll(g[T3], 4);
+                        g[T2] = g[T9];
+                        g[T8] = g[T7] | g[T8];
+                        g[T9] = g[T8] | g[T9];
+                        g[T3] = g[T6];
+                        g[T6] = g[T9] | g[T6];
+                        sw(m, g[V1], 4, g[T6]);
+                        g[T7] = lw(m, g[SP], 0x1B4);
+                        g[T9] = li(0xE600_0000);
+                        g[V1] = 0x7FF;
+                        g[T8] = addu(g[T7], 8);
+                        sw(m, g[SP], 0x1B4, g[T8]);
+                        sw(m, g[T7], 0, g[T9]);
+                        g[A3] = lw(m, g[SP], 0x1B0);
+                        sw(m, g[T7], 4, 0);
+                        g[A1] = lw(m, g[SP], 0x1B4);
+                        g[T8] = li(0xF300_0000);
+                        g[T7] = addu(g[A1], 8);
+                        sw(m, g[SP], 0x1B4, g[T7]);
+                        sw(m, g[A1], 0, g[T8]);
+                        g[T9] = lw(m, g[SP], 0x1AC);
+                        let (lo, _) = multu(g[A3], g[T9]);
+                        g[V0] = lo;
+                        g[V0] = addu(g[V0], 1);
+                        g[T6] = sra(g[V0], 1);
+                        g[V0] = addu(g[T6], u64::MAX);
+                        g[AT] = slt(g[V0], 0x7FF);
+                        if g[AT] != 0 {
+                            g[V1] = g[V0];
+                        }
+                        g[T7] = g[V1] & 0xFFF;
+                        g[T8] = sll(g[T7], 12);
+                        g[AT] = li(0x700_0000);
+                        g[T9] = g[T8] | g[AT];
+                        sw(m, g[A1], 4, g[T9]);
+                        g[T6] = lw(m, g[SP], 0x1B4);
+                        g[T8] = li(0xE700_0000);
+                        g[AT] = li(0xF500_0000);
+                        g[T7] = addu(g[T6], 8);
+                        sw(m, g[SP], 0x1B4, g[T7]);
+                        sw(m, g[T6], 4, 0);
+                        sw(m, g[T6], 0, g[T8]);
+                        g[A0] = lw(m, g[SP], 0x1B4);
+                        g[T6] = addu(g[A0], 8);
+                        sw(m, g[SP], 0x1B4, g[T6]);
+                        g[T7] = lbu(m, g[RA], 4);
+                        g[T8] = g[T7] & 7;
+                        g[T9] = sll(g[T8], 21);
+                        g[T6] = g[T9] | g[AT];
+                        g[AT] = li(0x8_0000);
+                        g[T8] = addu(g[A3], 7);
+                        g[T9] = sra(g[T8], 3);
+                        g[T7] = g[T6] | g[AT];
+                        g[T6] = g[T9] & 0x1FF;
+                        g[T8] = sll(g[T6], 9);
+                        g[T9] = g[T7] | g[T8];
+                        g[T6] = g[T0] | g[T1];
+                        g[T7] = g[T6] | g[T2];
+                        g[T8] = g[T7] | g[T3];
+                        sw(m, g[A0], 4, g[T8]);
+                        sw(m, g[A0], 0, g[T9]);
+                        g[A2] = lw(m, g[SP], 0x1B4);
+                        g[T8] = addu(g[A3], u64::MAX);
+                        g[T7] = li(0xF200_0000);
+                        g[T6] = addu(g[A2], 8);
+                        sw(m, g[SP], 0x1B4, g[T6]);
+                        g[T9] = sll(g[T8], 2);
+                        sw(m, g[A2], 0, g[T7]);
+                        g[T8] = lw(m, g[SP], 0x1AC);
+                        g[T6] = g[T9] & 0xFFF;
+                        g[T7] = sll(g[T6], 12);
+                        g[T9] = addu(g[T8], u64::MAX);
+                        g[T6] = sll(g[T9], 2);
+                        g[T8] = g[T6] & 0xFFF;
+                        g[T9] = g[T7] | g[T8];
+                        sw(m, g[A2], 4, g[T9]);
+                    }
+                    g[T6] = lw(m, g[SP], 0x1E8);
+                    g[V0] = lw(m, g[T6], 4);
+                } else {
+                    g[AT] = 2;
+                    g[T8] = lw(m, g[SP], 0x224);
+                    if g[V1] == g[AT] {
+                        g[T9] = g[T8] & 0x400;
+                        g[V0] = lw(m, g[SP], 0x1B4);
+                        if g[T9] == 0 {
+                            g[T9] = addu(g[V0], 8);
+                            sw(m, g[SP], 0x1B4, g[T9]);
+                            g[T6] = lbu(m, g[RA], 4);
+                            g[AT] = li(0xFD00_0000);
+                            g[T4] = li(0x10_0000);
+                            g[T8] = g[T6] & 7;
+                            g[T7] = sll(g[T8], 21);
+                            g[T9] = g[T7] | g[AT];
+                            g[T6] = g[T9] | g[T4];
+                            sw(m, g[V0], 0, g[T6]);
+                            g[T8] = lw(m, g[SP], 0x1E8);
+                            g[AT] = li(0xF500_0000);
+                            g[T0] = g[A1] & 3;
+                            g[T7] = lw(m, g[T8], 4);
+                            g[T1] = g[A0] & 0xF;
+                            g[T2] = g[T5] & 3;
+                            sw(m, g[V0], 4, g[T7]);
+                            g[V1] = lw(m, g[SP], 0x1B4);
+                            g[T3] = g[A3] & 0xF;
+                            g[A2] = 0x7FF;
+                            g[T6] = addu(g[V1], 8);
+                            sw(m, g[SP], 0x1B4, g[T6]);
+                            g[T8] = lbu(m, g[RA], 4);
+                            g[T7] = g[T8] & 7;
+                            g[T9] = sll(g[T7], 21);
+                            g[T6] = g[T9] | g[AT];
+                            g[T8] = g[T6] | g[T4];
+                            g[T7] = sll(g[T0], 18);
+                            g[T0] = g[T7];
+                            g[AT] = li(0x700_0000);
+                            g[T9] = sll(g[T1], 14);
+                            g[T1] = g[T9];
+                            g[T7] = g[T7] | g[AT];
+                            g[T6] = sll(g[T2], 8);
+                            sw(m, g[V1], 0, g[T8]);
+                            g[T8] = sll(g[T3], 4);
+                            g[T2] = g[T6];
+                            g[T9] = g[T7] | g[T9];
+                            g[T6] = g[T9] | g[T6];
+                            g[T3] = g[T8];
+                            g[T8] = g[T6] | g[T8];
+                            sw(m, g[V1], 4, g[T8]);
+                            g[T7] = lw(m, g[SP], 0x1B4);
+                            g[T6] = li(0xE600_0000);
+                            g[T9] = addu(g[T7], 8);
+                            sw(m, g[SP], 0x1B4, g[T9]);
+                            sw(m, g[T7], 4, 0);
+                            sw(m, g[T7], 0, g[T6]);
+                            g[T8] = lw(m, g[SP], 0x1B4);
+                            g[T9] = li(0xF300_0000);
+                            g[T7] = addu(g[T8], 8);
+                            sw(m, g[SP], 0x1B4, g[T7]);
+                            sw(m, g[T8], 0, g[T9]);
+                            g[T5] = g[T8];
+                            g[T8] = lw(m, g[SP], 0x1AC);
+                            g[T6] = lw(m, g[SP], 0x1B0);
+                            g[A3] = lw(m, g[SP], 0x1B0);
+                            let (lo, _) = multu(g[T6], g[T8]);
+                            g[T7] = sll(g[A3], 1);
+                            g[A3] = g[T7];
+                            g[V0] = lo;
+                            g[V0] = addu(g[V0], u64::MAX);
+                            g[AT] = slt(g[V0], 0x7FF);
+                            if g[AT] != 0 {
+                                g[A2] = g[V0];
+                            }
+                            g[V0] = sra(g[A3], 3);
+                            if (g[A3] as i64) < 0 {
+                                g[AT] = addu(g[A3], 7);
+                                g[V0] = sra(g[AT], 3);
+                            }
+                            g[A1] = g[V0];
+                            if (g[V0] as i64) <= 0 {
+                                g[A1] = 1;
+                            }
+                            g[T9] = addu(g[A1], 0x7FF);
+                            if (g[V0] as i64) > 0 {
+                                g[V1] = g[V0];
+                            } else {
+                                g[V1] = 1;
+                            }
+                            let (lo, _) = div(g[T9], g[V1]);
+                            if g[V1] == 0 {
+                                imports::runtime::do_break(0x8003_C9FC);
+                            }
+                            g[AT] = u64::MAX;
+                            let c4 = g[V1] == g[AT];
+                            g[AT] = li(0x8000_0000);
+                            if c4 && g[T9] == g[AT] {
+                                imports::runtime::do_break(0x8003_CA14);
+                            }
+                            g[T6] = lo;
+                            g[T8] = g[T6] & 0xFFF;
+                            g[AT] = li(0x700_0000);
+                            g[T9] = g[A2] & 0xFFF;
+                            g[T6] = sll(g[T9], 12);
+                            g[T7] = g[T8] | g[AT];
+                            g[T8] = g[T7] | g[T6];
+                            sw(m, g[T5], 4, g[T8]);
+                            g[T9] = lw(m, g[SP], 0x1B4);
+                            g[T6] = li(0xE700_0000);
+                            g[AT] = li(0xF500_0000);
+                            g[T7] = addu(g[T9], 8);
+                            sw(m, g[SP], 0x1B4, g[T7]);
+                            sw(m, g[T9], 4, 0);
+                            sw(m, g[T9], 0, g[T6]);
+                            g[T8] = lw(m, g[SP], 0x1B4);
+                            g[T9] = addu(g[T8], 8);
+                            sw(m, g[SP], 0x1B4, g[T9]);
+                            g[T7] = lbu(m, g[RA], 4);
+                            g[A0] = g[T8];
+                            g[T6] = g[T7] & 7;
+                            g[T8] = sll(g[T6], 21);
+                            g[T9] = g[T8] | g[AT];
+                            g[T6] = addu(g[A3], 7);
+                            g[T8] = sra(g[T6], 3);
+                            g[T7] = g[T9] | g[T4];
+                            g[T9] = g[T8] & 0x1FF;
+                            g[T6] = sll(g[T9], 9);
+                            g[T8] = g[T7] | g[T6];
+                            g[T9] = g[T0] | g[T1];
+                            g[T7] = g[T9] | g[T2];
+                            g[T6] = g[T7] | g[T3];
+                            sw(m, g[A0], 4, g[T6]);
+                            sw(m, g[A0], 0, g[T8]);
+                            g[T8] = lw(m, g[SP], 0x1B4);
+                            g[T7] = li(0xF200_0000);
+                            g[T9] = addu(g[T8], 8);
+                            sw(m, g[SP], 0x1B4, g[T9]);
+                            sw(m, g[T8], 0, g[T7]);
+                            g[T6] = lw(m, g[SP], 0x1B0);
+                            g[V0] = g[T8];
+                            g[T8] = addu(g[T6], u64::MAX);
+                            g[T9] = sll(g[T8], 2);
+                            g[T8] = lw(m, g[SP], 0x1AC);
+                            g[T7] = g[T9] & 0xFFF;
+                            g[T6] = sll(g[T7], 12);
+                            g[T9] = addu(g[T8], u64::MAX);
+                            g[T7] = sll(g[T9], 2);
+                            g[T8] = g[T7] & 0xFFF;
+                            g[T9] = g[T6] | g[T8];
+                            sw(m, g[V0], 4, g[T9]);
+                        } else {
+                            g[V0] = lw(m, g[SP], 0x1B4);
+                            g[AT] = li(0xFD00_0000);
+                            g[T4] = li(0x10_0000);
+                            g[T6] = addu(g[V0], 8);
+                            sw(m, g[SP], 0x1B4, g[T6]);
+                            g[T8] = lbu(m, g[RA], 4);
+                            g[T0] = g[A1] & 3;
+                            g[T1] = g[A0] & 0xF;
+                            g[T9] = g[T8] & 7;
+                            g[T7] = sll(g[T9], 21);
+                            g[T6] = g[T7] | g[AT];
+                            g[T8] = g[T6] | g[T4];
+                            sw(m, g[V0], 0, g[T8]);
+                            g[T9] = lw(m, g[SP], 0x1E8);
+                            g[AT] = li(0xF500_0000);
+                            g[T2] = g[T5] & 3;
+                            g[T7] = lw(m, g[T9], 4);
+                            g[T3] = g[A3] & 0xF;
+                            sw(m, g[V0], 4, g[T7]);
+                            g[V1] = lw(m, g[SP], 0x1B4);
+                            g[T8] = addu(g[V1], 8);
+                            sw(m, g[SP], 0x1B4, g[T8]);
+                            g[T9] = lbu(m, g[RA], 4);
+                            g[T7] = g[T9] & 7;
+                            g[T6] = sll(g[T7], 21);
+                            g[T8] = g[T6] | g[AT];
+                            g[T9] = g[T8] | g[T4];
+                            g[T7] = sll(g[T0], 18);
+                            g[T0] = g[T7];
+                            g[AT] = li(0x700_0000);
+                            g[T6] = sll(g[T1], 14);
+                            g[T1] = g[T6];
+                            g[T7] = g[T7] | g[AT];
+                            g[T8] = sll(g[T2], 8);
+                            sw(m, g[V1], 0, g[T9]);
+                            g[T9] = sll(g[T3], 4);
+                            g[T2] = g[T8];
+                            g[T6] = g[T7] | g[T6];
+                            g[T8] = g[T6] | g[T8];
+                            g[T3] = g[T9];
+                            g[T9] = g[T8] | g[T9];
+                            sw(m, g[V1], 4, g[T9]);
+                            g[T7] = lw(m, g[SP], 0x1B4);
+                            g[T8] = li(0xE600_0000);
+                            g[V1] = 0x7FF;
+                            g[T6] = addu(g[T7], 8);
+                            sw(m, g[SP], 0x1B4, g[T6]);
+                            sw(m, g[T7], 4, 0);
+                            sw(m, g[T7], 0, g[T8]);
+                            g[A1] = lw(m, g[SP], 0x1B4);
+                            g[T6] = li(0xF300_0000);
+                            g[T7] = addu(g[A1], 8);
+                            sw(m, g[SP], 0x1B4, g[T7]);
+                            sw(m, g[A1], 0, g[T6]);
+                            g[T9] = lw(m, g[SP], 0x1AC);
+                            g[T8] = lw(m, g[SP], 0x1B0);
+                            let (lo, _) = multu(g[T8], g[T9]);
+                            g[V0] = lo;
+                            g[V0] = addu(g[V0], u64::MAX);
+                            g[AT] = slt(g[V0], 0x7FF);
+                            if g[AT] != 0 {
+                                g[V1] = g[V0];
+                            }
+                            g[T7] = g[V1] & 0xFFF;
+                            g[T6] = sll(g[T7], 12);
+                            g[AT] = li(0x700_0000);
+                            g[T8] = g[T6] | g[AT];
+                            sw(m, g[A1], 4, g[T8]);
+                            g[T9] = lw(m, g[SP], 0x1B4);
+                            g[T6] = li(0xE700_0000);
+                            g[AT] = li(0xF500_0000);
+                            g[T7] = addu(g[T9], 8);
+                            sw(m, g[SP], 0x1B4, g[T7]);
+                            sw(m, g[T9], 4, 0);
+                            sw(m, g[T9], 0, g[T6]);
+                            g[A0] = lw(m, g[SP], 0x1B4);
+                            g[T9] = addu(g[A0], 8);
+                            sw(m, g[SP], 0x1B4, g[T9]);
+                            g[T7] = lbu(m, g[RA], 4);
+                            g[T6] = g[T7] & 7;
+                            g[T8] = sll(g[T6], 21);
+                            g[T6] = lw(m, g[SP], 0x1B0);
+                            g[T9] = g[T8] | g[AT];
+                            g[T7] = g[T9] | g[T4];
+                            g[T8] = sll(g[T6], 1);
+                            g[T9] = addu(g[T8], 7);
+                            g[T6] = sra(g[T9], 3);
+                            g[T8] = g[T6] & 0x1FF;
+                            g[T9] = sll(g[T8], 9);
+                            g[T6] = g[T7] | g[T9];
+                            g[T8] = g[T0] | g[T1];
+                            g[T7] = g[T8] | g[T2];
+                            g[T9] = g[T7] | g[T3];
+                            sw(m, g[A0], 4, g[T9]);
+                            sw(m, g[A0], 0, g[T6]);
+                            g[A2] = lw(m, g[SP], 0x1B4);
+                            g[T7] = li(0xF200_0000);
+                            g[T8] = addu(g[A2], 8);
+                            sw(m, g[SP], 0x1B4, g[T8]);
+                            sw(m, g[A2], 0, g[T7]);
+                            g[T9] = lw(m, g[SP], 0x1B0);
+                            g[T6] = addu(g[T9], u64::MAX);
+                            g[T8] = sll(g[T6], 2);
+                            g[T6] = lw(m, g[SP], 0x1AC);
+                            g[T7] = g[T8] & 0xFFF;
+                            g[T9] = sll(g[T7], 12);
+                            g[T8] = addu(g[T6], u64::MAX);
+                            g[T7] = sll(g[T8], 2);
+                            g[T6] = g[T7] & 0xFFF;
+                            g[T8] = g[T9] | g[T6];
+                            sw(m, g[A2], 4, g[T8]);
+                        }
+                        g[T7] = lw(m, g[SP], 0x1E8);
+                        g[V0] = lw(m, g[T7], 4);
+                    } else {
+                        g[AT] = 3;
+                        g[T6] = lw(m, g[SP], 0x224);
+                        if g[V1] == g[AT] {
+                            g[T8] = g[T6] & 0x400;
+                            g[V0] = lw(m, g[SP], 0x1B4);
+                            if g[T8] == 0 {
+                                g[T8] = addu(g[V0], 8);
+                                sw(m, g[SP], 0x1B4, g[T8]);
+                                g[T7] = lbu(m, g[RA], 4);
+                                g[AT] = li(0xFD00_0000);
+                                g[T4] = li(0x18_0000);
+                                g[T6] = g[T7] & 7;
+                                g[T9] = sll(g[T6], 21);
+                                g[T8] = g[T9] | g[AT];
+                                g[T7] = g[T8] | g[T4];
+                                sw(m, g[V0], 0, g[T7]);
+                                g[T6] = lw(m, g[SP], 0x1E8);
+                                g[AT] = li(0xF500_0000);
+                                g[T0] = g[A1] & 3;
+                                g[T9] = lw(m, g[T6], 4);
+                                g[T1] = g[A0] & 0xF;
+                                g[T2] = g[T5] & 3;
+                                sw(m, g[V0], 4, g[T9]);
+                                g[V1] = lw(m, g[SP], 0x1B4);
+                                g[T3] = g[A3] & 0xF;
+                                g[A2] = 0x7FF;
+                                g[T7] = addu(g[V1], 8);
+                                sw(m, g[SP], 0x1B4, g[T7]);
+                                g[T6] = lbu(m, g[RA], 4);
+                                g[T9] = g[T6] & 7;
+                                g[T8] = sll(g[T9], 21);
+                                g[T7] = g[T8] | g[AT];
+                                g[T6] = g[T7] | g[T4];
+                                g[T9] = sll(g[T0], 18);
+                                g[T0] = g[T9];
+                                g[AT] = li(0x700_0000);
+                                g[T8] = sll(g[T1], 14);
+                                g[T1] = g[T8];
+                                g[T9] = g[T9] | g[AT];
+                                g[T7] = sll(g[T2], 8);
+                                sw(m, g[V1], 0, g[T6]);
+                                g[T6] = sll(g[T3], 4);
+                                g[T2] = g[T7];
+                                g[T8] = g[T9] | g[T8];
+                                g[T7] = g[T8] | g[T7];
+                                g[T3] = g[T6];
+                                g[T6] = g[T7] | g[T6];
+                                sw(m, g[V1], 4, g[T6]);
+                                g[T9] = lw(m, g[SP], 0x1B4);
+                                g[T7] = li(0xE600_0000);
+                                g[T8] = addu(g[T9], 8);
+                                sw(m, g[SP], 0x1B4, g[T8]);
+                                sw(m, g[T9], 4, 0);
+                                sw(m, g[T9], 0, g[T7]);
+                                g[T6] = lw(m, g[SP], 0x1B4);
+                                g[T8] = li(0xF300_0000);
+                                g[T9] = addu(g[T6], 8);
+                                sw(m, g[SP], 0x1B4, g[T9]);
+                                sw(m, g[T6], 0, g[T8]);
+                                g[A3] = g[T6];
+                                g[T6] = lw(m, g[SP], 0x1AC);
+                                g[T7] = lw(m, g[SP], 0x1B0);
+                                let (lo, _) = multu(g[T7], g[T6]);
+                                g[V0] = lo;
+                                g[V0] = addu(g[V0], u64::MAX);
+                                g[AT] = slt(g[V0], 0x7FF);
+                                if g[AT] != 0 {
+                                    g[A2] = g[V0];
+                                }
+                                g[V0] = lw(m, g[SP], 0x1B0);
+                                g[T9] = sll(g[V0], 2);
+                                g[V0] = g[T9];
+                                g[T8] = sra(g[V0], 3);
+                                if (g[V0] as i64) < 0 {
+                                    g[AT] = addu(g[V0], 7);
+                                    g[T8] = sra(g[AT], 3);
+                                }
+                                g[V0] = g[T8];
+                                if (g[T8] as i64) > 0 {
+                                    g[A1] = g[V0];
+                                } else {
+                                    g[A1] = 1;
+                                }
+                                g[T7] = addu(g[A1], 0x7FF);
+                                if (g[V0] as i64) > 0 {
+                                    g[V1] = g[V0];
+                                } else {
+                                    g[V1] = 1;
+                                }
+                                let (lo, _) = div(g[T7], g[V1]);
+                                if g[V1] == 0 {
+                                    imports::runtime::do_break(0x8003_CE10);
+                                }
+                                g[AT] = u64::MAX;
+                                let c5 = g[V1] == g[AT];
+                                g[AT] = li(0x8000_0000);
+                                if c5 && g[T7] == g[AT] {
+                                    imports::runtime::do_break(0x8003_CE28);
+                                }
+                                g[T6] = lo;
+                                g[T9] = g[T6] & 0xFFF;
+                                g[AT] = li(0x700_0000);
+                                g[T7] = g[A2] & 0xFFF;
+                                g[T6] = sll(g[T7], 12);
+                                g[T8] = g[T9] | g[AT];
+                                g[T9] = g[T8] | g[T6];
+                                sw(m, g[A3], 4, g[T9]);
+                                g[T7] = lw(m, g[SP], 0x1B4);
+                                g[T6] = li(0xE700_0000);
+                                g[AT] = li(0xF500_0000);
+                                g[T8] = addu(g[T7], 8);
+                                sw(m, g[SP], 0x1B4, g[T8]);
+                                sw(m, g[T7], 4, 0);
+                                sw(m, g[T7], 0, g[T6]);
+                                g[T9] = lw(m, g[SP], 0x1B4);
+                                g[T7] = addu(g[T9], 8);
+                                sw(m, g[SP], 0x1B4, g[T7]);
+                                g[T8] = lbu(m, g[RA], 4);
+                                g[A0] = g[T9];
+                                g[T6] = g[T8] & 7;
+                                g[T9] = sll(g[T6], 21);
+                                g[T6] = lw(m, g[SP], 0x1B0);
+                                g[T7] = g[T9] | g[AT];
+                                g[T8] = g[T7] | g[T4];
+                                g[T9] = sll(g[T6], 1);
+                                g[T7] = addu(g[T9], 7);
+                                g[T6] = sra(g[T7], 3);
+                                g[T9] = g[T6] & 0x1FF;
+                                g[T7] = sll(g[T9], 9);
+                                g[T6] = g[T8] | g[T7];
+                                g[T9] = g[T0] | g[T1];
+                                g[T8] = g[T9] | g[T2];
+                                g[T7] = g[T8] | g[T3];
+                                sw(m, g[A0], 4, g[T7]);
+                                sw(m, g[A0], 0, g[T6]);
+                                g[T6] = lw(m, g[SP], 0x1B4);
+                                g[T8] = li(0xF200_0000);
+                                g[T9] = addu(g[T6], 8);
+                                sw(m, g[SP], 0x1B4, g[T9]);
+                                sw(m, g[T6], 0, g[T8]);
+                                g[T7] = lw(m, g[SP], 0x1B0);
+                                g[V0] = g[T6];
+                                g[T6] = addu(g[T7], u64::MAX);
+                                g[T9] = sll(g[T6], 2);
+                                g[T6] = lw(m, g[SP], 0x1AC);
+                                g[T8] = g[T9] & 0xFFF;
+                                g[T7] = sll(g[T8], 12);
+                                g[T9] = addu(g[T6], u64::MAX);
+                                g[T8] = sll(g[T9], 2);
+                                g[T6] = g[T8] & 0xFFF;
+                                g[T9] = g[T7] | g[T6];
+                                sw(m, g[V0], 4, g[T9]);
+                            } else {
+                                g[V0] = lw(m, g[SP], 0x1B4);
+                                g[AT] = li(0xFD00_0000);
+                                g[T4] = li(0x18_0000);
+                                g[T7] = addu(g[V0], 8);
+                                sw(m, g[SP], 0x1B4, g[T7]);
+                                g[T6] = lbu(m, g[RA], 4);
+                                g[T0] = g[A1] & 3;
+                                g[T1] = g[A0] & 0xF;
+                                g[T8] = g[T6] & 7;
+                                g[T9] = sll(g[T8], 21);
+                                g[T7] = g[T9] | g[AT];
+                                g[T6] = g[T7] | g[T4];
+                                sw(m, g[V0], 0, g[T6]);
+                                g[T8] = lw(m, g[SP], 0x1E8);
+                                g[AT] = li(0xF500_0000);
+                                g[T2] = g[T5] & 3;
+                                g[T9] = lw(m, g[T8], 4);
+                                g[T3] = g[A3] & 0xF;
+                                sw(m, g[V0], 4, g[T9]);
+                                g[V1] = lw(m, g[SP], 0x1B4);
+                                g[T6] = addu(g[V1], 8);
+                                sw(m, g[SP], 0x1B4, g[T6]);
+                                g[T8] = lbu(m, g[RA], 4);
+                                g[T9] = g[T8] & 7;
+                                g[T7] = sll(g[T9], 21);
+                                g[T6] = g[T7] | g[AT];
+                                g[T8] = g[T6] | g[T4];
+                                g[T9] = sll(g[T0], 18);
+                                g[T0] = g[T9];
+                                g[AT] = li(0x700_0000);
+                                g[T7] = sll(g[T1], 14);
+                                g[T1] = g[T7];
+                                g[T9] = g[T9] | g[AT];
+                                g[T6] = sll(g[T2], 8);
+                                sw(m, g[V1], 0, g[T8]);
+                                g[T8] = sll(g[T3], 4);
+                                g[T2] = g[T6];
+                                g[T7] = g[T9] | g[T7];
+                                g[T6] = g[T7] | g[T6];
+                                g[T3] = g[T8];
+                                g[T8] = g[T6] | g[T8];
+                                sw(m, g[V1], 4, g[T8]);
+                                g[T9] = lw(m, g[SP], 0x1B4);
+                                g[T6] = li(0xE600_0000);
+                                g[V1] = 0x7FF;
+                                g[T7] = addu(g[T9], 8);
+                                sw(m, g[SP], 0x1B4, g[T7]);
+                                sw(m, g[T9], 4, 0);
+                                sw(m, g[T9], 0, g[T6]);
+                                g[A1] = lw(m, g[SP], 0x1B4);
+                                g[T7] = li(0xF300_0000);
+                                g[T9] = addu(g[A1], 8);
+                                sw(m, g[SP], 0x1B4, g[T9]);
+                                sw(m, g[A1], 0, g[T7]);
+                                g[T8] = lw(m, g[SP], 0x1AC);
+                                g[T6] = lw(m, g[SP], 0x1B0);
+                                let (lo, _) = multu(g[T6], g[T8]);
+                                g[V0] = lo;
+                                g[V0] = addu(g[V0], u64::MAX);
+                                g[AT] = slt(g[V0], 0x7FF);
+                                if g[AT] != 0 {
+                                    g[V1] = g[V0];
+                                }
+                                g[T9] = g[V1] & 0xFFF;
+                                g[T7] = sll(g[T9], 12);
+                                g[AT] = li(0x700_0000);
+                                g[T6] = g[T7] | g[AT];
+                                sw(m, g[A1], 4, g[T6]);
+                                g[T8] = lw(m, g[SP], 0x1B4);
+                                g[T7] = li(0xE700_0000);
+                                g[AT] = li(0xF500_0000);
+                                g[T9] = addu(g[T8], 8);
+                                sw(m, g[SP], 0x1B4, g[T9]);
+                                sw(m, g[T8], 4, 0);
+                                sw(m, g[T8], 0, g[T7]);
+                                g[A0] = lw(m, g[SP], 0x1B4);
+                                g[T8] = addu(g[A0], 8);
+                                sw(m, g[SP], 0x1B4, g[T8]);
+                                g[T9] = lbu(m, g[RA], 4);
+                                g[T7] = g[T9] & 7;
+                                g[T6] = sll(g[T7], 21);
+                                g[T7] = lw(m, g[SP], 0x1B0);
+                                g[T8] = g[T6] | g[AT];
+                                g[T9] = g[T8] | g[T4];
+                                g[T6] = sll(g[T7], 1);
+                                g[T8] = addu(g[T6], 7);
+                                g[T7] = sra(g[T8], 3);
+                                g[T6] = g[T7] & 0x1FF;
+                                g[T8] = sll(g[T6], 9);
+                                g[T7] = g[T9] | g[T8];
+                                g[T6] = g[T0] | g[T1];
+                                g[T9] = g[T6] | g[T2];
+                                g[T8] = g[T9] | g[T3];
+                                sw(m, g[A0], 4, g[T8]);
+                                sw(m, g[A0], 0, g[T7]);
+                                g[A2] = lw(m, g[SP], 0x1B4);
+                                g[T9] = li(0xF200_0000);
+                                g[T6] = addu(g[A2], 8);
+                                sw(m, g[SP], 0x1B4, g[T6]);
+                                sw(m, g[A2], 0, g[T9]);
+                                g[T8] = lw(m, g[SP], 0x1B0);
+                                g[T7] = addu(g[T8], u64::MAX);
+                                g[T6] = sll(g[T7], 2);
+                                g[T7] = lw(m, g[SP], 0x1AC);
+                                g[T9] = g[T6] & 0xFFF;
+                                g[T8] = sll(g[T9], 12);
+                                g[T6] = addu(g[T7], u64::MAX);
+                                g[T9] = sll(g[T6], 2);
+                                g[T7] = g[T9] & 0xFFF;
+                                g[T6] = g[T8] | g[T7];
+                                sw(m, g[A2], 4, g[T6]);
+                            }
+                            g[T8] = lw(m, g[SP], 0x1E8);
+                            g[V0] = lw(m, g[T8], 4);
+                        }
+                    }
+                }
+            }
+            g[AT] = li(0x800A_0000);
+            sw(m, g[AT], 0x48D0, g[V0]);
+            g[V0] = lh(m, g[SP], 0x216);
+        }
+        g[T7] = lw(m, g[SP], 0x20C);
+        g[A2] = lw(m, g[SP], 0x210);
+        g[A1] = g[T7];
+        if g[V0] != 0 {
+            g[A1] = subu(0, g[T7]);
+        }
+        g[V1] = lh(m, g[SP], 0x21A);
+        g[T6] = lw(m, g[SP], 0x224);
+        g[AT] = li(0xC0_0000);
+        g[T9] = g[T6] & g[AT];
+        if g[V1] != 0 {
+            g[A2] = lw(m, g[SP], 0x210);
+            g[A2] = subu(0, g[A2]);
+        }
+        if g[T9] == 0 {
+            g[T6] = lw(m, g[SP], 0x1C4);
+            g[V0] = lw(m, g[SP], 0x1B4);
+            g[AT] = li(0xE400_0000);
+            g[T9] = g[T6] & 0xFFF;
+            g[T6] = lw(m, g[SP], 0x1C0);
+            g[T8] = sll(g[T9], 12);
+            g[T7] = addu(g[V0], 8);
+            sw(m, g[SP], 0x1B4, g[T7]);
+            g[T7] = g[T8] | g[AT];
+            g[T9] = g[T6] & 0xFFF;
+            g[T8] = g[T7] | g[T9];
+            sw(m, g[V0], 0, g[T8]);
+            g[T6] = lw(m, g[SP], 0x1CC);
+            g[T8] = lw(m, g[SP], 0x1C8);
+            g[T7] = g[T6] & 0xFFF;
+            g[T9] = sll(g[T7], 12);
+            g[T6] = g[T8] & 0xFFF;
+            g[T7] = g[T9] | g[T6];
+            sw(m, g[V0], 4, g[T7]);
+            g[V1] = lw(m, g[SP], 0x1B4);
+            g[T6] = li(0xE100_0000);
+            g[T9] = addu(g[V1], 8);
+            sw(m, g[SP], 0x1B4, g[T9]);
+            sw(m, g[V1], 0, g[T6]);
+            g[T6] = lw(m, g[SP], 0x1D8);
+            g[T8] = lw(m, g[SP], 0x1DC);
+            g[T7] = g[T6] & 0xFFFF;
+            g[T9] = sll(g[T8], 16);
+            g[T8] = g[T9] | g[T7];
+            sw(m, g[V1], 4, g[T8]);
+            g[A0] = lw(m, g[SP], 0x1B4);
+            g[T7] = li(0xF100_0000);
+            g[T6] = sll(g[A1], 16);
+            g[T9] = addu(g[A0], 8);
+            sw(m, g[SP], 0x1B4, g[T9]);
+            g[T9] = g[A2] & 0xFFFF;
+            sw(m, g[A0], 0, g[T7]);
+            g[T7] = g[T6] | g[T9];
+            sw(m, g[A0], 4, g[T7]);
+            g[T8] = lw(m, g[SP], 0x1B4);
+            g[T9] = li(0xE700_0000);
+            g[T6] = addu(g[T8], 8);
+            sw(m, g[SP], 0x1B4, g[T6]);
+            sw(m, g[T8], 4, 0);
+            sw(m, g[T8], 0, g[T9]);
+        } else {
+            g[T0] = lw(m, g[SP], 0x1B0);
+            if g[V0] == 0 {
+                g[T7] = sll(g[T0], 6);
+                g[T1] = 0;
+                g[T0] = g[T7];
+            } else {
+                g[T1] = lw(m, g[SP], 0x1B0);
+                g[T0] = 0;
+                g[T8] = sll(g[T1], 6);
+                g[T1] = g[T8];
+            }
+            g[T8] = lw(m, g[SP], 0x3C);
+            if g[V1] == 0 {
+                g[V0] = lw(m, g[SP], 0x1AC);
+                g[V1] = 0;
+                g[T9] = sll(g[V0], 6);
+                g[V0] = g[T9];
+            } else {
+                g[V1] = lw(m, g[SP], 0x1AC);
+                g[V0] = 0;
+                g[T6] = sll(g[V1], 6);
+                g[V1] = g[T6];
+            }
+            g[A0] = addu(g[SP], 0x1B4);
+            if g[T8] == 0 {
+                g[T8] = lw(m, g[SP], 0x1C0);
+                f[4].set_u32l(lw(m, g[SP], 0x21C) as u32);
+                f[6].set_u32l(lw(m, g[SP], 0x220) as u32);
+                g[A1] = lw(m, g[SP], 0x1CC);
+                g[A2] = lw(m, g[SP], 0x1C4);
+                g[A3] = lw(m, g[SP], 0x1C8);
+                sw(m, g[SP], 0x14, g[T1]);
+                sw(m, g[SP], 0x18, g[T0]);
+                sw(m, g[SP], 0x1C, g[V1]);
+                sw(m, g[SP], 0x20, g[V0]);
+                sw(m, g[SP], 0x10, g[T8]);
+                sw(m, g[SP], 0x24, u64::from(f[4].u32l()));
+                sw(m, g[SP], 0x28, u64::from(f[6].u32l()));
+                call(imports::func_8003B324, m, ctx);
+                let g = &mut ctx.gpr;
+                g[T7] = lw(m, g[SP], 0x1B4);
+            } else {
+                g[T7] = lw(m, g[SP], 0x1C0);
+                g[T6] = lw(m, g[SP], 0x1D4);
+                g[T9] = lw(m, g[SP], 0x1D0);
+                g[A0] = addu(g[SP], 0x1B4);
+                g[A1] = lw(m, g[SP], 0x1CC);
+                g[A2] = lw(m, g[SP], 0x1C4);
+                g[A3] = lw(m, g[SP], 0x1C8);
+                sw(m, g[SP], 0x1C, g[T1]);
+                sw(m, g[SP], 0x20, g[T0]);
+                sw(m, g[SP], 0x24, g[V1]);
+                sw(m, g[SP], 0x28, g[V0]);
+                sw(m, g[SP], 0x10, g[T7]);
+                sw(m, g[SP], 0x14, g[T6]);
+                sw(m, g[SP], 0x18, g[T9]);
+                call(imports::func_8003B860, m, ctx);
+                let g = &mut ctx.gpr;
+                g[T7] = lw(m, g[SP], 0x1B4);
+            }
+            let g = &mut ctx.gpr;
+            g[T9] = li(0xE700_0000);
+            g[T6] = addu(g[T7], 8);
+            sw(m, g[SP], 0x1B4, g[T6]);
+            sw(m, g[T7], 4, 0);
+            sw(m, g[T7], 0, g[T9]);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[T7] = lw(m, g[SP], 0x1B4);
+    g[T8] = lw(m, g[SP], 0x1E0);
+    sw(m, g[T8], 0, g[T7]);
+    g[RA] = lw(m, g[SP], 0x34);
+    g[SP] = addu(g[SP], 0x1E0);
+}
+
 /// `func_8003D110()` (render state reset, **guess**): zeroes the words
 /// `[0x800A4960]`, `[0x80114548]`, `[0x8011454C]`, sets `[0x80114540] =
 /// 320`, `[0x80114544] = 240`, and appends to the list at [`DL_HEAD`]:
