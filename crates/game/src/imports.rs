@@ -212,6 +212,7 @@ recomp_imports! {
     func_80082FA4, // path to a node (self)
     func_80083190, // path matrix
     func_800833B4, // set a tree's weights (self)
+    func_800834F0, // tube geometry under a node tree (self-recursive)
     func_80083D80, // first box in world space (self)
     func_80085F78, // camera record +0x154
     func_80086A20, // light from floats

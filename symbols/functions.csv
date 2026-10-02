@@ -1060,7 +1060,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80083190,func_80083190,ours,1,,rust_verified,unit_diff,high,a path's matrix (QUIRK: first pivot from an uninitialised frame word) (game::misc)
 0x800833B4,func_800833B4,ours,1,,rust_verified,unit_diff,high,set the weights of a tree's 0x5066 nodes (self) (game::misc)
 0x800834DC,func_800834DC,ours,0,,rust_verified,unit_diff,high,"empty, spills a0..a3 (game::misc)"
-0x800834F0,func_800834F0,ours,2,,recomp,,,
+0x800834F0,func_800834F0,ours,2,,rust_verified,unit_diff,high,"tube geometry under a node tree: sine table once, groups recurse, 0x3064 nodes get thin or 27-vertex tube vertices and display list (game::render)"
 0x80083D80,func_80083D80,ours,1,,rust_verified,unit_diff,high,a tree's first box in world space (self; QUIRK: the global matrix keeps failed subtrees' transforms) (game::misc)
 0x80083EFC,func_80083EFC,ours,4,,recomp,,,
 0x80084148,func_80084148,ours,5,,recomp,,,
