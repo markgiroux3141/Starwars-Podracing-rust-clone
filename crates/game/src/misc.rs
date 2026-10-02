@@ -25017,6 +25017,118 @@ pub unsafe extern "C" fn func_80071820(rdram: *mut u8, ctx: *mut RecompContext) 
     sw(m, g[A0], 0x2C4, u64::from(f[6].u32l()));
 }
 
+/// `func_80073470(o)` (show a model's parts, **guess**): with the table of
+/// node words `q = [o + 0x344]` (nothing if 0): `[0x800A6668] = 0`; set
+/// bits 0 and 1 of the flag word of every nonzero node `q[0..75]`
+/// ([`func_800181BC`]`(n, 2, 3, 0x10, op 2)`); then clear them (`(n, 2, -4,
+/// 0x10, op 3)`) for `q[0x3D]` (`+0xF4`), set them again for `q[0x3E..0x41]`
+/// (`+0xF8..+0x100`), and clear them for `q[0x10]`, `q[0xE]`, `q[0xF]`
+/// (`+0x40`, `+0x38`, `+0x3C`), in that order. `q` is re-read from `o`
+/// after each call (not after the last).
+///
+/// Frame (`sp - 0x30`): `ra`, `s2`, `s1`, `s0` at `+0x2C..+0x20`, restored
+/// (`s0` the offset, `s1 = 0x104` the second loop's end, `s2 = o`
+/// meanwhile); each call's `op` at `+0x10`, through `t7` (first loop), `t8`
+/// (`+0xF4`), `t0` (second loop), `t1`, `t2`, `t3` (the last three). Leaves
+/// `at = 0x800A0000` (or the first loop's last `slt`, 0), `v0` = `q` or the
+/// last call's result, `t6`/`t9` the loops' last addresses, `a0`..`a3` the
+/// last call's arguments (`a0 = 0` if it was skipped), and the callees'
+/// registers.
+///
+/// Domain: `o` canonical; `q` and the nonzero nodes' words `+4` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80073470(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x30i64) as u64);
+    sw(m, g[SP], 0x2C, g[RA]);
+    sw(m, g[SP], 0x28, g[S2]);
+    sw(m, g[SP], 0x24, g[S1]);
+    sw(m, g[SP], 0x20, g[S0]);
+    g[V0] = lw(m, g[A0], 0x344);
+    g[S2] = g[A0];
+    g[AT] = li(0x800A_0000);
+    g[S0] = 0;
+    if g[V0] != 0 {
+        sw(m, g[AT], 0x6668, 0);
+        g[T6] = addu(g[V0], g[S0]);
+        loop {
+            let g = &mut ctx.gpr;
+            g[A0] = lw(m, g[T6], 0);
+            (g[A1], g[A2], g[A3]) = (2, 3, 0x10);
+            if g[A0] != 0 {
+                g[T7] = 2;
+                sw(m, g[SP], 0x10, g[T7]);
+                call(imports::func_800181BC, m, ctx);
+                let g = &mut ctx.gpr;
+                g[V0] = lw(m, g[S2], 0x344);
+            }
+            let g = &mut ctx.gpr;
+            g[S0] = addu(g[S0], 4);
+            g[AT] = slt(g[S0], 0x12C);
+            if g[AT] == 0 {
+                break;
+            }
+            g[T6] = addu(g[V0], g[S0]);
+        }
+        let g = &mut ctx.gpr;
+        g[A0] = lw(m, g[V0], 0xF4);
+        (g[A1], g[A2], g[A3]) = (2, (-4i64) as u64, 0x10);
+        if g[A0] != 0 {
+            g[T8] = 3;
+            sw(m, g[SP], 0x10, g[T8]);
+            call(imports::func_800181BC, m, ctx);
+            let g = &mut ctx.gpr;
+            g[V0] = lw(m, g[S2], 0x344);
+        }
+        let g = &mut ctx.gpr;
+        g[S0] = 0xF8;
+        g[S1] = 0x104;
+        g[T9] = addu(g[V0], g[S0]);
+        loop {
+            let g = &mut ctx.gpr;
+            g[A0] = lw(m, g[T9], 0);
+            (g[A1], g[A2], g[A3]) = (2, 3, 0x10);
+            if g[A0] != 0 {
+                g[T0] = 2;
+                sw(m, g[SP], 0x10, g[T0]);
+                call(imports::func_800181BC, m, ctx);
+                let g = &mut ctx.gpr;
+                g[V0] = lw(m, g[S2], 0x344);
+            }
+            let g = &mut ctx.gpr;
+            g[S0] = addu(g[S0], 4);
+            if g[S0] == g[S1] {
+                break;
+            }
+            g[T9] = addu(g[V0], g[S0]);
+        }
+        for (k, (off, tmp)) in [(0x40, T1), (0x38, T2), (0x3C, T3)].into_iter().enumerate() {
+            let g = &mut ctx.gpr;
+            g[A0] = lw(m, g[V0], off);
+            (g[A1], g[A2], g[A3]) = (2, (-4i64) as u64, 0x10);
+            if g[A0] != 0 {
+                g[tmp] = 3;
+                sw(m, g[SP], 0x10, g[tmp]);
+                call(imports::func_800181BC, m, ctx);
+                if k < 2 {
+                    let g = &mut ctx.gpr;
+                    g[V0] = lw(m, g[S2], 0x344);
+                }
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x2C);
+    g[S0] = lw(m, g[SP], 0x20);
+    g[S1] = lw(m, g[SP], 0x24);
+    g[S2] = lw(m, g[SP], 0x28);
+    g[SP] = addu(g[SP], 0x30);
+}
+
 /// `func_800735B4`: empty (`jr ra`).
 ///
 /// # Safety
@@ -25030,6 +25142,101 @@ pub unsafe extern "C" fn func_800735B4(_rdram: *mut u8, _ctx: *mut RecompContext
 pub unsafe extern "C" fn func_80073708(rdram: *mut u8, ctx: *mut RecompContext) {
     spill_one(rdram, ctx);
     (*ctx).gpr[V0] = 0;
+}
+
+/// `func_80073714(o)` (show or hide a model's marker node, **guess**): with
+/// the node `n = [o + 0x1994]` (nothing if 0), hide it when `h` holds:
+/// `h` = (`[o + 0x64]` bit 6 clear ? 1 : `[o + 0x60] & 0x84000 != 0`), or 1
+/// when `[0x8009B7D8]` bit 8 is set, `[0x8009B7D0]` is nonzero and
+/// `[0x800D76F0]` bit 12 is set. Hide: [`func_800181BC`]`(n, 2, -4, 0x10,
+/// op 3)` (clear flag bits 0 and 1). Show: `(n, 2, 3, 0x10, op 2)` (set
+/// them), then `n` re-read and [`func_80017B7C`]`(n, 0.0, 0.0, 2 [o +
+/// 0x188] - 3.0)` (its translation).
+///
+/// Frame (`sp - 0x28`): `ra`, `s1` (`o`), `s0` (`n`) at `+0x24..+0x1C`,
+/// restored; `op` at `+0x10` through `t5` (hide) or `t6` (show). Leaves
+/// `v0`, `v1` = the tests (`v0` the first, `v1 = h`), `t6`/`t8` = the bits
+/// tested, `at` = `0x84000` if it was built (`0x40400000` on the show
+/// path), `t0`, `t1` (and `t2`..`t4` as far as the global tests went;
+/// `t0`/`t2 = 0x800A0000` if not loaded),
+/// `a0`..`a3` the last call's arguments, `f0`, `f2 = 2 [o + 0x188]`, `f4 =
+/// 3.0`, `f6`, `f12 = 0.0` on the show path, and the callees' registers.
+///
+/// Domain: `o` canonical with its words in RDRAM; `[o + 0x188]` not NaN on
+/// the show path; the node's words in RDRAM (its flag word `+4`, `+0xC`,
+/// `+0x40..+0x48`).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80073714(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x24, g[RA]);
+    sw(m, g[SP], 0x20, g[S1]);
+    sw(m, g[SP], 0x1C, g[S0]);
+    g[S0] = lw(m, g[A0], 0x1994);
+    g[S1] = g[A0];
+    g[T0] = li(0x800A_0000);
+    if g[S0] != 0 {
+        g[V0] = lw(m, g[A0], 0x64);
+        g[T2] = li(0x800A_0000);
+        g[T6] = g[V0] & 0x40;
+        g[V0] = sltu(g[T6], 1);
+        if g[V0] == 0 {
+            g[V0] = lw(m, g[A0], 0x60);
+            g[AT] = li(0x8_4000);
+            g[T8] = g[V0] & g[AT];
+            g[V0] = sltu(0, g[T8]);
+        }
+        g[T0] = lw(m, g[T0], -0x4828);
+        g[V1] = g[V0];
+        g[T1] = g[T0] & 0x100;
+        if g[T1] != 0 {
+            g[T2] = lw(m, g[T2], -0x4830);
+            g[T3] = li(0x800D_0000);
+            if g[T2] != 0 {
+                g[T3] = lw(m, g[T3], 0x76F0);
+                g[T4] = g[T3] & 0x1000;
+                if g[T4] != 0 {
+                    g[V1] = 1;
+                }
+            }
+        }
+        g[A0] = g[S0];
+        if g[V1] != 0 {
+            // `n` is nonzero here (tested above, not re-read).
+            g[T5] = 3;
+            sw(m, g[SP], 0x10, g[T5]);
+            (g[A1], g[A2], g[A3]) = (2, (-4i64) as u64, 0x10);
+            call(imports::func_800181BC, m, ctx);
+        } else {
+            g[T6] = 2;
+            sw(m, g[SP], 0x10, g[T6]);
+            (g[A1], g[A2], g[A3]) = (2, 3, 0x10);
+            call(imports::func_800181BC, m, ctx);
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            g[S0] = lw(m, g[S1], 0x1994);
+            f[0].set_u32l(lw(m, g[S1], 0x188) as u32);
+            g[AT] = li(0x4040_0000);
+            f[4].set_u32l(g[AT] as u32);
+            f[2].set_fl(f[0].fl() + f[0].fl());
+            f[12].set_u32l(0);
+            g[A0] = g[S0];
+            f[6].set_fl(f[2].fl() - f[4].fl());
+            g[A1] = s32(f[12].u32l());
+            g[A2] = s32(f[12].u32l());
+            g[A3] = s32(f[6].u32l());
+            call(imports::func_80017B7C, m, ctx);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x24);
+    g[S0] = lw(m, g[SP], 0x1C);
+    g[S1] = lw(m, g[SP], 0x20);
+    g[SP] = addu(g[SP], 0x28);
 }
 
 /// [`func_80073834`]'s five slots: the register its flag is loaded into,
@@ -25075,6 +25282,299 @@ pub unsafe extern "C" fn func_80073834(rdram: *mut u8, ctx: *mut RecompContext) 
     }
 }
 
+/// `func_800738D4(o, kind, p, q)` (stretch a model part between two points,
+/// **guess**): nothing if the node table `T = [o + 0x344]` is 0. Slots `(a,
+/// b) = (6, 7)` for `kind == 1`, else `(8, 9)` (stored at `sp + 0x44`,
+/// `+0x40` and re-read); matrix `i` is `o + 0x350 + 0x40 i`. For `[o +
+/// 0x60] & 0xF == 2`, first `[0x800A6664] = 1000.0`. Then `t = [0x800A6664]
+/// - f32(h) * c` with the signed halfword `h = [o + 4]` and `c =
+/// [0x800AD930]` (not fused), and `t = t * t` if `0 < t`.
+/// - If `f64(t) < D` (the double at `0x800AD938`): hide node `T[a]`
+///   ([`func_800181BC`]`(n, 2, -4, 0x10, op 3)` if nonzero), matrix `a` =
+///   a translation by `(0, 0, -100000)` ([`func_80017580`]), matrix `b` =
+///   identity ([`func_80017874`]).
+/// - Else, with `s = min(8 t, 1)` and `u = min(t c, 1)` (each `1 < x`
+///   replaced by 1.0): `d = p - q`, `l = |d|` ([`func_800153C0`]), `d = d *
+///   (1 / l)` ([`func_800155C0`]), `e = (d.y, -d.x, 0)` normalised
+///   ([`func_800154D0`]); the frame matrix `N` has rows `d x e`
+///   ([`func_80015538`]), `e`, `d` ([`func_80015288`]) and `p * 0.5`, then
+///   `q * 0.5 + p * 0.5` ([`func_800155C0`], [`func_800155EC`]), column 3
+///   `(0, 0, 0, 1)`; matrix `a` = `N` ([`func_800156DC`]); `N` = the scale
+///   `(u * K, u, s * l / 20)` with `K = [0x800AD940]` ([`func_80017520`]);
+///   matrix `b` = `N`; show `T[a]` (`(n, 2, 3, 0x10, op 2)`), then set the
+///   transforms of `T[b]` from matrix `b` and of `T[a]` from matrix `a`
+///   ([`func_80017BA8`]), each if nonzero; `T` is re-read after each call.
+///
+/// Frame (`sp - 0xB0`): `ra`, `s0` (`o`) at `+0x24`, `+0x20`, restored;
+/// `op` at `+0x10`; matrix `b`'s and `a`'s addresses at `+0x2C`, `+0x30`;
+/// `4a` at `+0x38` across the calls; `s`, `u` at `+0x48`, `+0x4C`; `l` at
+/// `+0x54`; `N` at `+0x58..+0x98`; `e` at `+0x98`, `d` at `+0xA4`; `p`, `q`
+/// spilled to their home slots `+0xB8`, `+0xBC`. Leaves `at`, `t0`..`t9`,
+/// `v0`, `v1` from the path's address arithmetic, `a0`..`a3` the last
+/// call's arguments, `f0`..`f18` the path's last values (on the hide path
+/// `f2 = t`, `f4 = f32(h) c`, `f6 = D`, `f8 = 0.0`, `f10 = f64(t)`, `f12 =
+/// 1.0`, `f18 = c`), and the callees' registers.
+///
+/// Domain: `o` canonical with `T` and the matrices in RDRAM; the nodes'
+/// words; `[0x800A6664]`, `c` and `t` not NaN; on the second path `p`,
+/// `q` with `p != q` and every product and sum finite (the callees' NaN
+/// checks).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800738D4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0xB0i64) as u64);
+    sw(m, g[SP], 0x24, g[RA]);
+    sw(m, g[SP], 0x20, g[S0]);
+    g[T6] = lw(m, g[A0], 0x344);
+    g[S0] = g[A0];
+    g[AT] = 1;
+    if g[T6] == 0 {
+        g[RA] = lw(m, g[SP], 0x24);
+        g[S0] = lw(m, g[SP], 0x20);
+        g[SP] = addu(g[SP], 0xB0);
+        return;
+    }
+    g[T9] = 8;
+    if g[A1] != g[AT] {
+        g[T0] = 9;
+        sw(m, g[SP], 0x44, g[T9]);
+        sw(m, g[SP], 0x40, g[T0]);
+    } else {
+        g[T7] = 6;
+        g[T8] = 7;
+        sw(m, g[SP], 0x44, g[T7]);
+        sw(m, g[SP], 0x40, g[T8]);
+    }
+    g[T1] = lw(m, g[S0], 0x60);
+    g[AT] = 2;
+    g[T2] = g[T1] & 0xF;
+    let kind2 = g[T2] == g[AT];
+    g[AT] = li(0x447A_0000);
+    if kind2 {
+        f[4].set_u32l(g[AT] as u32);
+        g[AT] = li(0x800A_0000);
+        sw(m, g[AT], 0x6664, u64::from(f[4].u32l()));
+    }
+    g[T3] = lh(m, g[S0], 4);
+    g[AT] = li(0x800B_0000);
+    f[18].set_u32l(lw(m, g[AT], -0x26D0) as u32);
+    f[8].set_u32l(g[T3] as u32);
+    g[AT] = li(0x800A_0000);
+    f[6].set_u32l(lw(m, g[AT], 0x6664) as u32);
+    f[10].set_fl(fpu::cvt_s_w(f[8].u32l(), fpu::NEAREST));
+    f[8].set_u32l(0);
+    g[AT] = li(0x800B_0000);
+    f[4].set_fl(f[10].fl() * f[18].fl());
+    f[2].set_fl(f[6].fl() - f[4].fl());
+    if f[8].fl() < f[2].fl() {
+        f[2].set_fl(f[2].fl() * f[2].fl());
+    }
+    f[6].u64 = ld(m, g[AT], -0x26C8);
+    f[10].set_d(f64::from(f[2].fl()));
+    g[AT] = li(0x3F80_0000);
+    f[12].set_u32l(g[AT] as u32);
+    if f[10].d() < f[6].d() {
+        g[T5] = lw(m, g[SP], 0x44);
+        g[T4] = lw(m, g[S0], 0x344);
+        g[A1] = 2;
+        g[T6] = sll(g[T5], 2);
+        g[T7] = addu(g[T4], g[T6]);
+        g[A0] = lw(m, g[T7], 0);
+        g[A2] = (-4i64) as u64;
+        g[A3] = 0x10;
+        g[T8] = 3;
+        if g[A0] != 0 {
+            sw(m, g[SP], 0x10, g[T8]);
+            call(imports::func_800181BC, m, ctx);
+        }
+        let g = &mut ctx.gpr;
+        ctx.fpr[0].set_u32l(0);
+        g[T9] = lw(m, g[SP], 0x44);
+        g[A3] = li(0xC7C3_0000);
+        g[A1] = s32(ctx.fpr[0].u32l());
+        g[T0] = sll(g[T9], 6);
+        g[A0] = addu(g[S0], g[T0]);
+        g[A2] = s32(ctx.fpr[0].u32l());
+        g[A0] = addu(g[A0], 0x350);
+        g[A3] |= 0x5000;
+        call(imports::func_80017580, m, ctx);
+        let g = &mut ctx.gpr;
+        g[T1] = lw(m, g[SP], 0x40);
+        g[T2] = sll(g[T1], 6);
+        g[A0] = addu(g[S0], g[T2]);
+        g[A0] = addu(g[A0], 0x350);
+        call(imports::func_80017874, m, ctx);
+        let g = &mut ctx.gpr;
+        g[RA] = lw(m, g[SP], 0x24);
+        g[S0] = lw(m, g[SP], 0x20);
+        g[SP] = addu(g[SP], 0xB0);
+        return;
+    }
+    g[AT] = li(0x4100_0000);
+    f[4].set_u32l(g[AT] as u32);
+    f[16].set_fl(f[2].fl() * f[4].fl());
+    let cap16 = f[12].fl() < f[16].fl();
+    f[14].set_fl(f[2].fl() * f[18].fl());
+    if cap16 {
+        f[16].set_u32l(f[12].u32l());
+    }
+    if f[12].fl() < f[14].fl() {
+        f[14].set_u32l(f[12].u32l());
+    }
+    f[8].set_u32l(lw(m, g[A2], 0) as u32);
+    f[10].set_u32l(lw(m, g[A3], 0) as u32);
+    g[A0] = addu(g[SP], 0xA4);
+    f[6].set_fl(f[8].fl() - f[10].fl());
+    sw(m, g[SP], 0xA4, u64::from(f[6].u32l()));
+    f[8].set_u32l(lw(m, g[A3], 4) as u32);
+    f[4].set_u32l(lw(m, g[A2], 4) as u32);
+    f[10].set_fl(f[4].fl() - f[8].fl());
+    sw(m, g[SP], 0xA8, u64::from(f[10].u32l()));
+    f[4].set_u32l(lw(m, g[A3], 8) as u32);
+    f[6].set_u32l(lw(m, g[A2], 8) as u32);
+    sw(m, g[SP], 0x48, u64::from(f[16].u32l()));
+    sw(m, g[SP], 0x4C, u64::from(f[14].u32l()));
+    f[8].set_fl(f[6].fl() - f[4].fl());
+    sw(m, g[SP], 0xBC, g[A3]);
+    sw(m, g[SP], 0xB8, g[A2]);
+    sw(m, g[SP], 0xAC, u64::from(f[8].u32l()));
+    call(imports::func_800153C0, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[AT] = li(0x3F80_0000);
+    f[12].set_u32l(g[AT] as u32);
+    g[A0] = addu(g[SP], 0xA4);
+    sw(m, g[SP], 0x54, u64::from(f[0].u32l()));
+    f[10].set_fl(f[12].fl() / f[0].fl());
+    g[A2] = g[A0];
+    g[A1] = s32(f[10].u32l());
+    call(imports::func_800155C0, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    f[4].set_u32l(lw(m, g[SP], 0xA4) as u32);
+    f[6].set_u32l(lw(m, g[SP], 0xA8) as u32);
+    f[10].set_u32l(0);
+    f[8].set_fl(-f[4].fl());
+    g[A0] = addu(g[SP], 0x98);
+    sw(m, g[SP], 0x9C, u64::from(f[8].u32l()));
+    sw(m, g[SP], 0x98, u64::from(f[6].u32l()));
+    sw(m, g[SP], 0xA0, u64::from(f[10].u32l()));
+    call(imports::func_800154D0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x58);
+    g[A1] = addu(g[SP], 0xA4);
+    g[A2] = addu(g[SP], 0x98);
+    call(imports::func_80015538, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x78);
+    g[A1] = addu(g[SP], 0xA4);
+    call(imports::func_80015288, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x68);
+    g[A1] = addu(g[SP], 0x98);
+    call(imports::func_80015288, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    f[0].set_u32l(0);
+    g[AT] = li(0x3F80_0000);
+    f[6].set_u32l(g[AT] as u32);
+    g[A0] = addu(g[SP], 0x88);
+    g[A1] = li(0x3F00_0000);
+    g[A2] = lw(m, g[SP], 0xB8);
+    sw(m, g[SP], 0x64, u64::from(f[0].u32l()));
+    sw(m, g[SP], 0x74, u64::from(f[0].u32l()));
+    sw(m, g[SP], 0x84, u64::from(f[0].u32l()));
+    sw(m, g[SP], 0x94, u64::from(f[6].u32l()));
+    call(imports::func_800155C0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x88);
+    g[A1] = g[A0];
+    g[A2] = li(0x3F00_0000);
+    g[A3] = lw(m, g[SP], 0xBC);
+    call(imports::func_800155EC, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T3] = lw(m, g[SP], 0x44);
+    g[A1] = addu(g[SP], 0x58);
+    g[T5] = sll(g[T3], 6);
+    g[A0] = addu(g[S0], g[T5]);
+    g[A0] = addu(g[A0], 0x350);
+    sw(m, g[SP], 0x30, g[A0]);
+    call(imports::func_800156DC, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[AT] = li(0x800B_0000);
+    f[0].set_u32l(lw(m, g[SP], 0x4C) as u32);
+    f[4].set_u32l(lw(m, g[AT], -0x26C0) as u32);
+    f[10].set_u32l(lw(m, g[SP], 0x48) as u32);
+    f[6].set_u32l(lw(m, g[SP], 0x54) as u32);
+    f[8].set_fl(f[0].fl() * f[4].fl());
+    g[AT] = li(0x41A0_0000);
+    g[A2] = s32(f[0].u32l());
+    f[4].set_fl(f[10].fl() * f[6].fl());
+    g[A0] = addu(g[SP], 0x58);
+    g[A1] = s32(f[8].u32l());
+    f[8].set_u32l(g[AT] as u32);
+    f[10].set_fl(f[4].fl() / f[8].fl());
+    g[A3] = s32(f[10].u32l());
+    call(imports::func_80017520, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T4] = lw(m, g[SP], 0x40);
+    g[A1] = addu(g[SP], 0x58);
+    g[T6] = sll(g[T4], 6);
+    g[A0] = addu(g[S0], g[T6]);
+    g[A0] = addu(g[A0], 0x350);
+    sw(m, g[SP], 0x2C, g[A0]);
+    call(imports::func_800156DC, m, ctx);
+    let g = &mut ctx.gpr;
+    g[V1] = lw(m, g[SP], 0x44);
+    g[V0] = lw(m, g[S0], 0x344);
+    g[A1] = 2;
+    g[T7] = sll(g[V1], 2);
+    g[T8] = addu(g[V0], g[T7]);
+    g[A0] = lw(m, g[T8], 0);
+    g[V1] = g[T7];
+    g[A2] = 3;
+    g[A3] = 0x10;
+    if g[A0] != 0 {
+        g[T9] = 2;
+        sw(m, g[SP], 0x10, g[T9]);
+        sw(m, g[SP], 0x38, g[T7]);
+        call(imports::func_800181BC, m, ctx);
+        let g = &mut ctx.gpr;
+        g[V1] = lw(m, g[SP], 0x38);
+        g[V0] = lw(m, g[S0], 0x344);
+    }
+    let g = &mut ctx.gpr;
+    g[T0] = lw(m, g[SP], 0x40);
+    g[A1] = lw(m, g[SP], 0x2C);
+    g[T1] = sll(g[T0], 2);
+    g[T2] = addu(g[V0], g[T1]);
+    g[A0] = lw(m, g[T2], 0);
+    if g[A0] != 0 {
+        sw(m, g[SP], 0x38, g[V1]);
+        call(imports::func_80017BA8, m, ctx);
+        let g = &mut ctx.gpr;
+        g[V1] = lw(m, g[SP], 0x38);
+        g[V0] = lw(m, g[S0], 0x344);
+    }
+    let g = &mut ctx.gpr;
+    g[T3] = addu(g[V0], g[V1]);
+    g[A0] = lw(m, g[T3], 0);
+    if g[A0] != 0 {
+        g[A1] = lw(m, g[SP], 0x30);
+        call(imports::func_80017BA8, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x24);
+    g[S0] = lw(m, g[SP], 0x20);
+    g[SP] = addu(g[SP], 0xB0);
+}
+
 /// `func_80073C58(v, c, lo, hi, up, down)`: `v` clamped, in this order, to
 /// at most `c + up`, at least `c - down`, at least `lo`, at most `hi`
 /// (each a `<` compare, so NaN bounds are skipped), returned in `f0`. All
@@ -25114,6 +25614,87 @@ pub unsafe extern "C" fn func_80073C58(rdram: *mut u8, ctx: *mut RecompContext) 
         f[12].set_u32l(f[10].u32l());
     }
     f[0].set_u32l(f[12].u32l());
+}
+
+/// [`func_80074B08`]'s two sets of five entries of the node table `[o +
+/// 0x344]` (byte offsets), with the register each call's `op` goes through.
+const HIDE_SETS: [[(i32, usize); 5]; 2] = [
+    [(4, T1), (0x18, T2), (0x28, T3), (0xF8, T4), (0x10C, T5)],
+    [(8, T7), (0x18, T8), (0x2C, T9), (0xFC, T0), (0x110, T1)],
+];
+
+/// `func_80074B08(o)` (hide a set of a model's parts, **guess**): only if
+/// bit 5 of `[o + 0x60]` or bit 26 of `w = [o + 0x64]` is set. Then if bit
+/// 15 of `w` (re-read) is set, clear flag bits 0 and 1
+/// ([`func_800181BC`]`(n, 2, -4, 0x10, op 3)`) of the nonzero nodes `q[1]`,
+/// `q[6]`, `q[0xA]`, `q[0x3E]`, `q[0x43]` of `q = [o + 0x344]`; else if
+/// bit 16 is set, of `q[2]`, `q[6]`, `q[0xB]`, `q[0x3F]`, `q[0x44]`
+/// ([`HIDE_SETS`]). `q` is re-read after each call (not after the last).
+///
+/// Frame (`sp - 0x28`): `ra`, `s0` (`o`) at `+0x24`, `+0x20`, restored;
+/// `op` at `+0x10`. Leaves `t6 = [o + 0x60]` (or `w << 15` past the first
+/// tests), `t7` its bit 5, `t8 = w` and `t9 = w << 5` if bit 5 was clear,
+/// `t0 = w & 0x8000`, `v0` = `w`, `q` or the last call's result, the
+/// first entry's register = 3 even when it is 0 (the others only when
+/// called), `a0`..`a3` the last entry's arguments, and the callees'
+/// registers.
+///
+/// Domain: `o` canonical; `q` and the nonzero nodes' words `+4` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80074B08(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x24, g[RA]);
+    sw(m, g[SP], 0x20, g[S0]);
+    g[T6] = lw(m, g[A0], 0x60);
+    g[S0] = g[A0];
+    g[T7] = g[T6] & 0x20;
+    let mut go = true;
+    if g[T7] == 0 {
+        g[T8] = lw(m, g[A0], 0x64);
+        g[T9] = sll(g[T8], 5);
+        go = (g[T9] as i64) < 0;
+    }
+    if go {
+        g[V0] = lw(m, g[S0], 0x64);
+        g[T0] = g[V0] & 0x8000;
+        g[T6] = sll(g[V0], 15);
+        let set = if g[T0] != 0 {
+            Some(&HIDE_SETS[0])
+        } else if (g[T6] as i64) < 0 {
+            Some(&HIDE_SETS[1])
+        } else {
+            None
+        };
+        if let Some(set) = set {
+            for (k, &(off, tmp)) in set.iter().enumerate() {
+                let g = &mut ctx.gpr;
+                if k == 0 {
+                    g[V0] = lw(m, g[S0], 0x344);
+                    g[tmp] = 3;
+                }
+                g[A0] = lw(m, g[V0], off);
+                (g[A1], g[A2], g[A3]) = (2, (-4i64) as u64, 0x10);
+                if g[A0] != 0 {
+                    g[tmp] = 3;
+                    sw(m, g[SP], 0x10, g[tmp]);
+                    call(imports::func_800181BC, m, ctx);
+                    if k + 1 < set.len() {
+                        let g = &mut ctx.gpr;
+                        g[V0] = lw(m, g[S0], 0x344);
+                    }
+                }
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x24);
+    g[S0] = lw(m, g[SP], 0x20);
+    g[SP] = addu(g[SP], 0x28);
 }
 
 /// `func_8007531C(n)` (**guess**: collect a node tree's materials): with the
@@ -25390,6 +25971,139 @@ pub unsafe extern "C" fn func_80075490(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x28);
 }
 
+/// `func_800755FC(a, b)` (share materials, **guess**): clear the count
+/// `[0x8011C8D8]` and the hand-out count `[0x8011C8DC]`, collect `b`'s
+/// materials ([`func_8007531C`]`(b)`), and if the count is then positive
+/// (signed), hand them out over `a` ([`func_80075490`]`(a)`).
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`, restored; `a` spilled to its home
+/// slot `+0x18` and read back. Leaves `at = 0x80120000`, `t6` = the count,
+/// `a0` = `b` (or `a`), and the callees' registers.
+///
+/// Domain: the callees': `a` (if reached) and `b` node trees in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800755FC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    g[AT] = li(0x8012_0000);
+    sw(m, g[AT], -0x3728, 0);
+    sw(m, g[SP], 0x14, g[RA]);
+    sw(m, g[SP], 0x18, g[A0]);
+    g[AT] = li(0x8012_0000);
+    sw(m, g[AT], -0x3724, 0);
+    g[A0] = g[A1];
+    call(imports::func_8007531C, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T6] = li(0x8012_0000);
+    g[T6] = lw(m, g[T6], -0x3728);
+    if (g[T6] as i64) > 0 {
+        g[A0] = lw(m, g[SP], 0x18);
+        call(imports::func_80075490, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
+}
+
+/// `func_80075940(o)` (place a model's marker, **guess**): with the node `n
+/// = [0x8011C7A0]` and the list `l = [0x8011C7A4]` (nothing if either is
+/// 0): if [`func_800736AC`]`(l)` (an object stopped or finished), hide `n`
+/// ([`func_800181BC`]`(n, 2, -4, 0x10, op 3)`, `n` re-read, if nonzero),
+/// `[o + 0x324] = -1` and `[0x8011C7E0] = [0x800AD9C0]` (copied as bits).
+/// Else copy the 4x4 matrix `M` at `0x8011C7A8` into a frame copy ([`func_800156DC`];
+/// row 3 replaced by the point `o + 0x380 + 0x40 i` for `i = [o + 0x324]
+/// >= 0`, signed, [`func_80015288`]), copy that back into `M`, set `n`'s
+/// transform from it ([`func_80017BA8`], `n` re-read) and show `n` (`(n,
+/// 2, 3, 0x10, op 2)`, re-read, if nonzero).
+///
+/// Frame (`sp - 0x70`): `ra` at `+0x1C`, restored; `o` spilled to its home
+/// slot `+0x70` and read back; the matrix at `+0x30..+0x70`; `op` at
+/// `+0x10` (through `t7` or `t1`). Leaves `t6 = n` (if it is 0), `a0`..`a3` the last
+/// call's arguments, on the hide path `t8 = -1`, `t9 = o`, `at =
+/// 0x80120000`, `f4` = the copied word; on the other `v1 = o`, `v0 = i`,
+/// `t0 = i << 6`; and the callees' registers.
+///
+/// Domain: the node and the list in RDRAM ([`func_800736AC`]'s domain),
+/// `o` canonical, and for `i >= 0` the point in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80075940(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[T6] = li(0x8012_0000);
+    g[T6] = lw(m, g[T6], -0x3860);
+    g[SP] = addu(g[SP], (-0x70i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x70, g[A0]);
+    if g[T6] != 0 {
+        g[A0] = li(0x8012_0000);
+        g[A0] = lw(m, g[A0], -0x385C);
+        if g[A0] != 0 {
+            call(imports::func_800736AC, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A0] = addu(g[SP], 0x30);
+            if g[V0] == 0 {
+                g[A1] = li(0x8011_C7A8);
+                call(imports::func_800156DC, m, ctx);
+                let g = &mut ctx.gpr;
+                g[V1] = lw(m, g[SP], 0x70);
+                g[A0] = addu(g[SP], 0x60);
+                g[V0] = lw(m, g[V1], 0x324);
+                g[T0] = sll(g[V0], 6);
+                if (g[V0] as i64) >= 0 {
+                    g[A1] = addu(g[V1], g[T0]);
+                    g[A1] = addu(g[A1], 0x380);
+                    call(imports::func_80015288, m, ctx);
+                }
+                let g = &mut ctx.gpr;
+                g[A0] = li(0x8011_C7A8);
+                g[A1] = addu(g[SP], 0x30);
+                call(imports::func_800156DC, m, ctx);
+                let g = &mut ctx.gpr;
+                g[A0] = li(0x8012_0000);
+                g[A0] = lw(m, g[A0], -0x3860);
+                g[A1] = addu(g[SP], 0x30);
+                call(imports::func_80017BA8, m, ctx);
+                let g = &mut ctx.gpr;
+                g[A0] = li(0x8012_0000);
+                g[A0] = lw(m, g[A0], -0x3860);
+                (g[A1], g[A2], g[A3]) = (2, 3, 0x10);
+                if g[A0] != 0 {
+                    g[T1] = 2;
+                    sw(m, g[SP], 0x10, g[T1]);
+                    call(imports::func_800181BC, m, ctx);
+                }
+            } else {
+                g[A0] = li(0x8012_0000);
+                g[A0] = lw(m, g[A0], -0x3860);
+                (g[A1], g[A2], g[A3]) = (2, (-4i64) as u64, 0x10);
+                if g[A0] != 0 {
+                    g[T7] = 3;
+                    sw(m, g[SP], 0x10, g[T7]);
+                    call(imports::func_800181BC, m, ctx);
+                }
+                let g = &mut ctx.gpr;
+                g[T9] = lw(m, g[SP], 0x70);
+                g[T8] = u64::MAX;
+                g[AT] = li(0x800B_0000);
+                sw(m, g[T9], 0x324, g[T8]);
+                ctx.fpr[4].set_u32l(lw(m, g[AT], -0x2640) as u32);
+                g[AT] = li(0x8012_0000);
+                sw(m, g[AT], -0x3820, u64::from(ctx.fpr[4].u32l()));
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[SP] = addu(g[SP], 0x70);
+}
+
 /// `func_80075A3C(o, p, q)` (**guess**: push a point out of a slab between
 /// two planes): nothing if `[[[o + 0x1E70] + 0x18]] == 14`. Else, with a
 /// frame copy `P` of the vec3 `*p`: `A = n1 . (P - p1)` and `B = n2 . (P -
@@ -25502,6 +26216,167 @@ pub unsafe extern "C" fn func_80075A3C(rdram: *mut u8, ctx: *mut RecompContext) 
     g[RA] = lw(m, g[SP], 0x1C);
     g[S0] = lw(m, g[SP], 0x18);
     g[SP] = addu(g[SP], 0x50);
+}
+
+/// `func_80075FC4(A, B, sx, sy, k, out)` (a beam between two pods' points,
+/// **guess**): `A`, `B` are 4x4 matrices, `sx`, `sy` floats in `a2`, `a3`
+/// (spilled to their home slots and read back), `k` and `out` on the
+/// stack. With the record `e = 0x800A5CA0 + 0x6C k` (a pod's, **guess**,
+/// as in [`func_80066144`]): `P = A`'s row 3 + `(e[0x24] *
+/// sx, e[0x28], e[0x2C])` times `A`'s 3x3 part ([`func_80016BF4`],
+/// [`func_80015328`]), `Q = B`'s row 3 + `(e[0x30] * sx, e[0x34], e[0x38]
+/// * sy)` times `B`'s; `d = P - Q` ([`func_8001535C`]), `l = |d|`
+/// ([`func_800153C0`]), `d` normalised ([`func_800154D0`]). The frame
+/// matrix `M` is the translation by `P` ([`func_80017580`]) with row 1 =
+/// `d`, row 2 = `(0, 0, 1)` ([`func_80015268`]), then row 0 = row 1 x row
+/// 2 and row 2 = row 0 x row 1 ([`func_80015538`]); its rows are scaled by
+/// `K`, `l / 100`, `K` (`K = [0x800AD9D4]`, [`func_80017918`]) and it is
+/// copied to `out` ([`func_800156DC`]).
+///
+/// Frame (`sp - 0xB0`): `ra`, `s0` at `+0x24`, `+0x20`, restored (`s0` =
+/// `A`, then `+0x80`, then `M`'s address); `M` at `+0x30..+0x70` (passed
+/// to [`func_80017918`] at `+0x10`), `l` at `+0x70`, `d` at `+0x74`, the
+/// two offsets at `+0x80`, `+0x8C`, `Q` at `+0x98`, `P` at `+0xA4`; `B`,
+/// `sx`, `sy` in their home slots `+0xB4..+0xBC`. Leaves `t6 = k`, `t7 =
+/// 0x6C k`, `t8 = 0x800A5CA0`, `v0 = e`, `at = 0x42C80000`, `f0 = K`,
+/// `f4 = l / 100`, `f16 = l`, `f18 = 100.0`, `a0 = out`, `a1` = `M`'s
+/// address, and the callees' registers.
+///
+/// Domain: canonical `A`, `B`, `out` (64 bytes each) and `e` in RDRAM;
+/// every product and sum finite and `P != Q` (the callees' NaN checks).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80075FC4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0xB0i64) as u64);
+    sw(m, g[SP], 0x20, g[S0]);
+    g[S0] = g[A0];
+    sw(m, g[SP], 0x24, g[RA]);
+    sw(m, g[SP], 0xB4, g[A1]);
+    sw(m, g[SP], 0xB8, g[A2]);
+    sw(m, g[SP], 0xBC, g[A3]);
+    g[A1] = addu(g[S0], 0x30);
+    g[A0] = addu(g[SP], 0xA4);
+    call(imports::func_80015288, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A1] = lw(m, g[SP], 0xB4);
+    g[A0] = addu(g[SP], 0x98);
+    g[A1] = addu(g[A1], 0x30);
+    call(imports::func_80015288, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[T6] = lw(m, g[SP], 0xC0);
+    f[18].set_u32l(lw(m, g[SP], 0xB8) as u32);
+    f[16].set_u32l(lw(m, g[SP], 0xBC) as u32);
+    // t7 = 0x6C k (((8k - k) * 4 - k) * 4).
+    g[T7] = sll(g[T6], 3);
+    g[T7] = subu(g[T7], g[T6]);
+    g[T7] = sll(g[T7], 2);
+    g[T7] = subu(g[T7], g[T6]);
+    g[T8] = li(0x800A_0000);
+    g[T7] = sll(g[T7], 2);
+    g[T8] = addu(g[T8], 0x5CA0);
+    g[V0] = addu(g[T7], g[T8]);
+    f[14].set_u32l(lw(m, g[V0], 0x24) as u32);
+    f[12].set_u32l(lw(m, g[V0], 0x30) as u32);
+    f[10].set_u32l(lw(m, g[V0], 0x38) as u32);
+    f[14].set_fl(f[14].fl() * f[18].fl());
+    f[8].set_u32l(lw(m, g[V0], 0x28) as u32);
+    f[6].set_u32l(lw(m, g[V0], 0x2C) as u32);
+    f[18].set_fl(f[12].fl() * f[18].fl());
+    f[12].set_u32l(lw(m, g[V0], 0x34) as u32);
+    g[A0] = addu(g[SP], 0x8C);
+    f[16].set_fl(f[10].fl() * f[16].fl());
+    sw(m, g[SP], 0x8C, u64::from(f[14].u32l()));
+    sw(m, g[SP], 0x90, u64::from(f[8].u32l()));
+    sw(m, g[SP], 0x94, u64::from(f[6].u32l()));
+    sw(m, g[SP], 0x80, u64::from(f[18].u32l()));
+    sw(m, g[SP], 0x84, u64::from(f[12].u32l()));
+    g[A1] = g[A0];
+    sw(m, g[SP], 0x88, u64::from(f[16].u32l()));
+    g[A2] = g[S0];
+    call(imports::func_80016BF4, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0xA4);
+    g[A2] = g[A0];
+    g[A1] = addu(g[SP], 0x8C);
+    call(imports::func_80015328, m, ctx);
+    let g = &mut ctx.gpr;
+    g[S0] = addu(g[SP], 0x80);
+    g[A0] = g[S0];
+    g[A1] = g[S0];
+    g[A2] = lw(m, g[SP], 0xB4);
+    call(imports::func_80016BF4, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x98);
+    g[A2] = g[A0];
+    g[A1] = g[S0];
+    call(imports::func_80015328, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x74);
+    g[A1] = addu(g[SP], 0xA4);
+    g[A2] = addu(g[SP], 0x98);
+    call(imports::func_8001535C, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x74);
+    call(imports::func_800153C0, m, ctx);
+    let g = &mut ctx.gpr;
+    sw(m, g[SP], 0x70, u64::from(ctx.fpr[0].u32l()));
+    g[A0] = addu(g[SP], 0x74);
+    call(imports::func_800154D0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[S0] = addu(g[SP], 0x30);
+    g[A0] = g[S0];
+    g[A1] = lw(m, g[SP], 0xA4);
+    g[A2] = lw(m, g[SP], 0xA8);
+    g[A3] = lw(m, g[SP], 0xAC);
+    call(imports::func_80017580, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x40);
+    g[A1] = addu(g[SP], 0x74);
+    call(imports::func_80015288, m, ctx);
+    let g = &mut ctx.gpr;
+    ctx.fpr[0].set_u32l(0);
+    g[A0] = addu(g[SP], 0x50);
+    g[A3] = li(0x3F80_0000);
+    g[A1] = s32(ctx.fpr[0].u32l());
+    g[A2] = s32(ctx.fpr[0].u32l());
+    call(imports::func_80015268, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = g[S0];
+    g[A1] = addu(g[SP], 0x40);
+    g[A2] = addu(g[SP], 0x50);
+    call(imports::func_80015538, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x50);
+    g[A1] = g[S0];
+    g[A2] = addu(g[SP], 0x40);
+    call(imports::func_80015538, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[AT] = li(0x800B_0000);
+    f[0].set_u32l(lw(m, g[AT], -0x262C) as u32);
+    g[AT] = li(0x42C8_0000);
+    f[18].set_u32l(g[AT] as u32);
+    f[16].set_u32l(lw(m, g[SP], 0x70) as u32);
+    g[A1] = s32(f[0].u32l());
+    g[A3] = s32(f[0].u32l());
+    f[4].set_fl(f[16].fl() / f[18].fl());
+    g[A0] = g[S0];
+    sw(m, g[SP], 0x10, g[S0]);
+    g[A2] = s32(f[4].u32l());
+    call(imports::func_80017918, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = lw(m, g[SP], 0xC4);
+    g[A1] = g[S0];
+    call(imports::func_800156DC, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x24);
+    g[S0] = lw(m, g[SP], 0x20);
+    g[SP] = addu(g[SP], 0xB0);
 }
 
 /// `func_80079714(o, k, t, u, a, b, lo, hi)` (**guess**: a rate-limited

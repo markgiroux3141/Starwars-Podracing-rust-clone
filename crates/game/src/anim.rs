@@ -1461,6 +1461,128 @@ pub unsafe extern "C" fn func_800467F8(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x28);
 }
 
+/// `func_800735BC(list, r)` (run a set of animation objects from the
+/// start, **guess**): for each object `o` of the zero-terminated word list
+/// (nothing if its first word is 0; `o` re-read from the list for each
+/// call): flags `|= 0x10000000` ([`func_80006E50`], bit 28: running),
+/// [`func_80006E74`]`(o, 0.0)` (time and segment), and [`func_80006EB4`]`(o,
+/// r)` (`[o + 0x110] = r`). `r` is a float in `a1`, only copied.
+///
+/// Frame (`sp - 0x30`): `ra`, `s1`, `s0` at `+0x2C..+0x24`, `f22`, `f20`
+/// (64-bit) at `+0x18`, `+0x10`, restored (`s0` the list cursor, `s1 =
+/// 0x10000000`, `f20 = 0.0`, `f22 = r` meanwhile). Leaves `a2` = the list's
+/// 0, `a0`, `a1` the last call's (`a0` the list itself if it is empty, `a1
+/// = r` otherwise), and the callees' registers.
+///
+/// Domain: the callees' ([`func_80006E74`]: each object's keys, at least
+/// two).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800735BC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x30i64) as u64);
+    sw(m, g[SP], 0x2C, g[RA]);
+    sw(m, g[SP], 0x28, g[S1]);
+    sw(m, g[SP], 0x24, g[S0]);
+    sd(m, g[SP], 0x18, f[22].u64);
+    sd(m, g[SP], 0x10, f[20].u64);
+    g[A2] = lw(m, g[A0], 0);
+    f[22].set_u32l(g[A1] as u32);
+    g[S0] = g[A0];
+    if g[A2] != 0 {
+        f[20].set_u32l(0);
+        g[S1] = li(0x1000_0000);
+        g[A0] = g[A2];
+        loop {
+            let g = &mut ctx.gpr;
+            g[A1] = g[S1];
+            call(imports::func_80006E50, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A1] = s32(ctx.fpr[20].u32l());
+            g[A0] = lw(m, g[S0], 0);
+            call(imports::func_80006E74, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A1] = s32(ctx.fpr[22].u32l());
+            g[A0] = lw(m, g[S0], 0);
+            call(imports::func_80006EB4, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A2] = lw(m, g[S0], 4);
+            g[S0] = addu(g[S0], 4);
+            if g[A2] == 0 {
+                break;
+            }
+            g[A0] = g[A2];
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x2C);
+    ctx.fpr[20].u64 = ld(m, g[SP], 0x10);
+    ctx.fpr[22].u64 = ld(m, g[SP], 0x18);
+    g[S0] = lw(m, g[SP], 0x24);
+    g[S1] = lw(m, g[SP], 0x28);
+    g[SP] = addu(g[SP], 0x30);
+}
+
+/// `func_80073640(list)` (stop a set of animation objects at the start,
+/// **guess**): for each object `o` of the zero-terminated word list
+/// (nothing if its first word is 0; `o` re-read from the list for the
+/// second call): flags `&= !0x10000000` ([`func_80006E60`], bit 28: not
+/// running), then [`func_80006E74`]`(o, 0.0)` (time and segment).
+///
+/// Frame (`sp - 0x28`): `ra`, `s1`, `s0` at `+0x24..+0x1C`, `f20` (64-bit)
+/// at `+0x10`, restored (`s0` the list cursor, `s1 = 0x10000000`, `f20 =
+/// 0.0` meanwhile). Leaves `a2` = the list's 0, `a0`, `a1` the last call's
+/// (`a0` the list itself if it is empty), and the callees' registers.
+///
+/// Domain: the callees' ([`func_80006E74`]: each object's keys, at least
+/// two).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80073640(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x24, g[RA]);
+    sw(m, g[SP], 0x20, g[S1]);
+    sw(m, g[SP], 0x1C, g[S0]);
+    sd(m, g[SP], 0x10, ctx.fpr[20].u64);
+    g[A2] = lw(m, g[A0], 0);
+    g[S0] = g[A0];
+    if g[A2] != 0 {
+        ctx.fpr[20].set_u32l(0);
+        g[S1] = li(0x1000_0000);
+        g[A0] = g[A2];
+        loop {
+            let g = &mut ctx.gpr;
+            g[A1] = g[S1];
+            call(imports::func_80006E60, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A1] = s32(ctx.fpr[20].u32l());
+            g[A0] = lw(m, g[S0], 0);
+            call(imports::func_80006E74, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A2] = lw(m, g[S0], 4);
+            g[S0] = addu(g[S0], 4);
+            if g[A2] == 0 {
+                break;
+            }
+            g[A0] = g[A2];
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x24);
+    ctx.fpr[20].u64 = ld(m, g[SP], 0x10);
+    g[S0] = lw(m, g[SP], 0x1C);
+    g[S1] = lw(m, g[SP], 0x20);
+    g[SP] = addu(g[SP], 0x28);
+}
+
 /// `func_800736AC(list)`: 1 if any object in the 0-terminated pointer list
 /// is not running (bit 28 of `[o + 0x100]` clear) or has reached its end
 /// (`[o + 0x108] <= [o + 0x114]`, floats: the end against the time,

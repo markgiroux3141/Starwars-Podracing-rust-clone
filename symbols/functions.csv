@@ -934,30 +934,30 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80071820,func_80071820,ours,0,,rust_verified,unit_diff,high,meter charge with a maximum (game::misc)
 0x800718DC,func_800718DC,ours,20,,recomp,,,
 0x80072AD0,func_80072AD0,ours,18,,recomp,,,
-0x80073470,func_80073470,ours,2,,recomp,,,
+0x80073470,func_80073470,ours,2,,rust_verified,unit_diff,high,"show a model's parts: set flag bits of 75 table nodes, then clear/set fixed entries (game::misc)"
 0x800735B4,func_800735B4,ours,0,,rust_verified,unit_diff,high,empty (game::misc)
-0x800735BC,func_800735BC,ours,2,,recomp,,,
-0x80073640,func_80073640,ours,2,,recomp,,,
+0x800735BC,func_800735BC,ours,2,,rust_verified,unit_diff,high,run a list of objects from time 0 with rate r (game::anim)
+0x80073640,func_80073640,ours,2,,rust_verified,unit_diff,high,stop a list of objects at time 0 (game::anim)
 0x800736AC,func_800736AC,ours,0,anim,rust_verified,unit_diff,high,1 if any object in a list is not running or has reached its end (game::anim)
 0x80073708,func_80073708,ours,0,,rust_verified,unit_diff,high,"spills a0, returns 0 (game::misc)"
-0x80073714,func_80073714,ours,2,,recomp,,,
+0x80073714,func_80073714,ours,2,,rust_verified,unit_diff,high,show or hide a marker node by object flags and three globals; z = 2[o+0x188] - 3 (game::misc)
 0x80073834,func_80073834,ours,0,,rust_verified,unit_diff,high,bump up to five slots (game::misc)
-0x800738D4,func_800738D4,ours,2,,recomp,,,
+0x800738D4,func_800738D4,ours,2,,rust_verified,unit_diff,high,"stretch a part between two points (t = G - h c, double threshold, beam matrices) (game::misc)"
 0x80073C58,func_80073C58,ours,0,,rust_verified,unit_diff,high,double clamp (game::misc)
 0x80073CD0,func_80073CD0,ours,5,,recomp,,,
 0x80074474,func_80074474,ours,6,,recomp,,,
 0x800745AC,func_800745AC,ours,4,,recomp,,,
 0x800747E4,func_800747E4,ours,4,,recomp,,,
-0x80074B08,func_80074B08,ours,2,,recomp,,,
+0x80074B08,func_80074B08,ours,2,,rust_verified,unit_diff,high,hide one of two sets of five parts by flag bits 15/16 (game::misc)
 0x80074CDC,func_80074CDC,ours,5,,recomp,,,
 0x8007531C,func_8007531C,ours,1,,rust_verified,unit_diff,high,collect a node tree's materials (self-recursive) (game::misc)
 0x80075490,func_80075490,ours,1,,rust_verified,unit_diff,high,hand out collected materials round-robin (self) (game::misc)
-0x800755FC,func_800755FC,ours,2,,recomp,,,
+0x800755FC,func_800755FC,ours,2,,rust_verified,unit_diff,high,collect b's materials and hand them out over a (game::misc)
 0x80075648,func_80075648,ours,3,,recomp,,,
-0x80075940,func_80075940,ours,2,,recomp,,,
+0x80075940,func_80075940,ours,2,,rust_verified,unit_diff,high,hide the marker or place it from a matrix and a point (game::misc)
 0x80075A3C,func_80075A3C,ours,1,,rust_verified,unit_diff,high,push a point out of a slab of two planes (game::misc)
 0x80075BA8,func_80075BA8,ours,5,,recomp,,,
-0x80075FC4,func_80075FC4,ours,2,,recomp,,,
+0x80075FC4,func_80075FC4,ours,2,,rust_verified,unit_diff,high,"beam matrix between two pods' points (0x800A5CA0 + 0x6C k), rows scaled K, l/100, K (game::misc)"
 0x80076180,func_80076180,ours,4,,recomp,,,
 0x80076B34,func_80076B34,ours,3,,recomp,,,
 0x80077054,func_80077054,ours,6,,recomp,,,

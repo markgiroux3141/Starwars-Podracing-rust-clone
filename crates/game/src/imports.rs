@@ -190,6 +190,7 @@ recomp_imports! {
     func_8005058C, // camera transition start
     func_80051FF4, // first zero of four words
     func_80052134, // progress figure
+    func_800736AC, // any object of a list stopped or finished
     func_80073C58, // float clamp
     func_8007531C, // material collect (self)
     func_80075490, // material hand-out (self)
