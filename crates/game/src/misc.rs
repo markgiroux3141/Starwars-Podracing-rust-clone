@@ -24549,6 +24549,60 @@ pub unsafe extern "C" fn func_8007AFE0(rdram: *mut u8, ctx: *mut RecompContext) 
     spill_one(rdram, ctx);
 }
 
+/// `func_8007AFE8(e)` (a `"Toss"` element's frame step, **guess**): while
+/// its float time `[e + 0x68]` is positive, `[e + 0x68] = f32(f64(t) -
+/// [FRAME_TIME])` (the double difference narrowed to nearest); otherwise its
+/// node `[e + 0x78]` is hidden ([`func_800181BC`]`(n, 2, -4, 0x10, 3)` if
+/// nonzero) and the element freed ([`func_8003FD7C`]`(e)`).
+///
+/// Frame (`sp - 0x20`): `ra` at `+0x1C`, `e` spilled to its slot `+0x20`
+/// (and read back from it), the callee's `op` at `+0x10`. Leaves `f0 = t`,
+/// `f4 = 0.0`, `at = 0x80120000`, `t7 = e`, and the time's `f6`..`f16` or
+/// the callees' registers.
+///
+/// Domain: the callees'; `t` and the frame time not NaN when `0 < t`.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007AFE8(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x20, g[A0]);
+    f[0].set_u32l(lw(m, g[A0], 0x68) as u32);
+    f[4].set_u32l(0);
+    g[AT] = li(0x8012_0000);
+    g[T7] = lw(m, g[SP], 0x20);
+    if f[4].fl() < f[0].fl() {
+        f[8].u64 = ld(m, g[AT], 0xBF0);
+        f[6].set_d(f64::from(f[0].fl()));
+        f[10].set_d(f[6].d() - f[8].d());
+        f[16].set_fl(fpu::cvt_s_d(f[10].d(), fpu::NEAREST));
+        sw(m, g[A0], 0x68, u64::from(f[16].u32l()));
+    } else {
+        g[A0] = lw(m, g[T7], 0x78);
+        if g[A0] != 0 {
+            g[A1] = 2;
+            if g[A0] != 0 {
+                g[T8] = 3;
+                sw(m, g[SP], 0x10, g[T8]);
+                g[A2] = (-4i64) as u64;
+                g[A3] = 0x10;
+                call(imports::func_800181BC, m, ctx);
+            }
+        }
+        let g = &mut ctx.gpr;
+        g[A0] = lw(m, g[SP], 0x20);
+        call(imports::func_8003FD7C, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[SP] = addu(g[SP], 0x20);
+}
+
 /// `func_8007B06C(o)` (**guess**: a pulse effect's frame): nothing if the
 /// node `[o + 0x78]` is null or the duration `T = [o + 0x6C]` equals 0.0.
 /// Else with `t = [o + 0x68] / T`: if the material `[o + 0x74]` is nonzero,
@@ -24710,6 +24764,178 @@ pub unsafe extern "C" fn func_8007B06C(rdram: *mut u8, ctx: *mut RecompContext) 
     g[RA] = lw(m, g[SP], 0x2C);
     g[S0] = lw(m, g[SP], 0x28);
     g[SP] = addu(g[SP], 0xA8);
+}
+
+/// `func_8007B25C(e, msg, arg)` (the `"Toss"` elements' message handler,
+/// **guess**), by the word `[msg]`:
+/// - `"Aloc"`: `[e + 0x60] = [e + 0x64] = 0`, the float `[e + 0x68] = 0.0`,
+///   `[e + 0x78] = n = [[0x8011C8E0] + 4 h]` with `h` the signed halfword
+///   `[e + 4]`, and `n` (if nonzero) hidden ([`func_800181BC`]`(n, 2, -4,
+///   0x10, 3)`); returns 1;
+/// - `"Free"`: `[e + 0x78] = 0`, returns 1;
+/// - `"Load"`, `"RSet"`: frees `e` ([`func_8003FD7C`]), returns 1;
+/// - anything else returns 0.
+///
+/// Frame (`sp - 0x80`): `ra` at `+0x1C`, `arg` spilled to its slot `+0x88`,
+/// `n` at `+0x24`, the callee's `op` at `+0x10`. Leaves `at` from the
+/// comparisons, `t6` (`0x80120000` or the table), `f4 = 0.0`, `t7`..`t3`
+/// the lookup on `"Aloc"`, and the callees' registers.
+///
+/// Domain: the callees'; the table entry in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007B25C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x80i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x88, g[A2]);
+    g[V0] = lw(m, g[A1], 0);
+    g[AT] = li(0x416C_6F63); // "Aloc"
+    g[T6] = li(0x8012_0000);
+    if g[V0] == g[AT] {
+        f[4].set_u32l(0);
+        g[T7] = lh(m, g[A0], 4);
+        sw(m, g[A0], 0x60, 0);
+        sw(m, g[A0], 0x64, 0);
+        sw(m, g[A0], 0x68, u64::from(f[4].u32l()));
+        g[T6] = lw(m, g[T6], -0x3720);
+        g[T8] = sll(g[T7], 2);
+        g[T9] = addu(g[T6], g[T8]);
+        g[T0] = lw(m, g[T9], 0);
+        sw(m, g[A0], 0x78, g[T0]);
+        g[T3] = sltu(0, g[T0]);
+        sw(m, g[SP], 0x24, g[T0]);
+        if g[T3] != 0 {
+            g[A0] = g[T0];
+            if g[T3] != 0 {
+                g[T4] = 3;
+                sw(m, g[SP], 0x10, g[T4]);
+                g[A1] = 2;
+                g[A2] = (-4i64) as u64;
+                g[A3] = 0x10;
+                call(imports::func_800181BC, m, ctx);
+            }
+        }
+        let g = &mut ctx.gpr;
+        g[V0] = 1;
+    } else {
+        g[AT] = li(0x4672_6565); // "Free"
+        let not_free = g[V0] != g[AT];
+        g[AT] = li(0x4C6F_0000);
+        if not_free {
+            g[AT] = g[AT] | 0x6164; // "Load"
+            let load = g[V0] == g[AT];
+            g[AT] = li(0x5253_0000);
+            if !load {
+                g[AT] = g[AT] | 0x6574; // "RSet"
+                if g[V0] != g[AT] {
+                    g[V0] = 0;
+                    g[RA] = lw(m, g[SP], 0x1C);
+                    g[SP] = addu(g[SP], 0x80);
+                    return;
+                }
+            }
+            call(imports::func_8003FD7C, m, ctx);
+            let g = &mut ctx.gpr;
+            g[V0] = 1;
+        } else {
+            sw(m, g[A0], 0x78, 0);
+            g[V0] = 1;
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[SP] = addu(g[SP], 0x80);
+}
+
+/// `func_8007B34C(m, r, g, b, a, t, w)` (start a `"Toss"` element,
+/// **guess**), `a`, `t` (a float) and `w` the stack arguments `[sp + 0x10]`,
+/// `+0x14`, `+0x18`: nothing if `a < 0x10` (signed); QUIRK: then `v0` is
+/// not set, whatever the caller had stays. Otherwise `e` =
+/// [`func_8003FBD4`]`("Toss")` (an element allocated from that pool);
+/// returns 0 if there is none. Else `[e + 0x6C] = [e + 0x68] = t`, `[e +
+/// 0x64] = w`, the bytes `e + 0x70..0x73 = r, g, b, a` (low bytes), `[e +
+/// 0x74]` = [`func_8000E8C4`]`(n)` with `n = [e + 0x78]` (read before the
+/// stores), the 4x4 at `e + 0x20` = `m` ([`func_800156DC`]), `n` (re-read)
+/// shown ([`func_800181BC`]`(n, 2, 3, 0x10, 2)` if nonzero), and returns
+/// 1.
+///
+/// Frame (`sp - 0x28`): `ra` at `+0x1C`, `a0`..`a3` spilled to their slots
+/// `+0x28..+0x34` (and read back sign-extended), `e` at `+0x24`, the
+/// callee's `op` at `+0x10`. Leaves `t6 = a` (the stack word), `at`, `v1 =
+/// e`, `f0 = t`, `t7`..`t2` the stores, `a0`..`a3` the last call's, and the
+/// callees' registers.
+///
+/// Domain: the callees'; the element's node tree in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007B34C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    g[T6] = lw(m, g[SP], 0x38);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x28, g[A0]);
+    g[AT] = slt(g[T6], 0x10);
+    sw(m, g[SP], 0x2C, g[A1]);
+    sw(m, g[SP], 0x30, g[A2]);
+    sw(m, g[SP], 0x34, g[A3]);
+    // QUIRK: with a < 0x10, v0 is left as the caller had it.
+    if g[AT] == 0 {
+        g[A0] = li(0x546F_7373); // "Toss"
+        call(imports::func_8003FBD4, m, ctx);
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        g[V1] = g[V0];
+        if g[V0] != 0 {
+            f[0].set_u32l(lw(m, g[SP], 0x3C) as u32);
+            g[A0] = lw(m, g[V1], 0x78);
+            sw(m, g[V1], 0x6C, u64::from(f[0].u32l()));
+            sw(m, g[V1], 0x68, u64::from(f[0].u32l()));
+            g[T7] = lw(m, g[SP], 0x40);
+            sw(m, g[V1], 0x64, g[T7]);
+            g[T8] = lw(m, g[SP], 0x2C);
+            sb(m, g[V1], 0x70, g[T8]);
+            g[T9] = lw(m, g[SP], 0x30);
+            sb(m, g[V1], 0x71, g[T9]);
+            g[T0] = lw(m, g[SP], 0x34);
+            sb(m, g[V1], 0x72, g[T0]);
+            g[T1] = lw(m, g[SP], 0x38);
+            sb(m, g[V1], 0x73, g[T1]);
+            sw(m, g[SP], 0x24, g[V1]);
+            call(imports::func_8000E8C4, m, ctx);
+            let g = &mut ctx.gpr;
+            g[V1] = lw(m, g[SP], 0x24);
+            sw(m, g[V1], 0x74, g[V0]);
+            g[A1] = lw(m, g[SP], 0x28);
+            g[A0] = addu(g[V1], 0x20);
+            call(imports::func_800156DC, m, ctx);
+            let g = &mut ctx.gpr;
+            g[V1] = lw(m, g[SP], 0x24);
+            g[A1] = 2;
+            g[A2] = 3;
+            g[A0] = lw(m, g[V1], 0x78);
+            g[A3] = 0x10;
+            g[T2] = 2;
+            if g[A0] != 0 {
+                sw(m, g[SP], 0x10, g[T2]);
+                call(imports::func_800181BC, m, ctx);
+            }
+            let g = &mut ctx.gpr;
+            g[V0] = 1;
+        } else {
+            g[V0] = 0;
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[SP] = addu(g[SP], 0x28);
 }
 
 /// `func_8007B41C(v)`: `[0x8011C8E0] = v`. Leaves `at = 0x80120000`.
@@ -25112,6 +25338,58 @@ pub unsafe extern "C" fn func_8007BB28(rdram: *mut u8, ctx: *mut RecompContext) 
     let g = &mut ctx.gpr;
     g[RA] = lw(m, g[SP], 0x14);
     g[SP] = addu(g[SP], 0x28);
+}
+
+/// `func_8007BDF4(e)` (shake the camera when a force passes 4, **guess**):
+/// if `4.0 < [e + 0x10]` (a float), the message `("Shak", 0.0, 0.0)` (three
+/// words in the frame at `+0x20`) goes to the `"cMan"` pools
+/// ([`func_8003FA24`]), then `[e + 0xC] &= !1` and `e` is freed
+/// ([`func_8003FD7C`]).
+///
+/// Frame (`sp - 0x30`): `ra` at `+0x14`, `e` spilled to `+0x30` (and read
+/// back) when the message goes. Leaves `at = 0x40800000` or -2, `f4 = 4.0`,
+/// `f6` the float, `a2 = e`, `t6 = "Shak"`, `a0 = "cMan"` (or `e`), `a1` the
+/// message, `t7`/`t8` the word, and the callees' registers.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007BDF4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x30i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    g[AT] = li(0x4080_0000);
+    f[4].set_u32l(g[AT] as u32);
+    f[6].set_u32l(lw(m, g[A0], 0x10) as u32);
+    g[A2] = g[A0];
+    g[T6] = li(0x5368_0000);
+    let strong = f[4].fl() < f[6].fl();
+    g[A0] = li(0x634D_0000);
+    g[T6] = g[T6] | 0x616B; // "Shak"
+    g[A0] = g[A0] | 0x616E; // "cMan"
+    g[A1] = addu(g[SP], 0x20);
+    if strong {
+        f[0].set_u32l(0);
+        sw(m, g[SP], 0x20, g[T6]);
+        sw(m, g[SP], 0x30, g[A2]);
+        sw(m, g[SP], 0x24, u64::from(f[0].u32l()));
+        sw(m, g[SP], 0x28, u64::from(f[0].u32l()));
+        call(imports::func_8003FA24, m, ctx);
+        let g = &mut ctx.gpr;
+        g[A0] = lw(m, g[SP], 0x30);
+        g[AT] = (-2i64) as u64;
+        g[T7] = lw(m, g[A0], 0xC);
+        g[T8] = g[T7] & g[AT];
+        sw(m, g[A0], 0xC, g[T8]);
+        call(imports::func_8003FD7C, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x30);
 }
 
 /// `func_8007C3BC(a0)`: empty, spills `a0` ([`spill_one`]).

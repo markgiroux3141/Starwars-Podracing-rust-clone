@@ -967,22 +967,22 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80079824,func_80079824,ours,4,,recomp,,,
 0x8007ACEC,func_8007ACEC,ours,7,,recomp,,,
 0x8007AFE0,func_8007AFE0,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
-0x8007AFE8,func_8007AFE8,ours,2,,recomp,,,
+0x8007AFE8,func_8007AFE8,ours,2,,rust_verified,unit_diff,high,"Toss element step: time -= frame time, or hide and free (game::misc)"
 0x8007B06C,func_8007B06C,ours,1,,rust_verified,unit_diff,high,"pulse effect frame (colour, scroll, scaled matrix) (game::misc)"
-0x8007B25C,func_8007B25C,ours,2,,recomp,,,
-0x8007B34C,func_8007B34C,ours,2,,recomp,,,
+0x8007B25C,func_8007B25C,ours,2,,rust_verified,unit_diff,high,Toss element messages (game::misc)
+0x8007B34C,func_8007B34C,ours,2,,rust_verified,unit_diff,high,start a Toss element (QUIRK v0 untouched for a < 0x10) (game::misc)
 0x8007B41C,func_8007B41C,ours,0,,rust_verified,unit_diff,high,[0x8011C8E0] = v (game::misc)
 0x8007B430,func_8007B430,ours,1,,rust_verified,unit_diff,high,first textured material of a node tree (self) (game::misc)
 0x8007B544,func_8007B544,ours,1,,rust_verified,unit_diff,high,set a node tree's animations (self) (game::misc)
-0x8007B6CC,func_8007B6CC,ours,2,,recomp,,,
-0x8007B744,func_8007B744,ours,2,,recomp,,,
+0x8007B6CC,func_8007B6CC,ours,2,,rust_verified,unit_diff,high,"object list: bit 28 set, time 0 (game::anim)"
+0x8007B744,func_8007B744,ours,2,,rust_verified,unit_diff,high,"object list: bit 28 cleared, time 0 (game::anim)"
 0x8007B7BC,func_8007B7BC,ours,0,anim,rust_verified,unit_diff,high,800736AC over list [0x8011C8F0 + 4i] (game::anim)
 0x8007B828,func_8007B828,ours,3,,recomp,,,
 0x8007B9E4,func_8007B9E4,ours,4,,recomp,,,
 0x8007BA9C,func_8007BA9C,ours,0,,rust_verified,unit_diff,high,record 0x58*i at 0x8011CB20 for x in 50-entry list; QUIRK one past (game::misc)
 0x8007BB28,func_8007BB28,ours,1,,rust_verified,unit_diff,high,transform node from a pool of 50; QUIRK T[50] (game::misc)
 0x8007BBEC,func_8007BBEC,ours,3,,recomp,,,
-0x8007BDF4,func_8007BDF4,ours,2,,recomp,,,
+0x8007BDF4,func_8007BDF4,ours,2,,rust_verified,unit_diff,high,"Shak message to cMan when the force passes 4, then free (game::misc)"
 0x8007BE68,func_8007BE68,ours,4,,recomp,,,
 0x8007C074,func_8007C074,ours,2,,recomp,,,
 0x8007C3BC,func_8007C3BC,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"

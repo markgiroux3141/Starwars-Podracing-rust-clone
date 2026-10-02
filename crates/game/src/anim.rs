@@ -1511,6 +1511,82 @@ fn any_done(m: &Mem, g: &mut [u64; 32], f: &mut [Fpr; 32], slot: usize, obj: usi
     }
 }
 
+/// `func_8007B6CC(i)` (set bit 28 on a list of animation objects and
+/// restart them, **guess**): with `L = [0x8011C8F0 + 4i]` (`i`'s low word,
+/// unbounded) a zero-terminated list of objects, for each object `o`:
+/// [`func_80006E50`]`(o, 0x10000000)` (`[o + 0x100] |= 1 << 28`), then
+/// [`func_80006E74`]`(o, 0.0)` (its track time 0; `o` re-read from the
+/// list). See [`anim_list_step`].
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007B6CC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    anim_list_step(&mut mem, ctx, imports::func_80006E50);
+}
+
+/// `func_8007B744(i)`: [`func_8007B6CC`] with [`func_80006E60`] (`[o +
+/// 0x100] &= !(1 << 28)`) for each object. See [`anim_list_step`].
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007B744(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    anim_list_step(&mut mem, ctx, imports::func_80006E60);
+}
+
+/// The body of [`func_8007B6CC`] and [`func_8007B744`]: `flag(o, 1 << 28)`
+/// and [`func_80006E74`]`(o, 0.0)` for each object of the list `[0x8011C8F0
+/// + 4 a0]`.
+///
+/// Frame (`sp - 0x28`): `f20` (64-bit) at `+0x10`, `s0` (the list cursor)
+/// at `+0x1C`, `s1` (`0x10000000`) at `+0x20`, `ra` at `+0x24`, restored
+/// (`s0`, `s1` sign-extended; `f20` holds 0.0 in its low half around the
+/// calls). Leaves `t6 = 4i`, `a2` = the list's terminating 0 (or its first
+/// word), and the callees' registers.
+///
+/// Domain: the callees'; the list's slot and objects in RDRAM.
+fn anim_list_step(m: &mut Mem, ctx: &mut RecompContext, flag: crate::recomp::RecompFn) {
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    sw(m, g[SP], 0x1C, g[S0]);
+    g[S0] = li(0x8012_0000);
+    g[T6] = sll(g[A0], 2);
+    g[S0] = addu(g[S0], g[T6]);
+    g[S0] = lw(m, g[S0], -0x3710);
+    sw(m, g[SP], 0x24, g[RA]);
+    sw(m, g[SP], 0x20, g[S1]);
+    sd(m, g[SP], 0x10, ctx.fpr[20].u64);
+    g[A2] = lw(m, g[S0], 0);
+    if g[A2] != 0 {
+        ctx.fpr[20].set_u32l(0);
+        g[S1] = li(0x1000_0000);
+        g[A0] = g[A2];
+        loop {
+            let g = &mut ctx.gpr;
+            g[A1] = g[S1];
+            call(flag, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A1] = s32(ctx.fpr[20].u32l());
+            g[A0] = lw(m, g[S0], 0);
+            call(imports::func_80006E74, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A2] = lw(m, g[S0], 4);
+            g[S0] = addu(g[S0], 4);
+            if g[A2] == 0 {
+                break;
+            }
+            g[A0] = g[A2];
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x24);
+    ctx.fpr[20].u64 = ld(m, g[SP], 0x10);
+    g[S0] = lw(m, g[SP], 0x1C);
+    g[S1] = lw(m, g[SP], 0x20);
+    g[SP] = addu(g[SP], 0x28);
+}
+
 /// `func_8007B7BC(i)`: [`func_800736AC`] over the list `[0x8011C8F0 + 4i]`
 /// (the index 32-bit).
 ///

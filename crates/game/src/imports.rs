@@ -182,6 +182,7 @@ recomp_imports! {
     func_8003F99C, // element callback
     func_8003FA24, // pool broadcast
     func_8003FB78, // pool count and base
+    func_8003FBD4, // allocate an element
     func_8003FD7C, // free an element
     func_8003FDCC, // nearest pool elements
     func_8004110C, // save a pose
