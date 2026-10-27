@@ -289,18 +289,18 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80016F0C,func_80016F0C,ours,2,,rust_verified,unit_diff,high,a 4x4's translation and three angles (acos) (game::math)
 0x8001723C,func_8001723C,ours,2,,rust_verified,unit_diff,high,rotation from three angles into a 4x4 (game::math)
 0x8001734C,func_8001734C,ours,2,,rust_verified,unit_diff,high,rotation from three angles into a packed 3x3 (game::math)
-0x8001745C,func_8001745C,ours,3,,recomp,,,
-0x800174B8,func_800174B8,ours,3,,recomp,,,
+0x8001745C,func_8001745C,ours,3,,rust_verified,unit_diff,high,"4x4 rotation from three angles, translation 0, [3][3] = 1 (game::math)"
+0x800174B8,func_800174B8,ours,3,,rust_verified,unit_diff,high,"4x4 from six floats (position, angles); v may overlap m (game::math)"
 0x80017520,func_80017520,ours,0,math,rust_verified,unit_diff,high,"4x4 scale matrix diag(x, y, z, 1) (game::math)"
 0x80017580,func_80017580,ours,0,math,rust_verified,unit_diff,high,"4x4 translation matrix, row 3 = (x, y, z, 1) (game::math)"
 0x800175E0,func_800175E0,ours,2,,rust_verified,unit_diff,high,rotation about a unit axis (game::math)
-0x80017824,func_80017824,ours,3,,recomp,,,
+0x80017824,func_80017824,ours,3,,rust_verified,unit_diff,high,"out = R(a about x,y,z) * b, R in the frame (game::math)"
 0x80017874,func_80017874,ours,0,math,rust_verified,unit_diff,high,4x4 identity (game::math)
-0x800178C4,func_800178C4,ours,3,,recomp,,,
+0x800178C4,func_800178C4,ours,3,,rust_verified,unit_diff,high,"out = b * R(a about x,y,z), R in the frame (game::math)"
 0x80017918,func_80017918,ours,0,math,rust_verified,unit_diff,high,"out = m (5th arg) with rows 0..2 times sx, sy, sz (game::math)"
 0x800179EC,func_800179EC,ours,2,,rust_verified,unit_diff,high,a triangle's plane (game::math)
 0x80017AC0,func_80017AC0,ours,2,,rust_verified,unit_diff,high,a plane from a normal and a point (game::math)
-0x80017B34,func_80017B34,ours,3,,recomp,,,
+0x80017B34,func_80017B34,ours,3,,rust_verified,unit_diff,high,"node packed 3x3 (+0x1C) from angles, flags +0xC |= 3 (game::misc)"
 0x80017B7C,func_80017B7C,ours,0,,rust_verified,unit_diff,high,"node translation +0x40..+0x48 = (x, y, z); flags halfword +0xC |= 3 (game::misc)"
 0x80017BA8,func_80017BA8,ours,0,,rust_verified,unit_diff,high,node 3x4 transform +0x1C..+0x48 = 4x4 m's first three columns; flags |= 3 (game::misc)
 0x80017C18,func_80017C18,ours,0,,rust_verified,unit_diff,high,"4x4 m = node 3x4 transform with column 3 = (0,0,0,1) (game::misc)"
@@ -330,7 +330,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80017F0C,func_80017F0C,ours,0,,rust_verified,unit_diff,high,[o] &= ~bits (game::misc)
 0x80017F20,func_80017F20,ours,0,,rust_verified,unit_diff,high,returns 4 (game::misc)
 0x80017F28,func_80017F28,ours,0,,rust_verified,unit_diff,high,"0x80120DF0 + 0x170k for 0 <= k < 4, else 0 (game::misc)"
-0x80017F64,func_80017F64,ours,3,,recomp,,,
+0x80017F64,func_80017F64,ours,3,,rust_verified,unit_diff,high,node world matrix (+0xB0) to translation t and angles r; QUIRK latent stale third angle (game::misc)
 0x80017FD0,func_80017FD0,ours,1,,rust_verified,unit_diff,high,"node world matrix: copy m to o+0xB0, o+0x70 = (o+0x30) * m (game::misc)"
 0x80018084,func_80018084,ours,0,,rust_verified,unit_diff,high,float a2 to +0x148/+0x14C/+0x150 for k = 2/3/5 (64-bit) (game::misc)
 0x800180C8,func_800180C8,ours,0,,rust_verified,unit_diff,high,"float +0x148/+0x14C/+0x150 for k = 2/3/5, else -1.0 (game::misc)"
@@ -401,9 +401,9 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8002C780,func_8002C780,ours,1,,rust_verified,unit_diff,high,"HUD panel: two levels += ±s*dt clamped [0,254], records AF AE B2 B1 B4 (B3 B0 if enabled); FCR31 idiom (game::misc)"
 0x8002CC28,func_8002CC28,ours,1,,rust_verified,unit_diff,high,"HUD panel 2: levels 3/4, records AB AA A8 A7 AD (A9 AC if enabled); FCR31 idiom (game::misc)"
 0x8002D048,func_8002D048,ours,10,,recomp,,,
-0x8002D4C4,func_8002D4C4,ours,3,,recomp,,,
+0x8002D4C4,func_8002D4C4,ours,3,,rust_verified,unit_diff,high,"menu sound at volume byte/255, pitch/keep by jump table on id 0x4B..0x57 (game::misc)"
 0x8002D598,track_name,ours,0,,rust_verified,unit_diff,high,"address of track name (25), else 0 (jump table) (game::misc)"
-0x8002D6EC,func_8002D6EC,ours,3,,recomp,,,
+0x8002D6EC,func_8002D6EC,ours,3,,rust_verified,unit_diff,high,"fit selected part record, trade in the fitted one (money, swap, stats preview) (game::misc)"
 0x8002D968,func_8002D968,ours,0,,rust_verified,unit_diff,high,"bit 14 of [0x8009B7D8] and first 3 bytes of a, b equal (game::misc)"
 0x8002D9D0,func_8002D9D0,ours,0,,rust_verified,unit_diff,high,"4 if (s8)a < 3 and (u8)b < 6, else 3 (game::misc)"
 0x8002DA0C,func_8002DA0C,ours,1,,rust_verified,unit_diff,high,"1 if D9D0(k,c)==3 and (table s16 >> 2c) % 4 == 0, else bit c+1 of byte clear for k<3 (game::misc)"

@@ -34,6 +34,7 @@ recomp_imports! {
     func_80007F5C, // handle length
     func_80008718, // special sound id
     func_80008760, // sound request
+    func_80008B14, // sound request if audible
     func_8000A44C, // record init
     func_8000A920, // record or global on/off
     func_8000AA04, // record +0/+2 halfwords
@@ -103,8 +104,12 @@ recomp_imports! {
     func_80016CAC, // point x 4x4
     func_80016D78, // vec4 set
     func_80016DD8, // vec4 x 4x4
+    func_80016F0C, // 4x4 to translation and angles
+    func_8001723C, // rotation from three angles (4x4)
+    func_8001734C, // rotation from three angles (3x3)
     func_80017520, // 4x4 scale
     func_80017580, // 4x4 translation
+    func_800175E0, // rotation about an axis
     func_80017874, // 4x4 identity
     func_80017918, // 4x4 rows scaled
     func_80017B7C, // node translation set
@@ -129,6 +134,7 @@ recomp_imports! {
     func_800183A8, // [o + 4] (second)
     func_80018450, // empty (two arguments)
     func_80029A3C, // profile record reset
+    func_80029C24, // part prices and affordability
     func_8002D968, // three bytes equal (bit 14)
     func_8002D9D0, // 4 or 3
     func_8002DAD0, // unlock bit
@@ -195,6 +201,8 @@ recomp_imports! {
     func_8004110C, // save a pose
     func_8004E488, // mask bits set/clear
     func_8005058C, // camera transition start
+    func_80051994, // swap two player table words
+    func_800519C0, // racer stats with a part changed
     func_80051FF4, // first zero of four words
     func_80052134, // progress figure
     func_800521C0, // progress figure

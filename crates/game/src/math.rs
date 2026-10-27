@@ -3721,6 +3721,97 @@ pub unsafe extern "C" fn func_8001734C(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x40);
 }
 
+/// `func_8001745C(m, a, b, c)` (a 4x4 rotation from three angles): the
+/// translation row `m + 0x30..0x38` and the fourth column (`+0xC`, `+0x1C`,
+/// `+0x2C`) set to 0.0 and `[3][3]` (`+0x3C`) to 1.0, in that order, then
+/// the upper 3x3 by [`func_8001723C`]`(m, a, b, c)` (the floats in
+/// `a1`..`a3`, passed on as they came).
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`; `c` spilled to its home slot
+/// `+0x24` and re-read into `a3` for the call. Leaves `a1`, `a2`
+/// sign-extended from their low words (through `f12`, `f14`), and the
+/// callee's registers.
+///
+/// Domain: the callee's (finite angles); `m` not overlapping the frames.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8001745C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    f[0].set_u32l(0);
+    sw(m, g[SP], 0x14, g[RA]);
+    sw(m, g[SP], 0x24, g[A3]);
+    g[AT] = li(0x3F80_0000);
+    f[12].set_u32l(g[A1] as u32);
+    f[14].set_u32l(g[A2] as u32);
+    f[4].set_u32l(g[AT] as u32);
+    for off in [0x30, 0x34, 0x38, 0xC, 0x1C, 0x2C] {
+        sw(m, g[A0], off, u64::from(f[0].u32l()));
+    }
+    g[A1] = s32(f[12].u32l());
+    g[A2] = s32(f[14].u32l());
+    sw(m, g[A0], 0x3C, u64::from(f[4].u32l()));
+    g[A3] = lw(m, g[SP], 0x24);
+    call(imports::func_8001723C, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
+}
+
+/// `func_800174B8(m, v)` (a 4x4 from a position and three angles): `v`
+/// holds six floats, the translation `v[0..3]` and the angles `v[3..6]`.
+/// Each of `v[0]`, `v[1]` is loaded just before its store to `m + 0x30`,
+/// `+0x34`; then `v[2]` is loaded, the fourth column (`+0xC`, `+0x1C`,
+/// `+0x2C`) set to 0.0, `[3][3]` (`+0x3C`) to 1.0 and `v[2]` stored at
+/// `+0x38`; then the angle words `v[5]`, `v[4]`, `v[3]` are read (in that
+/// order, after the stores) into `a3`, `a2`, `a1` for [`func_8001723C`]`(m,
+/// v[3], v[4], v[5])`, the upper 3x3. Bits are copied; `v` may overlap `m`.
+///
+/// Frame (`sp - 0x20`): `ra` at `+0x1C`, `s0` at `+0x18` (`s0 = v` across
+/// the call, then restored sign-extended from its low word). Leaves the
+/// callee's registers.
+///
+/// Domain: the callee's (finite angles); `m` and `v` not overlapping the
+/// frames.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800174B8(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x18, g[S0]);
+    f[4].set_u32l(lw(m, g[A1], 0) as u32);
+    f[0].set_u32l(0);
+    g[AT] = li(0x3F80_0000);
+    sw(m, g[A0], 0x30, u64::from(f[4].u32l()));
+    f[6].set_u32l(lw(m, g[A1], 4) as u32);
+    f[10].set_u32l(g[AT] as u32);
+    g[S0] = g[A1];
+    sw(m, g[A0], 0x34, u64::from(f[6].u32l()));
+    f[8].set_u32l(lw(m, g[A1], 8) as u32);
+    sw(m, g[A0], 0xC, u64::from(f[0].u32l()));
+    sw(m, g[A0], 0x1C, u64::from(f[0].u32l()));
+    sw(m, g[A0], 0x2C, u64::from(f[0].u32l()));
+    sw(m, g[A0], 0x3C, u64::from(f[10].u32l()));
+    sw(m, g[A0], 0x38, u64::from(f[8].u32l()));
+    g[A3] = lw(m, g[S0], 0x14);
+    g[A2] = lw(m, g[S0], 0x10);
+    g[A1] = lw(m, g[A1], 0xC);
+    call(imports::func_8001723C, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x20);
+}
+
 /// `func_80017520(m, x, y, z)` (4x4 scale matrix): `m` = diag(`x`, `y`, `z`,
 /// 1) with the floats in `a1`, `a2`, `a3` (`z` through its spill `[sp +
 /// 0xC]`), row-major. Stores zeros at `+4..+0x24` (off the diagonal), `x`,
@@ -3991,6 +4082,50 @@ pub unsafe extern "C" fn func_800175E0(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x70);
 }
 
+/// `func_80017824(out, a, x, y, z, b)` (a matrix rotated about an axis,
+/// rotation first): `R` = [`func_800175E0`]`(R, a, x, y, z)` in the frame,
+/// then `out = R * b` ([`func_80015724`]`(out, R, b)`). The floats `a`,
+/// `x`, `y` are in `a1`..`a3` (passed on as they came), `z` and the matrix
+/// `b` are the stack arguments `sp + 0x10`, `+0x14`.
+///
+/// Frame (`sp - 0x60`): `ra` at `+0x1C`; `R` at `+0x20..+0x5F`; `z` copied
+/// to `+0x10` as the callee's stack argument; `out` spilled to its home
+/// slot `+0x60` and re-read, `y` to `+0x6C`. Leaves `a1`, `a2`
+/// sign-extended from their low words before the first call, then the
+/// callees' registers.
+///
+/// Domain: the callees' (a finite angle, a usable axis, products and sums
+/// not NaN); `out` and `b` not overlapping the frames (`out` may be `b`).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80017824(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x60i64) as u64);
+    f[12].set_u32l(g[A1] as u32);
+    f[14].set_u32l(g[A2] as u32);
+    f[4].set_u32l(lw(m, g[SP], 0x70) as u32);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x60, g[A0]);
+    g[A1] = s32(f[12].u32l());
+    g[A2] = s32(f[14].u32l());
+    sw(m, g[SP], 0x6C, g[A3]);
+    g[A0] = addu(g[SP], 0x20);
+    sw(m, g[SP], 0x10, u64::from(f[4].u32l()));
+    call(imports::func_800175E0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = lw(m, g[SP], 0x60);
+    g[A1] = addu(g[SP], 0x20);
+    g[A2] = lw(m, g[SP], 0x74);
+    call(imports::func_80015724, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[SP] = addu(g[SP], 0x60);
+}
+
 /// `func_80017874(m)` (4x4 identity): the twelve off-diagonal words = 0.0,
 /// then the four diagonal ones = 1.0.
 ///
@@ -4022,6 +4157,51 @@ pub unsafe extern "C" fn func_80017874(rdram: *mut u8, ctx: *mut RecompContext) 
     sw(m, g[A0], 0x14, u64::from(f[0].u32l()));
     sw(m, g[A0], 0x28, u64::from(f[0].u32l()));
     sw(m, g[A0], 0x3C, u64::from(f[0].u32l()));
+}
+
+/// `func_800178C4(out, b, a, x, y, z)` (a matrix rotated about an axis,
+/// rotation last): `R` = [`func_800175E0`]`(R, a, x, y, z)` in the frame,
+/// then `out = b * R` ([`func_80015724`]`(out, b, R)`). The floats `a`, `x`
+/// are in `a2`, `a3`, and `y`, `z` are the stack arguments `sp + 0x10`,
+/// `+0x14`.
+///
+/// Frame (`sp - 0x60`): `ra` at `+0x1C`; `R` at `+0x20..+0x5F`; `z` copied
+/// to `+0x10` as the callee's stack argument (`y` goes in `a3`); `out` and
+/// `b` spilled to their home slots `+0x60`, `+0x64` and re-read. Leaves
+/// `a1`, `a2` (`a`, `x`) sign-extended from their low words before the
+/// first call, then the callees' registers.
+///
+/// Domain: the callees' (a finite angle, a usable axis, products and sums
+/// not NaN); `out` and `b` not overlapping the frames (`out` may be `b`).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800178C4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x60i64) as u64);
+    f[12].set_u32l(g[A2] as u32);
+    f[14].set_u32l(g[A3] as u32);
+    f[4].set_u32l(lw(m, g[SP], 0x74) as u32);
+    sw(m, g[SP], 0x64, g[A1]);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x60, g[A0]);
+    g[A1] = s32(f[12].u32l());
+    g[A2] = s32(f[14].u32l());
+    g[A0] = addu(g[SP], 0x20);
+    g[A3] = lw(m, g[SP], 0x70);
+    sw(m, g[SP], 0x10, u64::from(f[4].u32l()));
+    call(imports::func_800175E0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = lw(m, g[SP], 0x60);
+    g[A1] = lw(m, g[SP], 0x64);
+    g[A2] = addu(g[SP], 0x20);
+    call(imports::func_80015724, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[SP] = addu(g[SP], 0x60);
 }
 
 /// `func_80017918(out, sx, sy, sz, m)` (row-scaled 4x4 matrix): `out` = `m`
