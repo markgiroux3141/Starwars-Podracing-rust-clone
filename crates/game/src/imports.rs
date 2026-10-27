@@ -11,7 +11,10 @@ use crate::recomp::recomp_imports;
 recomp_imports! {
     func_800005B4, // point in triangle
     func_8000097C, // collision record step
+    func_80000B00, // nearest point of a triangle's edges
+    func_80000D80, // line meets plane
     func_80001D34, // ray_plane
+    func_80001E80, // ray against triangle
     func_8000550C, // matrix stack reset
     func_800059A8, // matrix stack top
     func_80005B80, // object table clear
@@ -112,6 +115,7 @@ recomp_imports! {
     func_800175E0, // rotation about an axis
     func_80017874, // 4x4 identity
     func_80017918, // 4x4 rows scaled
+    func_800179EC, // triangle plane
     func_80017B7C, // node translation set
     func_80017BA8, // 4x4 to node transform
     func_80017C18, // node transform to 4x4

@@ -12,7 +12,8 @@
 
 use crate::imports;
 pub use crate::misc::TRACKED;
-use crate::recomp::{addu, call, enter, ld, lh, li, lw, reg::*, s32, sd, sh, sll, subu, sw, RecompContext};
+use crate::recomp::{addu, call, enter, fpu, ld, lh, lhu, li, lw, multu, reg::*, s32, sd, sh, sll, sltu, sra, subu, sw, Fpr, RecompContext};
+use n64mem::Mem;
 
 /// The query's mode (s16): 3 when [`func_80004000`] set up a plane pair, 2
 /// when the direction isn't transformed back ([`func_80003B44`]).
@@ -206,6 +207,389 @@ pub unsafe extern "C" fn func_80000B00(rdram: *mut u8, ctx: *mut RecompContext) 
     g[S1] = lw(m, g[SP], 0x24);
     g[S2] = lw(m, g[SP], 0x28);
     g[SP] = addu(g[SP], 0x88);
+}
+
+/// `func_80000E94(p, a, b, c, q, t, r)` (a point against a triangle clipped
+/// to the query's slab, **guess**): `q`, the float `t` and `r` are stack
+/// arguments. The slab is the plane pair of [`func_80004000`]: `n` at
+/// `0x800AE948`, `hi = [0x800AE954]`, `lo = [0x800AE958]`, and a point's
+/// height is `n.z*x.z + (x.x*n.x + x.y*n.y)` (in that order, not fused).
+/// - If `lo < h(p) < hi`: [`func_8000097C`](crate::misc::func_8000097C)`(_,
+///   q, p, r)` with `t`, and nothing else.
+/// - Otherwise each corner gets a class, -1 if `h < lo`, else 2 if `hi < h`,
+///   else 0, and the sum of the three picks the case (a jump table at
+///   `0x800A80FC`, by `sum + 3`). The corners are taken in the cyclic order
+///   `a, b, c`; "next" and "previous" below are in that order. `X(u, v, w)`
+///   is [`func_80000D80`](crate::math::func_80000D80)`(out, u, v, n, w)`, the
+///   line from `u` through `v` meeting `n . x = w`, into a frame point, and
+///   `T(x, y, z)` is [`func_80000B00`]`(p, x, y, z, q, r)`.
+///   - Sums -3, 6 (all below, all above; 5 can't happen): nothing.
+///   - -2, 4 (one corner `i` inside, the others below, resp. above; `w = lo`,
+///     resp. `hi`): `T(i, X(i, next, w), X(i, prev, w))`.
+///   - -1, 2 (one corner `o` outside, below, resp. above): with `P = X(o,
+///     next, w)`, `Q = X(o, prev, w)`: `T(P, next, Q)`, `T(Q, next, prev)`.
+///   - 1 (one corner `i` inside, one below, one above): `A = X(next, prev,
+///     hi)`, `B = X(next, prev, lo)`, `I` a copy of `i`, and `C = X(i, prev,
+///     hi)`, `D = X(i, next, lo)` if `next` is below (else `C = X(i, next,
+///     hi)`, `D = X(i, prev, lo)`): `T(A, C, I)`, `T(A, I, B)`, `T(I, D, B)`.
+///   - 0, 3 (two corners on one side, the odd one `o` on the other; `o` is
+///     `c` if its class differs from both others', else `b` if `b`'s
+///     differs from `c`'s, else `a`): `A = X(o, next, hi)`, `B = X(o, prev,
+///     hi)`, `C = X(o, prev, lo)`, `D = X(o, next, lo)`: `T(A, B, C)`, `T(A,
+///     C, D)`. QUIRK (**guess**: unintended): a triangle wholly inside the
+///     slab (classes 0, 0, 0) also sums to 0 and takes this case with `o =
+///     a`, so the points are where the lines `a b` and `a c` meet the two
+///     planes, outside the triangle in general.
+///
+/// Frame (`sp - 0xA8`): `ra`, `s3`..`s0` at `+0x2C..+0x1C`, restored
+/// sign-extended; `p` to its home slot `+0xA8` (re-read for each `T`), `q`,
+/// `r` re-read from `+0xB8`, `+0xC0`; `a.x`, `b.x`, `c.x` at `+0x38`,
+/// `+0x34`, `+0x30` (the copy `I` takes its `x` from there), `h(b)`, `h(c)`
+/// at `+0xA0`, `+0x9C`; the points `A`.. at `+0x88`, `+0x7C`, `+0x70`,
+/// `+0x64`, `+0x58` (`I` at `+0x70`); `w` spilled at `+0x54` around the
+/// first `X` of the one-corner cases; for sum 1 the class of `next` at
+/// `+0x9A` (`i = c`), `+0x98` (`a`) or `+0x96` (`b`) around two calls,
+/// re-read signed; outgoing `w`, or `q` and `r`, at `+0x10`, `+0x14`.
+/// `s0` holds `0x800AE948` for the `X`s, then `q`; `s1`..`s3` hold `a`,
+/// `b`, `c` (`s3` = `r` for the `T`s of sum 1, and of -1/2 with `o = c`).
+///
+/// Leaves: in the first case `a1 = q`, `a2 = p`, `a3 = r`, `f12 = t`, `f10
+/// = hi` and the callee's registers; with no call `v0`, `t0`, `v1` the
+/// classes, `t7`, `t8` the partial sums, `t9` the table entry's address,
+/// `at = 0x800B0000 + 4 (sum + 3)`, `f0 = hi`, `f2`, `f12`, `f0`'s `n`
+/// overwritten as the heights left them; otherwise the last callee's and
+/// the case's registers.
+///
+/// Domain: canonical pointers to 12 bytes not overlapping the frame or
+/// what the callees write; no NaN operand of the heights' products and
+/// sums (`n` and the corners; `p` always); the callees' domains: each `X`'s
+/// two corners distinct and its line not parallel to the planes (a zero
+/// `n . d` divides by zero, and the NaN or infinity reaches a guarded
+/// operation), and finite points for the `T`s.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80000E94(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    'done: {
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        g[SP] = addu(g[SP], (-0xA8i64) as u64);
+        sw(m, g[SP], 0x1C, g[S0]);
+        g[S0] = li(0x800A_E948);
+        sw(m, g[SP], 0x2C, g[RA]);
+        sw(m, g[SP], 0x28, g[S3]);
+        sw(m, g[SP], 0x24, g[S2]);
+        sw(m, g[SP], 0x20, g[S1]);
+        sw(m, g[SP], 0xA8, g[A0]);
+        // f14 = h(p); f2, f12, f0 = n; f18 = lo.
+        f[4].set_u32l(lw(m, g[A0], 0) as u32);
+        f[2].set_u32l(lw(m, g[S0], 0) as u32);
+        f[8].set_u32l(lw(m, g[A0], 4) as u32);
+        f[12].set_u32l(lw(m, g[S0], 4) as u32);
+        f[6].set_fl(f[4].fl() * f[2].fl());
+        f[0].set_u32l(lw(m, g[S0], 8) as u32);
+        g[AT] = li(0x800B_0000);
+        f[10].set_fl(f[8].fl() * f[12].fl());
+        f[8].set_u32l(lw(m, g[A0], 8) as u32);
+        f[18].set_u32l(lw(m, g[AT], -0x16A8) as u32);
+        g[S1] = g[A1];
+        g[S2] = g[A2];
+        g[S3] = g[A3];
+        g[AT] = li(0x800B_0000);
+        f[4].set_fl(f[6].fl() + f[10].fl());
+        f[6].set_fl(f[0].fl() * f[8].fl());
+        f[14].set_fl(f[6].fl() + f[4].fl());
+        if f[18].fl() < f[14].fl() {
+            f[10].set_u32l(lw(m, g[AT], -0x16AC) as u32);
+            g[A1] = lw(m, g[SP], 0xB8);
+            g[A2] = g[A0];
+            g[A3] = lw(m, g[SP], 0xC0);
+            if f[14].fl() < f[10].fl() {
+                // p inside the slab.
+                f[12].set_u32l(lw(m, g[SP], 0xBC) as u32);
+                call(imports::func_8000097C, m, ctx);
+                break 'done;
+            }
+        }
+        // The corners' heights: f16 = h(a), h(b) at +0xA0 (f8, f10), h(c)
+        // at +0x9C (f4, f6); f14 = hi.
+        f[8].set_u32l(lw(m, g[S1], 0) as u32);
+        g[AT] = li(0x800B_0000);
+        g[V0] = 0;
+        sw(m, g[SP], 0x38, u64::from(f[8].u32l()));
+        f[6].set_u32l(lw(m, g[SP], 0x38) as u32);
+        f[10].set_u32l(lw(m, g[S1], 4) as u32);
+        g[T0] = 0;
+        f[4].set_fl(f[6].fl() * f[2].fl());
+        g[V1] = 0;
+        f[14].set_u32l(lw(m, g[AT], -0x16AC) as u32);
+        f[8].set_fl(f[10].fl() * f[12].fl());
+        f[10].set_u32l(lw(m, g[S1], 8) as u32);
+        f[6].set_fl(f[4].fl() + f[8].fl());
+        f[4].set_fl(f[0].fl() * f[10].fl());
+        f[8].set_u32l(lw(m, g[S2], 0) as u32);
+        sw(m, g[SP], 0x34, u64::from(f[8].u32l()));
+        f[10].set_u32l(lw(m, g[SP], 0x34) as u32);
+        f[16].set_fl(f[4].fl() + f[6].fl());
+        f[4].set_fl(f[10].fl() * f[2].fl());
+        f[6].set_u32l(lw(m, g[S2], 4) as u32);
+        f[8].set_fl(f[6].fl() * f[12].fl());
+        f[6].set_u32l(lw(m, g[S2], 8) as u32);
+        f[10].set_fl(f[4].fl() + f[8].fl());
+        f[4].set_fl(f[0].fl() * f[6].fl());
+        f[8].set_fl(f[4].fl() + f[10].fl());
+        sw(m, g[SP], 0xA0, u64::from(f[8].u32l()));
+        f[6].set_u32l(lw(m, g[S3], 0) as u32);
+        sw(m, g[SP], 0x30, u64::from(f[6].u32l()));
+        f[4].set_u32l(lw(m, g[SP], 0x30) as u32);
+        f[8].set_u32l(lw(m, g[S3], 4) as u32);
+        f[10].set_fl(f[4].fl() * f[2].fl());
+        f[6].set_fl(f[8].fl() * f[12].fl());
+        f[8].set_u32l(lw(m, g[S3], 8) as u32);
+        f[4].set_fl(f[10].fl() + f[6].fl());
+        f[10].set_fl(f[0].fl() * f[8].fl());
+        f[8].set_u32l(lw(m, g[SP], 0xA0) as u32);
+        f[6].set_fl(f[10].fl() + f[4].fl());
+        f[10].set_u32l(lw(m, g[SP], 0xA0) as u32);
+        sw(m, g[SP], 0x9C, u64::from(f[6].u32l()));
+        f[4].set_u32l(lw(m, g[SP], 0x9C) as u32);
+        // The classes v0 (a), t0 (b), v1 (c) and their sum.
+        if f[16].fl() < f[18].fl() {
+            g[V0] = u64::MAX;
+        } else if f[14].fl() < f[16].fl() {
+            g[V0] = 2;
+        }
+        f[6].set_u32l(lw(m, g[SP], 0x9C) as u32);
+        if f[8].fl() < f[18].fl() {
+            g[T0] = u64::MAX;
+        } else if f[14].fl() < f[10].fl() {
+            g[T0] = 2;
+        }
+        g[T7] = addu(g[V0], g[T0]);
+        if f[4].fl() < f[18].fl() {
+            g[V1] = u64::MAX;
+        } else if f[14].fl() < f[6].fl() {
+            g[V1] = 2;
+        }
+        g[T8] = addu(g[T7], g[V1]);
+        g[T9] = addu(g[T8], 3);
+        g[AT] = sltu(g[T9], 0xA);
+        f[0].set_u32l(f[14].u32l());
+        if g[AT] == 0 {
+            break 'done;
+        }
+        g[T9] = sll(g[T9], 2);
+        g[AT] = li(0x800B_0000);
+        let jr_addend_8000107C = g[T9];
+        g[AT] = addu(g[AT], g[T9]);
+        g[T9] = addu(g[AT], (-0x7F04i64) as u64);
+        match jr_addend_8000107C >> 2 {
+            0 | 8 | 9 => {}
+            1 => {
+                f[0].set_u32l(f[18].u32l());
+                e94_one_inside(m, ctx);
+            }
+            7 => e94_one_inside(m, ctx),
+            2 => {
+                f[0].set_u32l(f[18].u32l());
+                e94_one_outside(m, ctx);
+            }
+            5 => e94_one_outside(m, ctx),
+            4 => e94_straddle(m, ctx),
+            3 | 6 => e94_two_sides(m, ctx),
+            _ => {
+                // Unreachable (the sltiu above); the C falls into case 2.
+                imports::runtime::switch_error(c"func_80000E94".as_ptr(), 0x8000_107C, 0x800A_80FC);
+                ctx.fpr[0].set_u32l(ctx.fpr[18].u32l());
+                e94_one_outside(m, ctx);
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x2C);
+    g[S0] = lw(m, g[SP], 0x1C);
+    g[S1] = lw(m, g[SP], 0x20);
+    g[S2] = lw(m, g[SP], 0x24);
+    g[S3] = lw(m, g[SP], 0x28);
+    g[SP] = addu(g[SP], 0xA8);
+}
+
+/// [`func_80000E94`]'s query words: `hi` and `lo` from `0x800B0000`.
+const E94_HI: i32 = -0x16AC;
+const E94_LO: i32 = -0x16A8;
+
+/// One of [`func_80000E94`]'s `X`s with `w` loaded from the query (`k` is
+/// [`E94_HI`] or [`E94_LO`]) into `f[fr]`: `func_80000D80(sp + out, g[u],
+/// g[v], s0, w)`.
+fn e94_x(m: &mut Mem, ctx: &mut RecompContext, fr: usize, k: i32, out: u64, u: usize, v: usize) {
+    let g = &mut ctx.gpr;
+    g[AT] = li(0x800B_0000);
+    ctx.fpr[fr].set_u32l(lw(m, g[AT], k) as u32);
+    g[A0] = addu(g[SP], out);
+    g[A1] = g[u];
+    g[A2] = g[v];
+    g[A3] = g[S0];
+    sw(m, g[SP], 0x10, u64::from(ctx.fpr[fr].u32l()));
+    call(imports::func_80000D80, m, ctx);
+}
+
+/// The first `X` of a case, `w` from `f[fr]` (spilled to `+0x54` too if
+/// `spill`): `func_80000D80(sp + 0x88, g[u], g[v], s0, w)`.
+fn e94_x_first(m: &mut Mem, ctx: &mut RecompContext, fr: usize, spill: bool, u: usize, v: usize) {
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x88);
+    g[A1] = g[u];
+    g[A2] = g[v];
+    g[A3] = g[S0];
+    sw(m, g[SP], 0x10, u64::from(ctx.fpr[fr].u32l()));
+    if spill {
+        sw(m, g[SP], 0x54, u64::from(ctx.fpr[fr].u32l()));
+    }
+    call(imports::func_80000D80, m, ctx);
+}
+
+/// The one-corner cases' two `X`s with `w` in `f0`: `+0x88` on the line
+/// `u v`, `+0x7C` on `u x`.
+fn e94_x_pair(m: &mut Mem, ctx: &mut RecompContext, u: usize, v: usize, x: usize) {
+    e94_x_first(m, ctx, 0, true, u, v);
+    let g = &mut ctx.gpr;
+    ctx.fpr[0].set_u32l(lw(m, g[SP], 0x54) as u32);
+    g[A0] = addu(g[SP], 0x7C);
+    g[A1] = g[u];
+    g[A2] = g[x];
+    g[A3] = g[S0];
+    sw(m, g[SP], 0x10, u64::from(ctx.fpr[0].u32l()));
+    call(imports::func_80000D80, m, ctx);
+}
+
+/// A `T`: `r` re-read into `g[r]` if `load`, then `func_80000B00(p, x, y,
+/// z, s0, g[r])` with `p` re-read.
+fn e94_t(m: &mut Mem, ctx: &mut RecompContext, r: usize, load: bool, x: u64, y: u64, z: u64) {
+    let g = &mut ctx.gpr;
+    if load {
+        g[r] = lw(m, g[SP], 0xC0);
+    }
+    g[A0] = lw(m, g[SP], 0xA8);
+    g[A1] = x;
+    g[A2] = y;
+    g[A3] = z;
+    sw(m, g[SP], 0x10, g[S0]);
+    sw(m, g[SP], 0x14, g[r]);
+    call(imports::func_80000B00, m, ctx);
+}
+
+/// Sums -2 and 4 (`L_8000121C`), `w` in `f0`.
+fn e94_one_inside(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    // (inside, next, prev, r's register)
+    let (i, next, prev, r) = if g[V0] != 0 {
+        if g[T0] != 0 {
+            (S3, S1, S2, T7)
+        } else {
+            (S2, S3, S1, T6)
+        }
+    } else {
+        (S1, S2, S3, T5)
+    };
+    e94_x_pair(m, ctx, i, next, prev);
+    let g = &mut ctx.gpr;
+    g[S0] = lw(m, g[SP], 0xB8);
+    let (sp, gi) = (g[SP], g[i]);
+    e94_t(m, ctx, r, true, gi, addu(sp, 0x88), addu(sp, 0x7C));
+}
+
+/// Sums -1 and 2 (`L_80001088`), `w` in `f0`.
+fn e94_one_outside(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    // (outside, next, prev, r's registers: `None` keeps the first)
+    let (o, next, prev, r1, r2) = if g[V0] == 0 {
+        if g[T0] == 0 {
+            (S3, S1, S2, S3, None)
+        } else {
+            (S2, S3, S1, T3, Some(T4))
+        }
+    } else {
+        (S1, S2, S3, T1, Some(T2))
+    };
+    e94_x_pair(m, ctx, o, next, prev);
+    let g = &mut ctx.gpr;
+    g[S0] = lw(m, g[SP], 0xB8);
+    let (sp, gn, gp) = (g[SP], g[next], g[prev]);
+    e94_t(m, ctx, r1, true, addu(sp, 0x88), gn, addu(sp, 0x7C));
+    e94_t(m, ctx, r2.unwrap_or(r1), r2.is_some(), addu(sp, 0x7C), gn, gp);
+}
+
+/// Sum 1 (`L_80001350`): one corner inside, one below, one above.
+fn e94_straddle(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    // I's x from the frame copy, then (inside, next, prev, the class of
+    // next, its frame slot).
+    ctx.fpr[8].set_u32l(lw(m, g[SP], 0x38) as u32);
+    let (i, next, prev, cls, slot) = if g[V0] != 0 {
+        ctx.fpr[8].set_u32l(lw(m, g[SP], 0x30) as u32);
+        if g[T0] != 0 {
+            (S3, S1, S2, V0, 0x9A)
+        } else {
+            ctx.fpr[8].set_u32l(lw(m, g[SP], 0x34) as u32);
+            (S2, S3, S1, V1, 0x96)
+        }
+    } else {
+        (S1, S2, S3, T0, 0x98)
+    };
+    let f = &mut ctx.fpr;
+    sw(m, g[SP], 0x70, u64::from(f[8].u32l()));
+    f[10].set_u32l(lw(m, g[i], 4) as u32);
+    sw(m, g[SP], 0x74, u64::from(f[10].u32l()));
+    f[4].set_u32l(lw(m, g[i], 8) as u32);
+    sh(m, g[SP], slot, g[cls]);
+    // The C stores w (+0x10) between these two; the words are distinct.
+    sw(m, g[SP], 0x78, u64::from(f[4].u32l()));
+    // A (w = hi from f14), B.
+    e94_x_first(m, ctx, 14, false, next, prev);
+    e94_x(m, ctx, 6, E94_LO, 0x58, next, prev);
+    let g = &mut ctx.gpr;
+    g[cls] = lh(m, g[SP], slot);
+    g[AT] = 2;
+    if g[cls] != g[AT] {
+        e94_x(m, ctx, 4, E94_HI, 0x7C, i, prev);
+        e94_x(m, ctx, 6, E94_LO, 0x64, i, next);
+    } else {
+        e94_x(m, ctx, 8, E94_HI, 0x7C, i, next);
+        e94_x(m, ctx, 10, E94_LO, 0x64, i, prev);
+    }
+    let g = &mut ctx.gpr;
+    g[S0] = lw(m, g[SP], 0xB8);
+    let sp = g[SP];
+    e94_t(m, ctx, S3, true, addu(sp, 0x88), addu(sp, 0x7C), addu(sp, 0x70));
+    e94_t(m, ctx, S3, false, addu(sp, 0x88), addu(sp, 0x70), addu(sp, 0x58));
+    e94_t(m, ctx, S3, false, addu(sp, 0x70), addu(sp, 0x64), addu(sp, 0x58));
+}
+
+/// Sums 0 and 3 (`L_80001684`): the odd corner `o` on one side, the others
+/// on the other (or all inside).
+fn e94_two_sides(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    // (odd, next, prev, the FPRs of the three loaded w's)
+    let (o, next, prev, fr) = if g[T0] != g[V1] {
+        if g[V1] != g[V0] {
+            (S3, S1, S2, [4, 6, 8])
+        } else {
+            (S2, S3, S1, [6, 8, 10])
+        }
+    } else {
+        (S1, S2, S3, [8, 10, 4])
+    };
+    e94_x_first(m, ctx, 14, false, o, next);
+    e94_x(m, ctx, fr[0], E94_HI, 0x7C, o, prev);
+    e94_x(m, ctx, fr[1], E94_LO, 0x70, o, prev);
+    e94_x(m, ctx, fr[2], E94_LO, 0x64, o, next);
+    let g = &mut ctx.gpr;
+    g[S0] = lw(m, g[SP], 0xB8);
+    let sp = g[SP];
+    e94_t(m, ctx, T8, true, addu(sp, 0x88), addu(sp, 0x7C), addu(sp, 0x70));
+    e94_t(m, ctx, T9, true, addu(sp, 0x88), addu(sp, 0x70), addu(sp, 0x64));
 }
 
 /// `func_80001E80(plane, a, b, c, ray)` (the query's ray against a
@@ -406,6 +790,329 @@ pub unsafe extern "C" fn func_80001E80(rdram: *mut u8, ctx: *mut RecompContext) 
     g[S1] = lw(m, g[SP], 0x2C);
     g[S2] = lw(m, g[SP], 0x30);
     g[SP] = addu(g[SP], 0x78);
+}
+
+/// `func_800020D8(verts, mode, idx)` (an indexed mesh face against the
+/// query's box and ray, **guess**): `verts` holds s16 triples (6 bytes
+/// each), `idx` u16 indices, `mode` an s16 (from `a1`'s low half). Corner
+/// `k` is `verts + 6 idx[k]` (each index re-read, times 6 by `multu`), its
+/// halfwords converted to floats at `sp + 0x28 + 12k` (corners 0..2, and 3
+/// if `mode == 2`). With the box `min` at `0x800AE928`, `max` at
+/// `0x800AE918`, it returns if all corners have `x < min.x`, or all
+/// `max.x < x`, then the same for `y`, then `z` (each test stops at the
+/// first corner that fails it). Otherwise, with `ray` = `0x800AE8E8`:
+/// - `mode == 2` (a quad): [`func_800179EC`](crate::math::func_800179EC)`(pl,
+///   c0, c1, c3)`, [`func_80001E80`]`(pl, c0, c1, c3, ray)`, then the same
+///   for `(c1, c2, c3)`;
+/// - `mode == 1`: the triangle `(c0, c2, c1)`, otherwise `(c0, c1, c2)`.
+///
+/// `pl` is the frame's `+0x58` (`n`, `d`).
+///
+/// Frame (`sp - 0x68`): `ra` at `+0x1C`, restored sign-extended; `a1` to
+/// its home slot `+0x6C`; the corners at `+0x28..+0x57`; `ray` as the
+/// stack argument `+0x10`. Leaves `v0` = max, `v1` = min (the box
+/// addresses), `at` = 2 or 1, `t0`..`t9` from the
+/// conversions (the last four hold corner 2's z, or corner 3's), `f4`..
+/// `f18` the converted values and the box tests' loads, `f0` the last
+/// bound loaded, `f2` corner 0's coordinate of the last axis tested; with
+/// a call, the callees' registers, `a0`..`a3` the last call's arguments
+/// and `t6`..`t9` = `ray` for the calls' stack argument.
+///
+/// Domain: canonical pointers (the indices any u16, the vertices they
+/// reach readable); the box and the corners are only compared (NaN
+/// allowed); the callees' domains (the ray against the converted corners'
+/// plane).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800020D8(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    'done: {
+        let g = &mut ctx.gpr;
+        g[SP] = addu(g[SP], (-0x68i64) as u64);
+        sw(m, g[SP], 0x1C, g[RA]);
+        sw(m, g[SP], 0x6C, g[A1]);
+        g[V0] = 6;
+        g[T6] = sll(g[A1], 16);
+        g[A1] = sra(g[T6], 16);
+        g[AT] = 2;
+        g[V1] = li(0x800A_E928);
+        for j in 0..9 {
+            idx_corner(m, ctx, j);
+        }
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        let sp = g[SP];
+        f[2].set_u32l(lw(m, sp, 0x28) as u32);
+        if g[A1] != g[AT] {
+            // A triangle; v1 = min, v0 = max.
+            f[0].set_u32l(lw(m, g[V1], 0) as u32);
+            g[V0] = li(0x800A_E918);
+            if beyond(m, f, sp, true, 2, &[(6, 0x34), (8, 0x40)], None) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V0], 0) as u32);
+            if beyond(m, f, sp, false, 2, &[(10, 0x34), (16, 0x40)], Some(0x2C)) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V1], 4) as u32);
+            if beyond(m, f, sp, true, 2, &[(18, 0x38), (4, 0x44)], None) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V0], 4) as u32);
+            if beyond(m, f, sp, false, 2, &[(6, 0x38), (8, 0x44)], Some(0x30)) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V1], 8) as u32);
+            if beyond(m, f, sp, true, 2, &[(10, 0x3C), (16, 0x48)], None) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V0], 8) as u32);
+            g[AT] = 1;
+            if beyond(m, f, sp, false, 2, &[(18, 0x3C), (4, 0x48)], None) {
+                break 'done;
+            }
+            let (b, c, ray) = if g[A1] != g[AT] { (0x34, 0x40, T9) } else { (0x40, 0x34, T8) };
+            face(m, ctx, ray, 0x28, b, c);
+        } else {
+            // A quad: corner 3, then the tests over four corners.
+            for j in 9..12 {
+                idx_corner(m, ctx, j);
+            }
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            g[V1] = li(0x800A_E928);
+            f[0].set_u32l(lw(m, g[V1], 0) as u32);
+            f[2].set_u32l(lw(m, sp, 0x28) as u32);
+            f[4].set_u32l(lw(m, sp, 0x28) as u32);
+            g[V0] = li(0x800A_E918);
+            if beyond(m, f, sp, true, 4, &[(6, 0x34), (8, 0x40), (10, 0x4C)], None) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V0], 0) as u32);
+            if beyond(m, f, sp, false, 2, &[(16, 0x34), (18, 0x40), (4, 0x4C)], Some(0x2C)) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V1], 4) as u32);
+            if beyond(m, f, sp, true, 2, &[(6, 0x38), (8, 0x44), (10, 0x50)], None) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V0], 4) as u32);
+            if beyond(m, f, sp, false, 2, &[(16, 0x38), (18, 0x44), (4, 0x50)], Some(0x30)) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V1], 8) as u32);
+            if beyond(m, f, sp, true, 2, &[(6, 0x3C), (8, 0x48), (10, 0x54)], None) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V0], 8) as u32);
+            g[A0] = addu(sp, 0x58);
+            g[A1] = addu(sp, 0x28);
+            g[A2] = addu(sp, 0x34);
+            if beyond(m, f, sp, false, 2, &[(16, 0x3C), (18, 0x48), (4, 0x54)], None) {
+                break 'done;
+            }
+            face(m, ctx, T6, 0x28, 0x34, 0x4C);
+            face(m, ctx, T7, 0x34, 0x40, 0x4C);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[SP] = addu(g[SP], 0x68);
+}
+
+/// The temporaries the conversions of [`func_800020D8`] and
+/// [`func_800026BC`] rotate through, from `t8`.
+const MESH_TEMPS: [usize; 10] = [T8, T9, T0, T1, T2, T3, T4, T5, T6, T7];
+
+/// [`func_800020D8`]'s conversion `j` (corner `j / 3`, component `j % 3`):
+/// the index re-read and times 6 (`v0`), the halfword converted through
+/// the FPR pair `j % 3` picks, to `sp + 0x28 + 4j`.
+fn idx_corner(m: &mut Mem, ctx: &mut RecompContext, j: usize) {
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    let [a, b, c, d] = [0, 1, 2, 3].map(|i| MESH_TEMPS[(4 * j + i) % 10]);
+    let (k, comp) = ((j / 3) as i32, (j % 3) as i32);
+    let (fi, fo) = [(4, 6), (8, 10), (16, 18)][j % 3];
+    g[a] = lhu(m, g[A2], 2 * k);
+    let (lo, _) = multu(g[a], g[V0]);
+    g[b] = lo;
+    g[c] = addu(g[A0], g[b]);
+    g[d] = lh(m, g[c], 2 * comp);
+    f[fi].set_u32l(g[d] as u32);
+    f[fo].set_fl(fpu::cvt_s_w(f[fi].u32l(), fpu::NEAREST));
+    sw(m, g[SP], 0x28 + 4 * j as i32, u64::from(f[fo].u32l()));
+}
+
+/// One box test of [`func_800020D8`] and [`func_800026BC`], the bound in
+/// `f0`: whether every corner is beyond it (`x < f0` if `below`, else `f0
+/// < x`). Corner 0 is in `f[c0]`; the others are loaded from `sp + off`
+/// into `f[r]` one ahead of their test, as the C interleaves them, and
+/// with `reload` `f2` gets the next axis's corner 0 after the first test.
+fn beyond(m: &Mem, f: &mut [Fpr; 32], sp: u64, below: bool, c0: usize, cs: &[(usize, i32)], reload: Option<i32>) -> bool {
+    let cmp = |x: f32, b: f32| if below { x < b } else { b < x };
+    f[cs[0].0].set_u32l(lw(m, sp, cs[0].1) as u32);
+    let mut c = cmp(f[c0].fl(), f[0].fl());
+    if let Some(o) = reload {
+        f[2].set_u32l(lw(m, sp, o) as u32);
+    }
+    for j in 0..cs.len() {
+        if !c {
+            return false;
+        }
+        c = cmp(f[cs[j].0].fl(), f[0].fl());
+        if let Some(&(r, o)) = cs.get(j + 1) {
+            f[r].set_u32l(lw(m, sp, o) as u32);
+        }
+    }
+    c
+}
+
+/// A face of [`func_800020D8`] and [`func_800026BC`]: the plane of the
+/// frame corners at `sp + a`, `+ b`, `+ c` into `sp + 0x58`
+/// ([`func_800179EC`](crate::math::func_800179EC)), then the ray
+/// `0x800AE8E8` (through `g[ray]` to the stack argument) against it
+/// ([`func_80001E80`]).
+fn face(m: &mut Mem, ctx: &mut RecompContext, ray: usize, a: u64, b: u64, c: u64) {
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x58);
+    g[A1] = addu(g[SP], a);
+    g[A2] = addu(g[SP], b);
+    g[A3] = addu(g[SP], c);
+    call(imports::func_800179EC, m, ctx);
+    let g = &mut ctx.gpr;
+    g[ray] = li(0x800A_E8E8);
+    sw(m, g[SP], 0x10, g[ray]);
+    g[A0] = addu(g[SP], 0x58);
+    g[A1] = addu(g[SP], a);
+    g[A2] = addu(g[SP], b);
+    g[A3] = addu(g[SP], c);
+    call(imports::func_80001E80, m, ctx);
+}
+
+/// `func_800026BC(verts, mode)` (a mesh face with inline vertices against
+/// the query's box and ray, **guess**): [`func_800020D8`] with the corners
+/// read in place, 4 s16 triples at `verts` (12 halfwords, corner 3 only
+/// for `mode == 2`), each converted to `sp + 0x28 + 4j`. The box tests,
+/// the faces, the frame and the domain are the same.
+///
+/// Leaves `v0` = min (`0x800AE928`), `v1` = max (`0x800AE918`), `at`, the
+/// conversion temporaries (one per halfword, `t8`, `t9`, `t0`.. in turn),
+/// FPRs as [`func_800020D8`], and with a call the callees' registers and
+/// `t0`..`t3` = `ray`.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800026BC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    'done: {
+        let g = &mut ctx.gpr;
+        g[SP] = addu(g[SP], (-0x68i64) as u64);
+        sw(m, g[SP], 0x1C, g[RA]);
+        sw(m, g[SP], 0x6C, g[A1]);
+        g[T6] = sll(g[A1], 16);
+        g[A1] = sra(g[T6], 16);
+        g[AT] = 2;
+        g[V0] = li(0x800B_0000);
+        g[V0] = addu(g[V0], (-0x16D8i64) as u64);
+        for j in 0..9 {
+            inline_corner(m, ctx, j);
+        }
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        let sp = g[SP];
+        f[2].set_u32l(lw(m, sp, 0x28) as u32);
+        if g[A1] != g[AT] {
+            // A triangle; v0 = min, v1 = max.
+            f[0].set_u32l(lw(m, g[V0], 0) as u32);
+            g[V1] = li(0x800A_E918);
+            if beyond(m, f, sp, true, 2, &[(6, 0x34), (8, 0x40)], None) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V1], 0) as u32);
+            if beyond(m, f, sp, false, 2, &[(10, 0x34), (16, 0x40)], Some(0x2C)) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V0], 4) as u32);
+            if beyond(m, f, sp, true, 2, &[(18, 0x38), (4, 0x44)], None) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V1], 4) as u32);
+            if beyond(m, f, sp, false, 2, &[(6, 0x38), (8, 0x44)], Some(0x30)) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V0], 8) as u32);
+            if beyond(m, f, sp, true, 2, &[(10, 0x3C), (16, 0x48)], None) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V1], 8) as u32);
+            g[AT] = 1;
+            if beyond(m, f, sp, false, 2, &[(18, 0x3C), (4, 0x48)], None) {
+                break 'done;
+            }
+            let (b, c, ray) = if g[A1] != g[AT] { (0x34, 0x40, T3) } else { (0x40, 0x34, T2) };
+            face(m, ctx, ray, 0x28, b, c);
+        } else {
+            // A quad: corner 3, then the tests over four corners.
+            for j in 9..12 {
+                inline_corner(m, ctx, j);
+            }
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            g[V0] = li(0x800A_E928);
+            f[0].set_u32l(lw(m, g[V0], 0) as u32);
+            g[V1] = li(0x800B_0000);
+            f[4].set_u32l(lw(m, sp, 0x28) as u32);
+            g[V1] = addu(g[V1], (-0x16E8i64) as u64);
+            f[2].set_u32l(lw(m, sp, 0x28) as u32);
+            if beyond(m, f, sp, true, 4, &[(6, 0x34), (8, 0x40), (10, 0x4C)], None) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V1], 0) as u32);
+            if beyond(m, f, sp, false, 2, &[(16, 0x34), (18, 0x40), (4, 0x4C)], Some(0x2C)) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V0], 4) as u32);
+            if beyond(m, f, sp, true, 2, &[(6, 0x38), (8, 0x44), (10, 0x50)], None) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V1], 4) as u32);
+            if beyond(m, f, sp, false, 2, &[(16, 0x38), (18, 0x44), (4, 0x50)], Some(0x30)) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V0], 8) as u32);
+            if beyond(m, f, sp, true, 2, &[(6, 0x3C), (8, 0x48), (10, 0x54)], None) {
+                break 'done;
+            }
+            f[0].set_u32l(lw(m, g[V1], 8) as u32);
+            g[A0] = addu(sp, 0x58);
+            g[A1] = addu(sp, 0x28);
+            g[A2] = addu(sp, 0x34);
+            if beyond(m, f, sp, false, 2, &[(16, 0x3C), (18, 0x48), (4, 0x54)], None) {
+                break 'done;
+            }
+            face(m, ctx, T0, 0x28, 0x34, 0x4C);
+            face(m, ctx, T1, 0x34, 0x40, 0x4C);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[SP] = addu(g[SP], 0x68);
+}
+
+/// [`func_800026BC`]'s conversion `j`: halfword `j` of `verts` through a
+/// temporary and the FPR pair `j % 3` picks, to `sp + 0x28 + 4j`.
+fn inline_corner(m: &mut Mem, ctx: &mut RecompContext, j: usize) {
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    let t = MESH_TEMPS[j % 10];
+    let (fi, fo) = [(4, 6), (8, 10), (16, 18)][j % 3];
+    g[t] = lh(m, g[A0], 2 * j as i32);
+    f[fi].set_u32l(g[t] as u32);
+    f[fo].set_fl(fpu::cvt_s_w(f[fi].u32l(), fpu::NEAREST));
+    sw(m, g[SP], 0x28 + 4 * j as i32, u64::from(f[fo].u32l()));
 }
 
 /// `func_800038E8(flags, pout, p, nout, n)` (query into model space,

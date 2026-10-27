@@ -11,12 +11,12 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8000097C,func_8000097C,ours,0,,rust_verified,unit_diff,high,record time/pos/dir at 0x800AE8B0 unless T-E < t and d.S >= d.r (d = p-q) (game::misc)
 0x80000B00,func_80000B00,ours,1,,rust_verified,unit_diff,high,"nearest of three edge points (func_80081A2C) to q, offered to func_8000097C if D <= T (game::collide)"
 0x80000D80,func_80000D80,ours,2,,rust_verified,unit_diff,high,line through two points meets a plane (game::math)
-0x80000E94,func_80000E94,ours,3,,recomp,,,
+0x80000E94,func_80000E94,ours,3,,rust_verified,unit_diff,high,point against a triangle clipped to the query slab (guess); depth3_80000E94.rs (game::collide)
 0x80001864,func_80001864,ours,4,,recomp,,,
 0x80001D34,func_80001D34,ours,0,math,rust_verified,unit_diff,high,"ray/plane hit t in f0 or -1.0; |n.v| band [-1e-4,1e-4] in double; out = v*t + o (game::math)"
 0x80001E80,func_80001E80,ours,2,,rust_verified,unit_diff,high,the query's ray against a triangle (game::collide)
-0x800020D8,func_800020D8,ours,3,,recomp,,,
-0x800026BC,func_800026BC,ours,3,,recomp,,,
+0x800020D8,func_800020D8,ours,3,,rust_verified,unit_diff,high,indexed mesh face against the query box and ray (guess); depth3_80000E94.rs (game::collide)
+0x800026BC,func_800026BC,ours,3,,rust_verified,unit_diff,high,inline mesh face against the query box and ray (guess); depth3_80000E94.rs (game::collide)
 0x80002BD4,func_80002BD4,ours,0,,rust_verified,unit_diff,high,"0 if 4 points all beyond one face of box C=[0x800AE908] h=[0x800AE8E0], else 1 (game::misc)"
 0x80002E2C,func_80002E2C,ours,0,,rust_verified,unit_diff,high,as 80002BD4 for 3 points (game::misc)
 0x80002FFC,func_80002FFC,ours,5,,recomp,,,
