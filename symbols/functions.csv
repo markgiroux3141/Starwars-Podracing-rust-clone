@@ -560,7 +560,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800366DC,func_800366DC,ours,2,,rust_verified,unit_diff,high,reflection-mapping LookAt from the stack top and camera; two G_MOVEMEM lookat commands (game::render)
 0x80036A1C,func_80036A1C,ours,0,render,rust_verified,unit_diff,high,"box culling against the clip matrix at 0x80112E60 (0 culled, 1 visible, 2 all inside) (game::render)"
 0x80036F7C,func_80036F7C,ours,0,,rust_verified,unit_diff,high,"[0x800A3D30] = 0x800DB930, [0x800A3D38] = 0 (game::misc)"
-0x80036F98,func_80036F98,ours,3,,recomp,,,
+0x80036F98,func_80036F98,ours,3,,rust_verified,unit_diff,high,"a model's parts into the display list at [0x800A3D30] (geometry mode, LookAt slots, material state, texture, part lists) (game::render)"
 0x800374C4,func_800374C4,ours,4,,recomp,,,
 0x80037BF0,func_80037BF0,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
 0x80037BF8,func_80037BF8,ours,0,,rust_verified,unit_diff,high,"t[9+k] += p[k] - p . r column k (rotate about pivot, guess) (game::misc)"
@@ -614,7 +614,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8003A5D0,func_8003A5D0,ours,1,,rust_verified,unit_diff,high,"evaluate a segment: T x basis weights, 4 control points (type 0 or point/handles), position, up, tangent, second derivative by flags (game::spline)"
 0x8003ABA0,func_8003ABA0,ours,0,spline,rust_verified,unit_diff,high,"spline walker step, forward/backward, fork choice and path bits; do_break unreachable (game::spline)"
 0x8003AE64,func_8003AE64,ours,2,,rust_verified,unit_diff,high,"advance a spline walker by speed x frame time, step whole segments, clamp, evaluate (game::spline)"
-0x8003B02C,func_8003B02C,ours,3,,recomp,,,
+0x8003B02C,func_8003B02C,ours,3,,rust_verified,unit_diff,high,a spline walker's frame as a matrix (short tangents re-evaluated at 0.001/0.999) (game::spline)
 0x8003B184,func_8003B184,ours,4,,recomp,,,
 0x8003B1F0,func_8003B1F0,ours,4,,recomp,,,
 0x8003B250,func_8003B250,ours,0,spline,rust_verified,unit_diff,high,start spline walker at p (first successors) (game::spline)

@@ -955,6 +955,142 @@ pub unsafe extern "C" fn func_8003AE64(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x40);
 }
 
+/// `func_8003B02C(w, mat)` (a spline walker's frame as a matrix,
+/// **guess**: an object riding the spline): [`func_8003AE64`]`(w, o)`
+/// advances `w` and evaluates the position `P` (`o`), tangent `T` (`o +
+/// 0xC`) and up vector `U` (`o + 0x24`), with `o` in the frame. If
+/// `f64(|T|) < K` ([`func_800153C0`]; `K` the double at `0x800AAB00`), the
+/// tangent alone is evaluated again a little inside the segment:
+/// [`func_8003A5D0`]`([w], 2, t, w + 0x10, o)` with `t = 0.001` (`0x3A83126F`)
+/// if `[w + 8] < 0.5`, else `0.999` (`0x3F7FBE77`), passed as bits in `a2`.
+/// Then `S = T x U`, `V = S x T` ([`func_80015538`]), `S`, `V`, `T`
+/// normalised ([`func_800154D0`], in that order), and `mat` (16-byte rows)
+/// gets `0.0` at `+0xC`, `+0x1C`, `+0x2C` and `1.0` at `+0x3C`, rows 0, 1,
+/// 2 = `S`, `T`, `V` ([`func_80015694`]); row 3 is read into the frame
+/// ([`func_800156B8`], **guess**: a slip for a store, nothing uses it) and
+/// then set to `P`.
+///
+/// Frame (`sp - 0x80`): `s0` at `+0x1C`, `s1` (holding `mat`) at `+0x20`,
+/// `ra` at `+0x24`, restored sign-extended; `o` at `+0x28` (`P`), `+0x34`
+/// (`T`), `+0x4C` (`U`), the read row 3 at `+0x5C`, `S` at `+0x68`, `V` at
+/// `+0x74`; `o` passed on the stack at `+0x10` for the second evaluation.
+/// Holds `s0 = w`, then `S`'s address. Leaves `a0 = mat`, `a1 = 3`, `a2` =
+/// `P`'s address, `f2 = 0.0`, `f16 = 1.0`, `at = 0x3F800000`, and the
+/// callees' registers.
+///
+/// Domain: the callees' (no NaN in the walker's evaluation, the cross
+/// products or the normalisations); `|T|` not NaN (`cvt.d.s` is guarded);
+/// `[w + 8]` any (only compared); `mat` and `w` not overlapping the frame.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8003B02C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x80i64) as u64);
+    sw(m, g[SP], 0x20, g[S1]);
+    g[S1] = g[A1];
+    sw(m, g[SP], 0x24, g[RA]);
+    sw(m, g[SP], 0x1C, g[S0]);
+    g[S0] = g[A0];
+    g[A1] = addu(g[SP], 0x28);
+    call(imports::func_8003AE64, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x34);
+    call(imports::func_800153C0, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    // A tangent too short: evaluate it again just inside the segment.
+    g[AT] = li(0x800B_0000);
+    f[6].u64 = ld(m, g[AT], -0x5500);
+    f[4].set_d(f64::from(f[0].fl()));
+    let short = f[4].d() < f[6].d();
+    g[AT] = li(0x3F00_0000);
+    if short {
+        f[10].set_u32l(g[AT] as u32);
+        f[8].set_u32l(lw(m, g[S0], 8) as u32);
+        g[A2] = li(0x3F7F_0000);
+        g[T6] = addu(g[SP], 0x28);
+        let first_half = f[8].fl() < f[10].fl();
+        g[A2] = g[A2] | 0xBE77;
+        g[A1] = 2;
+        g[A3] = addu(g[S0], 0x10);
+        g[T7] = addu(g[SP], 0x28);
+        if first_half {
+            g[A0] = lw(m, g[S0], 0);
+            g[A2] = li(0x3A83_126F);
+            sw(m, g[SP], 0x10, g[T6]);
+            g[A1] = 2;
+            g[A3] = addu(g[S0], 0x10);
+        } else {
+            g[A0] = lw(m, g[S0], 0);
+            sw(m, g[SP], 0x10, g[T7]);
+        }
+        call(imports::func_8003A5D0, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    // S = T x U, V = S x T, all three normalised.
+    g[S0] = addu(g[SP], 0x68);
+    g[A0] = g[S0];
+    g[A1] = addu(g[SP], 0x34);
+    g[A2] = addu(g[SP], 0x4C);
+    call(imports::func_80015538, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x74);
+    g[A1] = g[S0];
+    g[A2] = addu(g[SP], 0x34);
+    call(imports::func_80015538, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = g[S0];
+    call(imports::func_800154D0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x74);
+    call(imports::func_800154D0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x34);
+    call(imports::func_800154D0, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    // The matrix: column 3 = (0, 0, 0, 1), rows S, T, V, then P.
+    f[2].set_u32l(0);
+    g[AT] = li(0x3F80_0000);
+    f[16].set_u32l(g[AT] as u32);
+    g[A0] = g[S1];
+    g[A1] = 0;
+    g[A2] = g[S0];
+    sw(m, g[S1], 0xC, u64::from(f[2].u32l()));
+    sw(m, g[S1], 0x1C, u64::from(f[2].u32l()));
+    sw(m, g[S1], 0x2C, u64::from(f[2].u32l()));
+    sw(m, g[S1], 0x3C, u64::from(f[16].u32l()));
+    call(imports::func_80015694, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = g[S1];
+    g[A1] = 1;
+    g[A2] = addu(g[SP], 0x34);
+    call(imports::func_80015694, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = g[S1];
+    g[A1] = 2;
+    g[A2] = addu(g[SP], 0x74);
+    call(imports::func_80015694, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = g[S1];
+    g[A1] = 3;
+    g[A2] = addu(g[SP], 0x5C);
+    call(imports::func_800156B8, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = g[S1];
+    g[A1] = 3;
+    g[A2] = addu(g[SP], 0x28);
+    call(imports::func_80015694, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x24);
+    g[S0] = lw(m, g[SP], 0x1C);
+    g[S1] = lw(m, g[SP], 0x20);
+    g[SP] = addu(g[SP], 0x80);
+}
+
 /// `func_8003B250(w, p)`: start the spline walker `w` ([`func_8003ABA0`]) at
 /// point `p`: all four indices `+0x10..+0x1C = p`, then `+0x14` = `p`'s
 /// first successor if it has any. With the spline flag (`[spline]`, `spline

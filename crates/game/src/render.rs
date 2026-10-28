@@ -3924,6 +3924,436 @@ fn write_direction(m: &mut Mem, g: &mut [u64; 32], base: usize, at: i32, dir: us
     }
 }
 
+/// `func_80036F98(model)` (a model's parts into a display list, **guess**):
+/// the list head [`DL2_HEAD`] is pointed at the list `L = [0x800A3D30]`
+/// for the duration (the old head kept in the frame and restored at the
+/// end), and `L` is stored at `model + 0x34`, or `+0x38` if `[0x800A3D60]
+/// != 0`. Then for each `i` from 0 while `i < [model + 0x14]` (signed,
+/// re-read after each part), with the part `e = [[model + 0x18] + 4i]` (the
+/// array pointer re-read for each part):
+/// 1. `E7000000, 0` (pipe sync) appended; `dl = [e + 0x30]` kept in the
+///    frame.
+/// 2. The geometry mode `g = [0x80112DD8]`; if `mat = [e]` is nonzero,
+///    bits of its flag word `[mat]` set or clear bits of `g`: bit 1 `0x10000`
+///    (fog), 0 `0x20000` (lighting), 2 `0x200000` (smooth shading), 3
+///    `0x400` (cull back), 6 `0x200` (cull front), 4 `0x40000` (texture
+///    generation), 5 `0x80000` (linear generation), in that order.
+/// 3. `g = `[`func_800358A0`]`(g)`.
+/// 4. Unless `[0x800A3D40] == 0` and `g == [0x80112DD8]` (64-bit compare
+///    with the sign-extended word): `D9FFFFFF, g & 0x2F0605` and
+///    `D9000000 | (!(!g & 0x2F0605) & 0xFFFFFF), 0` (`gSPGeometryMode`: set,
+///    then clear, the bits of mask `0x2F0605`).
+/// 5. If `g & 0xC0000` (texture generation): with `k = [0x800A3D38]`, if
+///    `k < 10` (signed): `[model + 0x1C] = k` (or `+0x20` if `[0x800A3D60]
+///    != 0`), [`func_800366DC`]`(0x80112C98 + 32 k)` (`k` re-read), `[model
+///    + 0x10] |= 0x80`, `[0x800A3D38] += 1` (re-read).
+/// 6. `[0x80112DD8] = g`; the 13 words (`0x34` bytes) at `[mat + 0xC]`, or
+///    at `0x800A3D68` if `mat` or that pointer is null, copied into the
+///    frame (`c`); [`func_8003594C`]`(c, [e])`; [`func_80035BF0`]`(c,
+///    [0x800A3D40])`; `c` copied to `0x80112DE0` (the state last sent).
+/// 7. If `[0x800A3D40] != 0`: `[0x80112E18] = -1`, `[0x80112E14] = 0xFF`.
+/// 8. Texture, with `mat = [e]` re-read: if bit 4 of the settings word
+///    `[0x800D697C]` is clear, `mat` nonzero and `t = [mat + 8]` nonzero:
+///    if `t != [0x80112E18]` or bit 14 of `[mat]` is set, `[0x80112E18] =
+///    t`, `E7000000, 0`, and [`func_80036314`]`([0x80112E18], h[mat + 4],
+///    h[mat + 6])` (`mat` re-read, the halfwords signed); otherwise only
+///    `E7000000, 0`. In every other case `[0x80112E18] = -1` and `D7000000,
+///    0` (texture off).
+/// 9. If `dl` (re-read from the frame) is nonzero: `DE000000, dl`.
+///
+/// Finally `DF000000, 0` (end of list) is appended, `[0x800A3D30]` = the
+/// head after it (the head itself stored there first), [`DL2_HEAD`] =
+/// the old head, and `[0x800A3D40] = 0`. Each command is appended by
+/// reading the head, storing it advanced by 8, then its words (in the
+/// code's order).
+///
+/// Frame (`sp - 0xC8`): `s0`..`s7`, `fp`, `ra` at `+0x18..+0x3C`, restored
+/// sign-extended; the old head at `+0x70`, `c` at `+0x7C..+0xB0`, `dl` at
+/// `+0xB8`. Holds `s0 = g`, `s1 = DL2_HEAD`, `s2 = e`, `s3 = model`, `s4 =
+/// c`, `s5 = 0x80112E18`, `s6 = 0x800A3D38`, `s7 = i`, `fp = 4i` across the
+/// calls. Leaves `a1 = 0x800A3D30`, `at = 0x800A0000`, `t2` = the old head,
+/// `t6`, `t7` the final head and the head past it, `t8 = 0xDF000000`, and
+/// (if a part ran) the last part's temporaries (`t5` = the count re-read,
+/// `t9`, `t4`, `t1`, `t3`, `v1`, `v0`, `t0`, `a0`..`a2` as its path left
+/// them) and the callees' registers.
+///
+/// Domain: canonical pointers, the list in RDRAM and not overlapping the
+/// model, its parts, materials, the globals or the frame; `k` small enough
+/// (a negative `k` puts the LookAt below `0x80112C98`); the callees'
+/// domains (no NaN in [`func_800366DC`]'s inputs, valid texture records
+/// for [`func_80036314`]).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80036F98(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0xC8i64) as u64);
+    g[A1] = li(0x800A_3D30);
+    sw(m, g[SP], 0x1C, g[S1]);
+    g[V0] = lw(m, g[A1], 0);
+    g[S1] = li(DL2_HEAD);
+    g[T6] = lw(m, g[S1], 0);
+    g[T7] = li(0x800A_0000);
+    sw(m, g[S1], 0, g[V0]);
+    g[T7] = lw(m, g[T7], 0x3D60);
+    sw(m, g[SP], 0x24, g[S3]);
+    g[S3] = g[A0];
+    sw(m, g[SP], 0x3C, g[RA]);
+    sw(m, g[SP], 0x38, g[FP]);
+    sw(m, g[SP], 0x34, g[S7]);
+    sw(m, g[SP], 0x30, g[S6]);
+    sw(m, g[SP], 0x2C, g[S5]);
+    sw(m, g[SP], 0x28, g[S4]);
+    sw(m, g[SP], 0x20, g[S2]);
+    sw(m, g[SP], 0x18, g[S0]);
+    sw(m, g[SP], 0x70, g[T6]);
+    if g[T7] == 0 {
+        sw(m, g[S3], 0x34, g[V0]);
+    } else {
+        sw(m, g[A0], 0x38, g[V0]);
+    }
+    g[T8] = lw(m, g[S3], 0x14);
+    g[S7] = 0;
+    g[FP] = 0;
+    g[S6] = li(0x800A_0000);
+    if (g[T8] as i64) > 0 {
+        g[S5] = li(0x8011_2E18);
+        g[S6] = addu(g[S6], 0x3D38);
+        g[S4] = addu(g[SP], 0x7C);
+        g[T9] = lw(m, g[S3], 0x18);
+        loop {
+            let g = &mut ctx.gpr;
+            // 1. Pipe sync; the part's display list kept in the frame.
+            g[V1] = lw(m, g[S1], 0);
+            g[T4] = li(0xE700_0000);
+            g[T1] = addu(g[T9], g[FP]);
+            g[S2] = lw(m, g[T1], 0);
+            g[T3] = addu(g[V1], 8);
+            g[S0] = li(0x8011_0000);
+            g[T2] = lw(m, g[S2], 0x30);
+            sw(m, g[S1], 0, g[T3]);
+            sw(m, g[SP], 0xB8, g[T2]);
+            sw(m, g[V1], 4, 0);
+            sw(m, g[V1], 0, g[T4]);
+            // 2. The geometry mode from the material's flags.
+            g[V0] = lw(m, g[S2], 0);
+            g[S0] = lw(m, g[S0], 0x2DD8);
+            if g[V0] != 0 {
+                g[V1] = lw(m, g[V0], 0);
+                g[AT] = li(0xFFFE_FFFF);
+                g[T5] = g[V1] & 2;
+                g[T8] = g[V1] & 1;
+                if g[T5] == 0 {
+                    g[T7] = g[S0] & g[AT];
+                    g[S0] = g[T7];
+                } else {
+                    g[AT] = li(0x1_0000);
+                    g[T6] = g[S0] | g[AT];
+                    g[S0] = g[T6];
+                }
+                g[T2] = g[V1] & 4;
+                if g[T8] == 0 {
+                    g[AT] = li(0xFFFD_FFFF);
+                    g[T1] = g[S0] & g[AT];
+                    g[S0] = g[T1];
+                } else {
+                    g[AT] = li(0x2_0000);
+                    g[T9] = g[S0] | g[AT];
+                    g[S0] = g[T9];
+                }
+                g[T5] = g[V1] & 8;
+                if g[T2] == 0 {
+                    g[AT] = li(0xFFDF_FFFF);
+                    g[T4] = g[S0] & g[AT];
+                    g[S0] = g[T4];
+                } else {
+                    g[AT] = li(0x20_0000);
+                    g[T3] = g[S0] | g[AT];
+                    g[S0] = g[T3];
+                }
+                g[T8] = g[V1] & 0x40;
+                if g[T5] == 0 {
+                    g[AT] = (-0x401i64) as u64;
+                    g[T7] = g[S0] & g[AT];
+                    g[S0] = g[T7];
+                } else {
+                    g[T6] = g[S0] | 0x400;
+                    g[S0] = g[T6];
+                }
+                g[T2] = g[V1] & 0x10;
+                if g[T8] == 0 {
+                    g[AT] = (-0x201i64) as u64;
+                    g[T1] = g[S0] & g[AT];
+                    g[S0] = g[T1];
+                } else {
+                    g[T9] = g[S0] | 0x200;
+                    g[S0] = g[T9];
+                }
+                g[T5] = g[V1] & 0x20;
+                if g[T2] == 0 {
+                    g[AT] = li(0xFFFB_FFFF);
+                    g[T4] = g[S0] & g[AT];
+                    g[S0] = g[T4];
+                } else {
+                    g[AT] = li(0x4_0000);
+                    g[T3] = g[S0] | g[AT];
+                    g[S0] = g[T3];
+                }
+                g[AT] = li(0xFFF7_0000);
+                if g[T5] == 0 {
+                    g[AT] = g[AT] | 0xFFFF;
+                    g[T7] = g[S0] & g[AT];
+                    g[S0] = g[T7];
+                } else {
+                    g[AT] = li(0x8_0000);
+                    g[T6] = g[S0] | g[AT];
+                    g[S0] = g[T6];
+                }
+            }
+            // 3, 4. The settings' adjustment; gSPGeometryMode unless
+            // unchanged and not forced.
+            g[A0] = g[S0];
+            call(imports::func_800358A0, m, ctx);
+            let g = &mut ctx.gpr;
+            g[T8] = li(0x800A_0000);
+            g[T8] = lw(m, g[T8], 0x3D40);
+            g[S0] = g[V0];
+            g[T9] = li(0x8011_0000);
+            g[A2] = li(0x2F_0000);
+            let unchanged = g[T8] == 0 && {
+                g[T9] = lw(m, g[T9], 0x2DD8);
+                g[V0] == g[T9]
+            };
+            if !unchanged {
+                g[V1] = lw(m, g[S1], 0);
+                g[A2] = g[A2] | 0x605;
+                g[T2] = li(0xD9FF_0000);
+                g[T1] = addu(g[V1], 8);
+                sw(m, g[S1], 0, g[T1]);
+                g[T2] = g[T2] | 0xFFFF;
+                g[T3] = g[V0] & g[A2];
+                sw(m, g[V1], 4, g[T3]);
+                sw(m, g[V1], 0, g[T2]);
+                g[V1] = lw(m, g[S1], 0);
+                g[T5] = !g[V0];
+                g[T6] = g[T5] & g[A2];
+                g[AT] = li(0xFF_FFFF);
+                g[T7] = !g[T6];
+                g[T8] = g[T7] & g[AT];
+                g[T4] = addu(g[V1], 8);
+                sw(m, g[S1], 0, g[T4]);
+                g[AT] = li(0xD900_0000);
+                g[T9] = g[T8] | g[AT];
+                sw(m, g[V1], 0, g[T9]);
+                sw(m, g[V1], 4, 0);
+            }
+            g[AT] = li(0xC_0000);
+            // 5. Texture generation: the next LookAt slot.
+            g[T1] = g[V0] & g[AT];
+            if g[T1] != 0 {
+                g[V0] = lw(m, g[S6], 0);
+                g[T2] = li(0x800A_0000);
+                g[AT] = slt(g[V0], 0xA);
+                if g[AT] != 0 {
+                    g[T2] = lw(m, g[T2], 0x3D60);
+                    if g[T2] == 0 {
+                        sw(m, g[S3], 0x1C, g[V0]);
+                    } else {
+                        sw(m, g[S3], 0x20, g[V0]);
+                    }
+                    g[T3] = lw(m, g[S6], 0);
+                    g[T5] = li(0x8011_2C98);
+                    g[T4] = sll(g[T3], 5);
+                    g[A0] = addu(g[T4], g[T5]);
+                    call(imports::func_800366DC, m, ctx);
+                    let g = &mut ctx.gpr;
+                    g[T6] = lw(m, g[S3], 0x10);
+                    g[T7] = g[T6] | 0x80;
+                    sw(m, g[S3], 0x10, g[T7]);
+                    g[T8] = lw(m, g[S6], 0);
+                    g[T9] = addu(g[T8], 1);
+                    sw(m, g[S6], 0, g[T9]);
+                }
+            }
+            let g = &mut ctx.gpr;
+            // 6. The material copy, adjusted, sent, and kept as sent.
+            g[AT] = li(0x8011_0000);
+            sw(m, g[AT], 0x2DD8, g[S0]);
+            g[V0] = lw(m, g[S2], 0);
+            g[T1] = li(0x800A_3D68);
+            g[A0] = g[S4];
+            let mut own = false;
+            if g[V0] != 0 {
+                g[V1] = lw(m, g[V0], 0xC);
+                g[T8] = g[S4];
+                g[T7] = g[V1];
+                if g[V1] != 0 {
+                    g[T6] = addu(g[V1], 0x30);
+                    copy_0x34(m, g, T7, T8, T6);
+                    own = true;
+                }
+            }
+            if !own {
+                g[T4] = g[S4];
+                g[T3] = addu(g[T1], 0x30);
+                copy_0x34(m, g, T1, T4, T3);
+            }
+            g[A1] = lw(m, g[S2], 0);
+            call(imports::func_8003594C, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A1] = li(0x800A_0000);
+            g[A1] = lw(m, g[A1], 0x3D40);
+            g[A0] = g[S4];
+            call(imports::func_80035BF0, m, ctx);
+            let g = &mut ctx.gpr;
+            g[T9] = li(0x8011_2DE0);
+            g[T1] = g[S4];
+            g[T3] = addu(g[S4], 0x30);
+            copy_0x34(m, g, T1, T9, T3);
+            // 7. Forced: the texture and render mode caches invalidated.
+            g[T4] = li(0x800A_0000);
+            g[T5] = u64::MAX;
+            g[T4] = lw(m, g[T4], 0x3D40);
+            g[AT] = li(0x8011_0000);
+            g[T6] = 0xFF;
+            g[T7] = li(0x800D_0000);
+            if g[T4] != 0 {
+                sw(m, g[S5], 0, g[T5]);
+                sw(m, g[AT], 0x2E14, g[T6]);
+            }
+            // 8. The texture: loaded, kept (pipe sync only), or off.
+            g[T7] = lw(m, g[T7], 0x697C);
+            g[T8] = g[T7] & 0x10;
+            g[T7] = u64::MAX;
+            let mut tex = Texture::Off;
+            if g[T8] == 0 {
+                g[V0] = lw(m, g[S2], 0);
+                if g[V0] != 0 {
+                    g[T0] = lw(m, g[V0], 8);
+                    if g[T0] != 0 {
+                        g[T2] = lw(m, g[S5], 0);
+                        tex = Texture::Load;
+                        if g[T2] == g[T0] {
+                            g[T3] = lw(m, g[V0], 0);
+                            g[T1] = g[T3] & 0x4000;
+                            if g[T1] == 0 {
+                                tex = Texture::Keep;
+                            }
+                        }
+                    }
+                }
+            }
+            g[V1] = lw(m, g[S1], 0);
+            match tex {
+                Texture::Load => {
+                    sw(m, g[S5], 0, g[T0]);
+                    g[T4] = li(0xE700_0000);
+                    g[T9] = addu(g[V1], 8);
+                    sw(m, g[S1], 0, g[T9]);
+                    sw(m, g[V1], 4, 0);
+                    sw(m, g[V1], 0, g[T4]);
+                    g[V0] = lw(m, g[S2], 0);
+                    g[A0] = lw(m, g[S5], 0);
+                    g[A1] = lh(m, g[V0], 4);
+                    g[A2] = lh(m, g[V0], 6);
+                    call(imports::func_80036314, m, ctx);
+                }
+                Texture::Keep => {
+                    g[T6] = li(0xE700_0000);
+                    g[T5] = addu(g[V1], 8);
+                    sw(m, g[S1], 0, g[T5]);
+                    sw(m, g[V1], 4, 0);
+                    sw(m, g[V1], 0, g[T6]);
+                }
+                Texture::Off => {
+                    sw(m, g[S5], 0, g[T7]);
+                    g[T2] = li(0xD700_0000);
+                    g[T8] = addu(g[V1], 8);
+                    sw(m, g[S1], 0, g[T8]);
+                    sw(m, g[V1], 4, 0);
+                    sw(m, g[V1], 0, g[T2]);
+                }
+            }
+            let g = &mut ctx.gpr;
+            // 9. The part's own display list.
+            g[T3] = lw(m, g[SP], 0xB8);
+            if g[T3] != 0 {
+                g[V1] = lw(m, g[S1], 0);
+                g[T9] = li(0xDE00_0000);
+                g[T1] = addu(g[V1], 8);
+                sw(m, g[S1], 0, g[T1]);
+                sw(m, g[V1], 0, g[T9]);
+                g[T4] = lw(m, g[SP], 0xB8);
+                sw(m, g[V1], 4, g[T4]);
+            }
+            g[T5] = lw(m, g[S3], 0x14);
+            g[S7] = addu(g[S7], 1);
+            g[FP] = addu(g[FP], 4);
+            g[AT] = slt(g[S7], g[T5]);
+            if g[AT] == 0 {
+                break;
+            }
+            g[T9] = lw(m, g[S3], 0x18);
+        }
+        let g = &mut ctx.gpr;
+        g[A1] = li(0x800A_3D30);
+    }
+    let g = &mut ctx.gpr;
+    // End of list; the list's head kept, the old head back.
+    g[T6] = lw(m, g[S1], 0);
+    g[T8] = li(0xDF00_0000);
+    g[AT] = li(0x800A_0000);
+    sw(m, g[A1], 0, g[T6]);
+    g[T7] = addu(g[T6], 8);
+    sw(m, g[A1], 0, g[T7]);
+    sw(m, g[T6], 4, 0);
+    sw(m, g[T6], 0, g[T8]);
+    g[T2] = lw(m, g[SP], 0x70);
+    sw(m, g[S1], 0, g[T2]);
+    g[RA] = lw(m, g[SP], 0x3C);
+    g[FP] = lw(m, g[SP], 0x38);
+    g[S7] = lw(m, g[SP], 0x34);
+    g[S6] = lw(m, g[SP], 0x30);
+    g[S5] = lw(m, g[SP], 0x2C);
+    g[S4] = lw(m, g[SP], 0x28);
+    g[S3] = lw(m, g[SP], 0x24);
+    g[S2] = lw(m, g[SP], 0x20);
+    g[S1] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    sw(m, g[AT], 0x3D40, 0);
+    g[SP] = addu(g[SP], 0xC8);
+}
+
+/// [`func_80036F98`]'s texture step: which of its three paths runs.
+enum Texture {
+    Load,
+    Keep,
+    Off,
+}
+
+/// IDO's copy of a `0x34`-byte struct, three words at a time: `g[src]`,
+/// `g[dst]` advance by 12 until `g[src]` reaches `g[end]` (the caller sets
+/// it to `src + 0x30`), then the last word, all through `at`.
+fn copy_0x34(m: &mut Mem, g: &mut [u64; 32], src: usize, dst: usize, end: usize) {
+    loop {
+        g[AT] = lw(m, g[src], 0);
+        g[src] = addu(g[src], 0xC);
+        g[dst] = addu(g[dst], 0xC);
+        sw(m, g[dst], -0xC, g[AT]);
+        g[AT] = lw(m, g[src], -8);
+        sw(m, g[dst], -8, g[AT]);
+        g[AT] = lw(m, g[src], -4);
+        sw(m, g[dst], -4, g[AT]);
+        if g[src] == g[end] {
+            break;
+        }
+    }
+    g[AT] = lw(m, g[src], 0);
+    sw(m, g[dst], 0, g[AT]);
+}
+
 /// `func_80038950(dl)` (reset the render state into the display list whose
 /// head is the word `[dl]`, **guess**; [`func_80038C3C`] does the same for
 /// [`DL2_HEAD`]): the word `[0x80112DD8] = 0x00200405`; the 13 words at

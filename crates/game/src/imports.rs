@@ -101,6 +101,8 @@ recomp_imports! {
     func_80015538, // vec3 cross
     func_800155C0, // vec3 scale
     func_800155EC, // vec3 multiply-add
+    func_80015694, // matrix row set
+    func_800156B8, // matrix row get
     func_800156DC, // 4x4 copy
     func_80015724, // 4x4 product
     func_80015C30, // 4x4 product in place
@@ -175,8 +177,12 @@ recomp_imports! {
     func_800344F4, // 4x4 float to Mtx
     func_80034650, // 4x3 float to Mtx
     func_80034948, // matrices to the RSP
+    func_800358A0, // settings-adjusted geometry mode
+    func_8003594C, // material render flags
     func_80035BF0, // render state commands
     func_8003609C, // render mode switches
+    func_80036314, // material texture commands
+    func_800366DC, // reflection LookAt
     func_80038C3C, // render state reset
     func_80038D5C, // append the projection matrix
     func_80038DBC, // settings bit 6
@@ -190,6 +196,7 @@ recomp_imports! {
     func_8003A568, // spline walker point
     func_8003A5D0, // evaluate a spline segment
     func_8003ABA0, // spline walker step
+    func_8003AE64, // advance a spline walker
     func_8003B250, // start a spline walker
     func_8003B300, // four screen words
     func_8003B324, // rotated screen quad
