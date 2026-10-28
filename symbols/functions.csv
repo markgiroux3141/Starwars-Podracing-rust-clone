@@ -961,7 +961,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80076180,func_80076180,ours,4,,recomp,,,
 0x80076B34,func_80076B34,ours,3,,rust_verified,unit_diff,high,"engine smoke slots and a flame marking nearby pods' parts (QUIRK j = 3), guess (game::misc)"
 0x80077054,func_80077054,ours,6,,recomp,,,
-0x80077C94,func_80077C94,ours,3,,recomp,,,
+0x80077C94,func_80077C94,ours,3,,rust_verified,unit_diff,high,"a pod's puff: a Toss element at a matrix, coloured by planet and surface flags, faded by speed, sound 69; QUIRK uninitialised [sp+0x30], d stored over the caller's slot, v0 left by func_8007B34C (game::misc)"
 0x800784F8,func_800784F8,ours,4,,recomp,,,
 0x80079714,func_80079714,ours,1,,rust_verified,unit_diff,high,rate-limited control value (func_80073C58) (game::misc)
 0x80079824,func_80079824,ours,4,,recomp,,,
@@ -977,11 +977,11 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8007B6CC,func_8007B6CC,ours,2,,rust_verified,unit_diff,high,"object list: bit 28 set, time 0 (game::anim)"
 0x8007B744,func_8007B744,ours,2,,rust_verified,unit_diff,high,"object list: bit 28 cleared, time 0 (game::anim)"
 0x8007B7BC,func_8007B7BC,ours,0,anim,rust_verified,unit_diff,high,800736AC over list [0x8011C8F0 + 4i] (game::anim)
-0x8007B828,func_8007B828,ours,3,,recomp,,,
+0x8007B828,func_8007B828,ours,3,,rust_verified,unit_diff,high,"end an element by its kind: stop list i (0/1/5), hide node [0x8011C910+4i], free; kind 0x6C also list 2 and [e+0x48] shown (game::misc)"
 0x8007B9E4,func_8007B9E4,ours,4,,recomp,,,
 0x8007BA9C,func_8007BA9C,ours,0,,rust_verified,unit_diff,high,record 0x58*i at 0x8011CB20 for x in 50-entry list; QUIRK one past (game::misc)
 0x8007BB28,func_8007BB28,ours,1,,rust_verified,unit_diff,high,transform node from a pool of 50; QUIRK T[50] (game::misc)
-0x8007BBEC,func_8007BBEC,ours,3,,recomp,,,
+0x8007BBEC,func_8007BBEC,ours,3,,rust_verified,unit_diff,high,"start list i at the centre of a node tree's first box (QUIRK uninitialised frame box when none), or a camera shake and free (game::misc)"
 0x8007BDF4,func_8007BDF4,ours,2,,rust_verified,unit_diff,high,"Shak message to cMan when the force passes 4, then free (game::misc)"
 0x8007BE68,func_8007BE68,ours,4,,recomp,,,
 0x8007C074,func_8007C074,ours,2,,recomp,,,
@@ -990,7 +990,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8007C4C8,func_8007C4C8,ours,2,,rust_verified,unit_diff,high,"the Trig element of an object o: the first in-use element with [e+0x4C] == o (0 if bit 1 of [e+0xC]), else a new one (func_8003FBD4) with o, id = [o+0x20], the halfword [o+0x24], animation objects of kinds 8/9 (time and rate 0) and the position of id's world matrix (func_80082C80 from root [0x8011AC8C]); QUIRKs: id not under the root copies uninitialised frame words; a 0xD064 root with bit 4 takes its pivot from the element func_8003FBD4 left in the frame (game::misc)"
 0x8007C64C,func_8007C64C,ours,5,,recomp,,,
 0x8007C818,func_8007C818,ours,5,,recomp,,,
-0x8007CC48,func_8007CC48,ours,3,,recomp,,,
+0x8007CC48,func_8007CC48,ours,3,,rust_verified,unit_diff,high,"restart list i at an element's node transform (material for list 0), or free the element (game::misc)"
 0x8007CD50,func_8007CD50,ours,21,,recomp,,,
 0x8007D310,func_8007D310,ours,2,,rust_verified,unit_diff,high,"transform node for n (func_8007BB28): one child 0x8011C930 + 4k, appended to the list 0x8011C970 (count 0x8011C964, unbounded), flags [t+4] = ([t+4] & 0xF) | (flags & ~0xF); returns it (game::misc)"
 0x8007D3CC,func_8007D3CC,ours,3,,recomp,,,

@@ -254,8 +254,12 @@ recomp_imports! {
     func_8007531C, // material collect (self)
     func_80075490, // material hand-out (self)
     func_800755FC, // share materials
+    func_8007B34C, // start a Toss element
     func_8007B430, // first textured material (self)
     func_8007B544, // set a tree's animations (self)
+    func_8007B6CC, // object list: bit 28 set, restarted
+    func_8007B744, // object list: bit 28 cleared, restarted
+    func_8007B7BC, // any object of list i stopped or at its end
     func_8007BB28, // transform node
     func_8007EE40, // getter [0x800A6700]
     func_8008035C, // spline walker value
