@@ -1,6 +1,7 @@
-//! Depth 3 at 0x80036F98..0x8003B02C (game::render, spline): a model's
-//! parts into a display list and a spline walker's frame as a matrix.
-//! Recompiled C vs Rust with the callees as C.
+//! Depth 3 at 0x80036F98..0x8003D4F4 (game::render, spline): a model's
+//! parts into a display list, a spline walker's frame as a matrix, and
+//! (depth 2) a sprite made of tiles. Recompiled C vs Rust with the callees
+//! as C.
 //! The models replay the callees' C on a copy of the state in the same
 //! order with the same arguments (and the s registers the port holds),
 //! adding the functions' own stores; whole RDRAM is compared.
@@ -687,4 +688,701 @@ fn func_8003B02C_half() {
         }
     }
     assert!(short >= 20, "{short}");
+}
+
+// ---- func_8003D4F4 (depth 2): a sprite made of tiles ----
+
+const DL_HEAD: u32 = 0x8012_17B0;
+const SPR: u32 = 0x8036_0000;
+const SPR_DEFAULT: u32 = 0x800A_4908;
+const SHEET_TILES: u32 = 0x8036_0100;
+const LIST2: u32 = 0x8037_0000;
+const LAST_FLAGS: u32 = 0x800A_4960;
+const PRIM_DEPTH: u32 = 0x800A_48D4;
+const CLIP: u32 = 0x8011_4540;
+const LAST_IMAGE: u32 = 0x800A_48D0;
+const SCREEN: u32 = 0x8011_4470;
+/// The scale threshold `K` and the two `K2` words.
+const KS: u32 = 0x800A_AB14;
+const K2A: u32 = 0x800A_AB18;
+const K2B: u32 = 0x800A_AB1C;
+
+/// `trunc.w.s` as the host C does it (`cvttss2si`).
+fn trunc(x: f32) -> i32 {
+    if x > -2147483904.0 && x < 2147483648.0 { x as i32 } else { i32::MIN }
+}
+
+fn byte(s: &State, a: u32) -> u8 {
+    (word(s, a & !3) >> (8 * (3 - (a & 3)))) as u8
+}
+
+fn h16(s: &State, a: u32) -> i32 {
+    half(s, a) as i16 as i32
+}
+
+/// Appends a command at the frame cursor `sp + 0x11C`.
+fn emit(w: &mut State, fr: u32, w0: u32, w1: u32) {
+    let c = word(w, fr + 0x11C);
+    wr(w, fr + 0x11C, c.wrapping_add(8));
+    wr(w, c, w0);
+    wr(w, c + 4, w1);
+}
+
+fn mulf(a: f32, b: f32) -> Option<f32> {
+    Some(ok(a)? * ok(b)?)
+}
+fn addf(a: f32, b: f32) -> Option<f32> {
+    Some(ok(a)? + ok(b)?)
+}
+fn subf(a: f32, b: f32) -> Option<f32> {
+    Some(ok(a)? - ok(b)?)
+}
+fn divf(a: f32, b: f32) -> Option<f32> {
+    Some(ok(a)? / ok(b)?)
+}
+
+/// `(base + f32(i) * k)`, the code's screen coordinate (not fused).
+fn place(base: f32, i: i32, k: f32) -> Option<f32> {
+    addf(base, mulf(i as f32, k)?)
+}
+
+/// The subpixel texture offset: `trunc(f32(trunc(1024 / k + 0.5)) *
+/// (f32(trunc(v + k2)) - v))`.
+fn subpixel(v: f32, k: f32, k2: f32) -> Option<i32> {
+    let d = trunc(addf(divf(1024.0, k)?, 0.5)?);
+    let r = trunc(addf(v, k2)?);
+    Some(trunc(mulf(d as f32, subf(r as f32, v)?)?))
+}
+
+fn render_modes(w: &mut State, fr: u32, flags: u32) {
+    let l = word(w, LAST_FLAGS);
+    if flags == l {
+        wr(w, LAST_FLAGS, flags);
+        return;
+    }
+    let (mut a1, mut a2, mut send) = if flags & 2 != 0 {
+        (0x0040_4340u32, 0x0010_4340u32, l & 2 == 0)
+    } else if flags & 1 != 0 {
+        (0x0040_4240, 0x0010_4240, l & 2 != 0 || l & 1 == 0)
+    } else {
+        (0x0C08_7008, 0x0302_7008, l & 2 != 0 || l & 1 == 0)
+    };
+    if flags & 0x10 == 0 {
+        if l & 0x10 != 0 {
+            emit(w, fr, 0xEE00_0000, 0);
+            emit(w, fr, 0xE200_1D00, 0);
+            send = true;
+        }
+    } else {
+        a1 |= 0x10;
+        a2 |= 0x10;
+        if l & 0x10 == 0 {
+            let z = word(w, PRIM_DEPTH) << 16;
+            emit(w, fr, 0xEE00_0000, z);
+            emit(w, fr, 0xE200_1D00, 4);
+            send = true;
+        }
+    }
+    if send {
+        emit(w, fr, 0xE200_001C, a1 | a2);
+    }
+    if flags & 4 != 0 {
+        if word(w, LAST_FLAGS) & 4 == 0 {
+            emit(w, fr, 0xF900_0000, 0xFFFF_FF01);
+            emit(w, fr, 0xE200_1E01, 1);
+        }
+    } else if word(w, LAST_FLAGS) & 4 != 0 {
+        emit(w, fr, 0xE200_1E01, 0);
+    }
+    if flags & 0x100 != 0 && word(w, LAST_FLAGS) & 0x100 == 0 {
+        emit(w, fr, 0xE300_1201, 0x3000);
+    } else if flags & 0x20 != 0 && word(w, LAST_FLAGS) & 0x20 == 0 {
+        emit(w, fr, 0xE300_1201, 0x3000);
+    } else if flags & 0x120 == 0 && word(w, LAST_FLAGS) & 0x120 != 0 {
+        emit(w, fr, 0xE300_1201, 0);
+    }
+    wr(w, LAST_FLAGS, flags);
+}
+
+fn sprite_model(s: &State) -> Option<State> {
+    let mut w = s.clone();
+    let fr = SP_AT - 0x188;
+    saves(&mut w, s, 0x188, &[(0x58, S2), (0x5C, RA), (0x54, S1), (0x50, S0), (0x18C, A1), (0x190, A2)]);
+    let head = word(&w, DL_HEAD);
+    wr(&mut w, fr + 0x11C, head);
+    let mut flags = word(&w, SP_AT + 0x20);
+    if flags & 8 != 0 {
+        return Some(w);
+    }
+    let sx = f32::from_bits(s.ctx.gpr[A3] as u32);
+    let sy = rf(&w, SP_AT + 0x10);
+    let k = rf(&w, KS);
+    if sx <= k || sy <= k {
+        return Some(w);
+    }
+    if sx == 1.0 && sy == 1.0 {
+        flags |= 0x20;
+    } else {
+        flags &= !0x20;
+    }
+    let s0 = if s.ctx.gpr[A0] != 0 { s.ctx.gpr[A0] } else { sext(SPR_DEFAULT) };
+    let spr = s0 as u32;
+    let first = word(&w, spr + 0x10);
+    w.ctx.gpr[S0] = s0;
+    w.ctx.gpr[S1] = sext(first);
+    w.ctx.gpr[S2] = sext(flags);
+    if flags & 1 << 23 != 0 {
+        wr(&mut w, fr + 0x194, sx.to_bits());
+        let angle = ok(rf(&w, SP_AT + 0x14))?;
+        w.ctx.fpr[12].set_u32l(angle.to_bits());
+        call_c(&mut w, 0x188, &[(A1, sext(fr + 0x170)), (A2, sext(fr + 0x16C))], imports::func_80014CC0);
+    } else {
+        wf(&mut w, fr + 0x16C, 1.0);
+        wf(&mut w, fr + 0x170, 0.0);
+    }
+    let (cx, cy) = if flags & 1 << 17 != 0 {
+        (mulf(mulf(h16(&w, spr) as f32, 0.5)?, sx)?, mulf(mulf(h16(&w, spr + 2) as f32, 0.5)?, rf(&w, SP_AT + 0x10))?)
+    } else {
+        (0.0, 0.0)
+    };
+    wf(&mut w, fr + 0x12C, cx);
+    wf(&mut w, fr + 0x128, cy);
+    emit(&mut w, fr, 0xE700_0000, 0);
+    render_modes(&mut w, fr, flags);
+    // QUIRK: the primitive colour goes through the global head, which
+    // still points at the pipe sync.
+    let g = word(&w, DL_HEAD);
+    wr(&mut w, DL_HEAD, g.wrapping_add(8));
+    wr(&mut w, g, 0xFA00_0000);
+    let rgba = u32::from(byte(&w, SP_AT + 0x27)) << 24 | u32::from(byte(&w, SP_AT + 0x2B)) << 16 | u32::from(byte(&w, SP_AT + 0x2F)) << 8 | u32::from(byte(&w, SP_AT + 0x33));
+    wr(&mut w, g + 4, rgba);
+    if flags & 1 << 16 != 0 {
+        emit(&mut w, fr, 0xFC11_FE23, 0xFFFF_F7FB);
+    } else if flags & 1 << 28 != 0 {
+        emit(&mut w, fr, 0xFCFF_97FF, 0xFF2D_FEFF);
+    } else {
+        emit(&mut w, fr, 0xFC11_9623, 0xFF2F_FFFF);
+    }
+    if byte(&w, spr + 4) == 2 {
+        emit(&mut w, fr, 0xE300_1001, 0x8000);
+        let pal = word(&w, spr + 8);
+        emit(&mut w, fr, 0xFD10_0000, pal);
+        emit(&mut w, fr, 0xE800_0000, 0);
+        emit(&mut w, fr, 0xF500_0100, 0x0700_0000);
+        emit(&mut w, fr, 0xE600_0000, 0);
+        let n = if byte(&w, spr + 5) != 0 { 0x073F_C000 } else { 0x0703_C000 };
+        emit(&mut w, fr, 0xF000_0000, n);
+        emit(&mut w, fr, 0xE700_0000, 0);
+        emit(&mut w, fr, 0xE600_0000, 0);
+    }
+    let fixed_s = flags & 0x500_0000;
+    wr(&mut w, fr + 0x80, fixed_s);
+    let dsdx = if fixed_s != 0 { 0x400 } else { trunc(addf(divf(1024.0, sx)?, 0.5)?) };
+    wr(&mut w, fr + 0x15C, dsdx as u32);
+    let fixed_t = flags & 0xA00_0000;
+    let dtdy = if fixed_t != 0 { 0x400 } else { trunc(addf(divf(1024.0, rf(&w, SP_AT + 0x10))?, 0.5)?) };
+    wr(&mut w, fr + 0x158, dtdy as u32);
+    if first != 0 {
+        tiles_model(&mut w, fr, spr, first, flags, sx, fixed_t)?;
+    }
+    if byte(&w, spr + 4) == 2 {
+        emit(&mut w, fr, 0xE300_1001, 0);
+    }
+    let c = word(&w, fr + 0x11C);
+    wr(&mut w, DL_HEAD, c);
+    Some(w)
+}
+
+fn tiles_model(w: &mut State, fr: u32, spr: u32, first: u32, flags: u32, sx: f32, fixed_t: u32) -> Option<()> {
+    let mut n = h16(w, spr + 0xC);
+    if n <= 0 {
+        return Some(());
+    }
+    let mut tile = first;
+    let mut tw = h16(w, tile);
+    if tw <= 0 {
+        return Some(());
+    }
+    let xflip = flags & 0x2000 != 0;
+    let yflip = flags & 0x4000 != 0;
+    let mut k2 = rf(w, K2A);
+    wr(w, fr + 0x7C, fixed_t);
+    // QUIRK: uninitialised until a new row or a drawn tile sets it.
+    let mut t = word(w, fr + 0x150) as i32;
+    let (mut x0, mut x1, mut y0, mut y1) = (-1i32, 9000i32, -1i32, 9000i32);
+    let mut count = 0i32;
+    loop {
+        if !xflip {
+            x1 = tw.wrapping_add(x0);
+        } else {
+            x0 = x1.wrapping_sub(tw);
+        }
+        let fits = x0 >= 0 && !(h16(w, spr) < x1);
+        if !fits {
+            let th = h16(w, tile + 2);
+            let th = if th == 0 { h16(w, spr + 0xE) } else { th };
+            if y0 != -1 {
+                if !yflip {
+                    y0 = y1;
+                    y1 = y1.wrapping_add(th);
+                } else {
+                    y1 = y0;
+                    y0 = y0.wrapping_sub(th);
+                }
+            } else if !yflip {
+                y0 = 0;
+                y1 = th;
+            } else {
+                y1 = h16(w, spr + 2);
+                y0 = y1.wrapping_sub(th);
+            }
+            if y0 < 0 {
+                return Some(());
+            }
+            x0 = 0;
+            x1 = tw;
+            if h16(w, spr + 2) < y1 {
+                return Some(());
+            }
+            t = y1.wrapping_sub(y0).wrapping_sub(1) << 5;
+            let base = subf(h16(w, fr + 0x192) as f32, rf(w, fr + 0x128))?;
+            if xflip {
+                x1 = h16(w, spr);
+                x0 = x1.wrapping_sub(tw);
+            }
+            let sy = rf(w, SP_AT + 0x10);
+            let ya = place(base, y0, sy)?;
+            wf(w, fr + 0x17C, ya);
+            let yb = place(base, y1, sy)?;
+            wf(w, fr + 0x174, yb);
+            if yflip {
+                t = subpixel(ya, rf(w, SP_AT + 0x10), k2)?.wrapping_add(0x10) >> 5;
+                if flags & 0x100 != 0 {
+                    t = t.wrapping_add(0x10);
+                }
+                if word(w, fr + 0x7C) != 0 {
+                    t = t.wrapping_sub(trunc(mulf(32.0, subf(yb, ya)?)?));
+                }
+            }
+        }
+        let base = subf(h16(w, fr + 0x18E) as f32, rf(w, fr + 0x12C))?;
+        let sv;
+        if !xflip {
+            let xa = place(base, x0, sx)?;
+            let mut v = subpixel(xa, sx, k2)?.wrapping_add(0x10) >> 5;
+            if flags & 0x100 != 0 {
+                v = v.wrapping_add(0x10);
+            }
+            sv = v;
+        } else {
+            let mut v = x1.wrapping_sub(x0).wrapping_sub(1) << 5;
+            if word(w, fr + 0x80) != 0 {
+                let d = subf(place(base, x1, sx)?, place(base, x0, sx)?)?;
+                v = v.wrapping_add(trunc(mulf(32.0, d)?));
+            }
+            sv = v;
+        }
+        if word(w, tile + 4) != 0 {
+            let xa = place(base, x0, sx)?;
+            let xb = place(base, x1, sx)?;
+            let h = |w: &State, a: u32| h16(w, a) as u32;
+            let args: [(u32, u32); 15] = [
+                (0x10, word(w, fr + 0x17C)),
+                (0x14, xb.to_bits()),
+                (0x18, word(w, fr + 0x174)),
+                (0x1C, h(w, fr + 0x1A2)),
+                (0x20, h(w, fr + 0x1A6)),
+                (0x24, sv as u32),
+                (0x28, t as u32),
+                (0x2C, word(w, fr + 0x15C)),
+                (0x30, word(w, fr + 0x158)),
+                (0x34, if xflip { 0x2000 } else { 0 }),
+                (0x38, u32::from(!yflip)),
+                (0x3C, word(w, fr + 0x170)),
+                (0x40, word(w, fr + 0x16C)),
+                (0x44, flags),
+                (0x184, count as u32),
+            ];
+            for (o, v) in args {
+                wr(w, fr + o, v);
+            }
+            for (o, v) in [(0x138, x0), (0x13C, x1), (0x130, y0), (0x134, y1), (0x150, t), (0x64, if xflip { 0x2000 } else { 0 })] {
+                wr(w, fr + o, v as u32);
+            }
+            wr(w, fr + 0x194, sx.to_bits());
+            w.ctx.gpr[RA] = count as u64;
+            w.ctx.gpr[S1] = sext(tile);
+            let s0 = w.ctx.gpr[S0];
+            call_c(w, 0x188, &[(A0, sext(fr + 0x11C)), (A1, s0), (A2, sext(tile)), (A3, sext(xa.to_bits()))], imports::func_8003BAB0);
+            k2 = rf(w, K2B);
+            n = h16(w, spr + 0xC);
+            tw = h16(w, tile);
+        }
+        count += 1;
+        if !xflip {
+            x0 = x0.wrapping_add(tw);
+        } else {
+            x1 = x1.wrapping_sub(tw);
+        }
+        tile = tile.wrapping_add(8);
+        if count >= n {
+            return Some(());
+        }
+        tw = h16(w, tile);
+        if tw <= 0 {
+            wr(w, fr + 0x150, t as u32);
+            return Some(());
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Sheet {
+    seed: u64,
+    /// `a0 = 0`: the header written over the default at `0x800A4908`.
+    null_spr: bool,
+    size: (i16, i16),
+    fmt: u8,
+    siz: u8,
+    count: i16,
+    default_h: i16,
+    /// Tiles: width, height, image (0: none).
+    tiles: Vec<(i16, i16, u32)>,
+    xy: (i16, i16, u32, u32),
+    scale: (f32, f32),
+    angle: f32,
+    p: (i16, i16),
+    flags: u32,
+    rgba: [u32; 4],
+    last: u32,
+    /// The scale threshold written (None: the ROM's) and the two `K2`.
+    k: Option<f32>,
+    k2: Option<(f32, f32)>,
+    clip: [i32; 4],
+}
+
+/// The flag bits the function and its callee test.
+const SPRITE_BITS: [u32; 18] = [0, 1, 2, 3, 4, 5, 8, 13, 14, 16, 17, 22, 23, 24, 25, 26, 27, 28];
+
+fn scale() -> BoxedStrategy<f32> {
+    prop_oneof![
+        3 => (1.0f32..2.0, -3i32..3).prop_map(|(m, e)| m * 2f32.powi(e)),
+        2 => Just(1.0f32),
+        1 => prop_oneof![Just(0.5f32), Just(2.0f32), Just(1.0f32.next_up()), Just(1.0f32.next_down())],
+        1 => 0.05f32..20.0,
+    ]
+    .boxed()
+}
+
+fn sheet() -> BoxedStrategy<Sheet> {
+    let tile = (prop_oneof![6 => 1i16..48, 1 => -3i16..=0], prop_oneof![2 => Just(0i16), 4 => 1i16..40, 1 => -3i16..0], prop_oneof![1 => Just(0u32), 4 => any::<u32>().prop_map(|v| v | 1)]);
+    let flags = (prop::collection::vec(prop::sample::select(SPRITE_BITS.to_vec()), 0..7), any::<u32>(), prop::bool::weighted(0.3)).prop_map(|(bits, noise, noisy)| {
+        let base = bits.iter().fold(0u32, |a, b| a | 1 << b);
+        (if noisy { base | noise } else { base }) & !(if noisy { 0 } else { 8 })
+    });
+    (
+        (
+            any::<u64>(),
+            prop::bool::weighted(0.15),
+            prop_oneof![4 => (1i16..160, 1i16..120), 1 => (-5i16..5, -5i16..5), 1 => (9000i16..9100, 1i16..60)],
+            prop_oneof![Just(2u8), any::<u8>()],
+            prop_oneof![Just(0u8), Just(1u8), any::<u8>()],
+            prop_oneof![4 => 1i16..9, 1 => -2i16..=0, 1 => Just(20i16)],
+            prop_oneof![1i16..40, Just(0i16), -3i16..0],
+            prop::collection::vec(tile, 9),
+        ),
+        (
+            (prop_oneof![-60i16..400, any::<i16>()], prop_oneof![-60i16..300, any::<i16>()], any::<u32>(), any::<u32>()),
+            (scale(), scale()),
+            -720.0f32..720.0,
+            (any::<i16>(), any::<i16>()),
+            flags,
+            prop::array::uniform4(any::<u32>()),
+            any::<u32>(),
+            prop::option::weighted(0.2, prop_oneof![-1.0f32..0.0, Just(0.0f32), 0.0f32..3.0]),
+            prop::option::weighted(0.3, (0.0f32..1.0, 0.0f32..1.0)),
+            prop_oneof![3 => Just([320i32, 240, 0, 0]), 1 => (100i32..400, 80i32..300, -10i32..60, -10i32..60).prop_map(|(a, b, c, d)| [a, b, c, d])],
+        ),
+    )
+        .prop_map(|((seed, null_spr, size, fmt, siz, count, default_h, tiles), (xy, scale, angle, p, flags, rgba, last, k, k2, clip))| Sheet {
+            seed,
+            null_spr,
+            size,
+            fmt,
+            siz,
+            count,
+            default_h,
+            tiles,
+            xy,
+            scale,
+            angle,
+            p,
+            flags,
+            rgba,
+            last,
+            k,
+            k2,
+            clip,
+        })
+        .boxed()
+}
+
+fn sheet_state(sh: &Sheet) -> State {
+    let mut s = state(sh.seed);
+    s.randomise_memory(sh.seed ^ 0xD4F4, SPR, 0x200);
+    s.randomise_memory(sh.seed ^ 0xD4F5, LIST2, 0x4000);
+    // The frame words a first tile that fits its row reads uninitialised
+    // (`Y0`, `Y1`): finite here, or the callee would take NaN operands.
+    let fr = SP_AT - 0x188;
+    wf(&mut s, fr + 0x17C, f32::from(sh.seed as u16) * 0.01);
+    wf(&mut s, fr + 0x174, f32::from((sh.seed >> 16) as u16) * 0.01);
+    let spr = if sh.null_spr { SPR_DEFAULT } else { SPR };
+    wh(&mut s, spr, sh.size.0 as u16);
+    wh(&mut s, spr + 2, sh.size.1 as u16);
+    s.rdram.mem().write_u8(spr + 4, sh.fmt);
+    s.rdram.mem().write_u8(spr + 5, sh.siz);
+    wh(&mut s, spr + 0xC, sh.count as u16);
+    wh(&mut s, spr + 0xE, sh.default_h as u16);
+    wr(&mut s, spr + 0x10, SHEET_TILES);
+    for (i, &(tw, th, img)) in sh.tiles.iter().enumerate() {
+        let t = SHEET_TILES + 8 * i as u32;
+        wh(&mut s, t, tw as u16);
+        wh(&mut s, t + 2, th as u16);
+        wr(&mut s, t + 4, img);
+    }
+    // The list after a small random offset; the last flags equal to the
+    // flags (with bit 5 as the scale makes it) a fraction of the time.
+    wr(&mut s, DL_HEAD, LIST2 + 8 * (sh.seed as u32 >> 3 & 0x3F));
+    let unscaled = sh.scale.0 == 1.0 && sh.scale.1 == 1.0;
+    let same = if unscaled { sh.flags | 0x20 } else { sh.flags & !0x20 };
+    wr(&mut s, LAST_FLAGS, if sh.last & 7 == 0 { same } else if sh.last & 7 == 1 { same ^ 1 << (sh.last >> 3 & 31) } else { sh.last });
+    wr(&mut s, PRIM_DEPTH, sh.rgba[0] ^ sh.rgba[3]);
+    if let Some(k) = sh.k {
+        wf(&mut s, KS, k);
+    }
+    if let Some((a, b)) = sh.k2 {
+        wf(&mut s, K2A, a);
+        wf(&mut s, K2B, b);
+    }
+    for (k, v) in sh.clip.iter().enumerate() {
+        wr(&mut s, CLIP + 4 * k as u32, *v as u32);
+    }
+    wh(&mut s, SCREEN, 320);
+    wh(&mut s, SCREEN + 2, 240);
+    wr(&mut s, LAST_IMAGE, if sh.seed & 1 == 0 { sh.tiles[0].2 } else { 0 });
+    s.ctx.gpr[A0] = if sh.null_spr { 0 } else { sext(SPR) };
+    s.ctx.gpr[A1] = sext(sh.xy.2 & 0xFFFF_0000 | u32::from(sh.xy.0 as u16));
+    s.ctx.gpr[A2] = sext(sh.xy.3 & 0xFFFF_0000 | u32::from(sh.xy.1 as u16));
+    s.ctx.gpr[A3] = sext(sh.scale.0.to_bits());
+    wf(&mut s, SP_AT + 0x10, sh.scale.1);
+    wf(&mut s, SP_AT + 0x14, sh.angle);
+    let noise = sh.seed as u32;
+    wr(&mut s, SP_AT + 0x18, noise & 0xFFFF_0000 | u32::from(sh.p.0 as u16));
+    wr(&mut s, SP_AT + 0x1C, noise << 16 | u32::from(sh.p.1 as u16));
+    wr(&mut s, SP_AT + 0x20, sh.flags);
+    for (k, v) in sh.rgba.iter().enumerate() {
+        wr(&mut s, SP_AT + 0x24 + 4 * k as u32, *v);
+    }
+    s
+}
+
+fn sheet_case(sh: &Sheet) -> Result<(), TestCaseError> {
+    let s = sheet_state(sh);
+    let want = sprite_model(&s);
+    prop_assume!(want.is_some());
+    let after = run("func_8003D4F4", render::func_8003D4F4, &s)?;
+    same_memory(&after, &want.unwrap())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(768))]
+
+    /// Sprites of up to nine tiles (widths, heights and images of every
+    /// kind, the default sprite too), every flag bit tested (with noise),
+    /// the last flags equal, one bit off or random, scales around 1 and
+    /// over a few binades, thresholds written, clip boxes.
+    #[test]
+    fn func_8003D4F4(sh in sheet()) {
+        sheet_case(&sh)?;
+    }
+}
+
+/// A plain sheet for the pinned cases: tiles of the given widths with
+/// images, one row high, at `(x, 0)`, scale `(sx, 1)`, no other flags.
+fn plain_sheet(widths: &[i16], w: i16, x: i16, sx: f32, flags: u32) -> Sheet {
+    let mut tiles: Vec<(i16, i16, u32)> = widths.iter().map(|&tw| (tw, 0, 0x8040_0001)).collect();
+    tiles.resize(9, (0, 0, 0));
+    Sheet {
+        seed: 0xD4F4,
+        null_spr: false,
+        size: (w, 16),
+        fmt: 0,
+        siz: 2,
+        count: widths.len() as i16,
+        default_h: 16,
+        tiles,
+        xy: (x, 0, 0, 0),
+        scale: (sx, 1.0),
+        angle: 0.0,
+        p: (0, 0),
+        flags,
+        rgba: [1, 2, 3, 4],
+        last: 2,
+        k: None,
+        k2: None,
+        clip: [320, 240, -400, -400],
+    }
+}
+
+/// `base + f32(i) * k` unfused and fused (the exact sum rounded once).
+fn placed(base: f32, i: i32, k: f32) -> (f32, f32) {
+    (base + i as f32 * k, (f64::from(base) + f64::from(i) * f64::from(k)) as f32)
+}
+
+/// Fused multiply-adds of the column placement, by construction and
+/// search:
+/// - no flip, second tile at `x0 = 10`, `x = -n`: `sx` with `fl(10 sx) =
+///   n + 0.25` and the exact product below it, so the unfused `X0` is
+///   exactly 0.25 and the fused one just under it (`trunc(4 X0)` differs in
+///   the rectangle; with `K2 = 0.75` written, `trunc(X0 + K2)` differs in
+///   `s`);
+/// - right to left with a fixed `dsdx` (bit 24), the tile at `x0 = 24`,
+///   `x1 = 37`: `x`, `sx` searched until `trunc(32 (X1 - X0))` differs with
+///   `X0` fused, and with `X1` fused.
+#[test]
+fn func_8003D4F4_fused() {
+    // No flip: cancellation onto a quarter (`x = -n`, `fl(10 sx) = n + 0.25`
+    // with the exact product below it).
+    let mut found = 0;
+    for n in 20..300 {
+        let c = (n as f32 + 0.25) / 10.0;
+        for d in -4i32..=4 {
+            let sx = f32::from_bits(c.to_bits().wrapping_add(d as u32));
+            let (u, f) = placed(-(n as f32), 10, sx);
+            if u != 0.25 || !(f < 0.25) || found >= 8 {
+                continue;
+            }
+            let mut sh = plain_sheet(&[10, 13], 23, -n as i16, sx, 0);
+            sh.k2 = Some((0.75, 0.75));
+            sheet_case(&sh).unwrap_or_else(|e| panic!("sx {sx}: {e}"));
+            found += 1;
+        }
+    }
+    assert!(found >= 8, "{found}");
+    // Right to left, fixed dsdx: both products.
+    let mut rng = difftest::Rng::new(0xD4F4);
+    let (mut by_x0, mut by_x1) = (0, 0);
+    for _ in 0..2_000_000 {
+        if by_x0 >= 6 && by_x1 >= 6 {
+            break;
+        }
+        let x = (rng.next_u32() % 400) as i32 - 200;
+        let sx = 0.5 + (rng.next_u32() >> 8) as f32 / (1u32 << 24) as f32 * 3.5;
+        let s = |x0: (f32, f32), x1: (f32, f32), fx0: bool, fx1: bool| {
+            let a = if fx0 { x0.1 } else { x0.0 };
+            let b = if fx1 { x1.1 } else { x1.0 };
+            trunc(32.0 * (b - a))
+        };
+        let (p0, p1) = (placed(x as f32, 24, sx), placed(x as f32, 37, sx));
+        let plain = s(p0, p1, false, false);
+        let hit0 = s(p0, p1, true, false) != plain && by_x0 < 6;
+        let hit1 = s(p0, p1, false, true) != plain && by_x1 < 6;
+        if hit0 || hit1 {
+            let sh = plain_sheet(&[13], 37, x as i16, sx, 1 << 24 | 0x2000);
+            sheet_case(&sh).unwrap_or_else(|e| panic!("x {x} sx {sx}: {e}"));
+            by_x0 += usize::from(hit0);
+            by_x1 += usize::from(hit1);
+        }
+    }
+    assert!(by_x0 >= 6 && by_x1 >= 6, "{by_x0} {by_x1}");
+}
+
+/// The render mode step for every combination of the six bits it reads,
+/// in the flags and in the last flags (4096 pairs, one small tile each).
+#[test]
+fn func_8003D4F4_modes() {
+    let bits = [0u32, 1, 2, 4, 5, 8];
+    let spread = |k: u32| bits.iter().enumerate().fold(0u32, |a, (i, b)| a | (k >> i & 1) << b);
+    for f in 0..64u32 {
+        for l in 0..64u32 {
+            let mut sh = plain_sheet(&[8], 8, 10, 2.0, spread(f));
+            sh.last = 2;
+            let mut s = sheet_state(&sh);
+            wr(&mut s, LAST_FLAGS, spread(l));
+            let want = sprite_model(&s).unwrap();
+            let after = compare("func_8003D4F4", render::func_8003D4F4, &s).unwrap_or_else(|d| panic!("{f:#x} {l:#x}: {d}"));
+            assert!(after.rdram.as_words() == want.rdram.as_words(), "{f:#x} {l:#x}");
+        }
+    }
+}
+
+/// Ties and edges: the scale threshold written equal to `sx` and to `sy`;
+/// a first tile that fits its row (right to left, width 9000: the
+/// uninitialised `t`, `Y0`, `Y1`); rows up and down ending on `y0 = 0`,
+/// `y1 = h` exactly and one past; both palette sizes.
+#[test]
+fn func_8003D4F4_cases() {
+    let mut cases = Vec::new();
+    for (sx, sy) in [(0.5f32, 0.75f32), (0.75, 0.5), (1.0, 1.0)] {
+        for tie in [sx, sy, sx.next_down(), sy.next_up()] {
+            let mut sh = plain_sheet(&[8], 8, 10, sx, 0);
+            sh.scale.1 = sy;
+            sh.k = Some(tie);
+            cases.push(sh);
+        }
+    }
+    for flags in [0x2000u32, 0x6000, 0x2000 | 1 << 24, 0x2000 | 1 << 25 | 0x100] {
+        let mut sh = plain_sheet(&[13, 7, 9000], 9000, 4, 1.5, flags);
+        sh.size.1 = 16;
+        cases.push(sh);
+    }
+    for flags in [0u32, 0x4000, 0x4000 | 0x100, 0x4000 | 1 << 27, 0x2000 | 0x4000] {
+        for (h, th) in [(32i16, 16i16), (33, 16), (31, 16), (16, 16), (48, 0)] {
+            let mut sh = plain_sheet(&[8, 8, 8, 8, 8, 8], 16, 10, 1.25, flags);
+            sh.size.1 = h;
+            for t in sh.tiles.iter_mut().take(6) {
+                t.1 = th;
+            }
+            cases.push(sh);
+        }
+    }
+    for siz in [0u8, 1, 0x80] {
+        let mut sh = plain_sheet(&[8], 8, 10, 1.0, 0);
+        (sh.fmt, sh.siz) = (2, siz);
+        cases.push(sh);
+    }
+    for (i, sh) in cases.iter().enumerate() {
+        sheet_case(sh).unwrap_or_else(|e| panic!("{i}: {e}"));
+    }
+}
+
+/// The rounding of `D = trunc(1024 / sy + 0.5)` in the bottom-up texture
+/// row: `sy`, `y` searched (centred, so `Y0` has a fraction) until `t`
+/// differs from the one with `trunc(1024 / sy)`.
+#[test]
+fn func_8003D4F4_row_rounding() {
+    let mut rng = difftest::Rng::new(0x8003_D4F4);
+    let mut found = 0;
+    for _ in 0..2_000_000 {
+        if found >= 6 {
+            break;
+        }
+        let y = (rng.next_u32() % 300) as i32 - 50;
+        let sy = 0.3 + (rng.next_u32() >> 8) as f32 / (1u32 << 24) as f32 * 2.7;
+        let (h, th) = (37i32, 37i32);
+        let cy = (h as f32 * 0.5) * sy;
+        let y0 = (y as f32 - cy) + (h - th) as f32 * sy;
+        let k2 = 0.9999f32;
+        let r = trunc(y0 + k2) as f32 - y0;
+        let q = 1024.0 / sy;
+        let t = |d: i32| (trunc(d as f32 * r).wrapping_add(16)) >> 5;
+        if t(trunc(q + 0.5)) == t(trunc(q)) {
+            continue;
+        }
+        let mut sh = plain_sheet(&[8], 8, 10, 1.5, 0x4000 | 1 << 17);
+        (sh.size.1, sh.default_h, sh.xy.1, sh.scale.1, sh.k2) = (h as i16, th as i16, y as i16, sy, Some((k2, k2)));
+        sheet_case(&sh).unwrap_or_else(|e| panic!("y {y} sy {sy}: {e}"));
+        found += 1;
+    }
+    assert!(found >= 6, "{found}");
 }

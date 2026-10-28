@@ -627,7 +627,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8003D444,func_8003D444,ours,1,,rust_verified,unit_diff,high,"8003D110, then 8003B300(0, W - 1, 0, H - 1) (game::render)"
 0x8003D488,func_8003D488,ours,0,,rust_verified,unit_diff,high,[0x800A48D4] = v & 0xFFFF (game::misc)
 0x8003D49C,func_8003D49C,ours,0,,rust_verified,unit_diff,high,"*x = h0/320, *y = h1/240 in double (0x80114470) (game::misc)"
-0x8003D4F4,func_8003D4F4,ours,2,,recomp,,,
+0x8003D4F4,func_8003D4F4,ours,2,,rust_verified,unit_diff,high,"a sprite made of tiles through func_8003BAB0 (render modes vs [0x800A4960], prim colour, palette, rows of tiles; QUIRK: the prim colour overwrites the pipe sync) (game::render)"
 0x8003E0A0,func_8003E0A0,ours,0,,rust_verified,unit_diff,high,"scroll halfwords +4/+6 by s*size of [o+8], wrapped; [o] |= 0x8000 (game::misc)"
 0x8003E18C,func_8003E18C,ours,1,,rust_verified,unit_diff,high,"8003E0A0([p], sx, sy) (game::misc)"
 0x8003E1D0,func_8003E1D0,ours,0,,rust_verified,unit_diff,high,clear 0x800A4984/70/78 (game::misc)

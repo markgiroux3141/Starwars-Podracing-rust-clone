@@ -519,6 +519,7 @@ pub const PORTED: &[Ported] = &[
     Ported { vram: 0x8003_D444, name: "func_8003D444", func: render::func_8003D444 },
     Ported { vram: 0x8003_D488, name: "func_8003D488", func: misc::func_8003D488 },
     Ported { vram: 0x8003_D49C, name: "func_8003D49C", func: misc::func_8003D49C },
+    Ported { vram: 0x8003_D4F4, name: "func_8003D4F4", func: render::func_8003D4F4 },
     Ported { vram: 0x8003_E0A0, name: "func_8003E0A0", func: misc::func_8003E0A0 },
     Ported { vram: 0x8003_E18C, name: "func_8003E18C", func: misc::func_8003E18C },
     Ported { vram: 0x8003_E1D0, name: "func_8003E1D0", func: misc::func_8003E1D0 },

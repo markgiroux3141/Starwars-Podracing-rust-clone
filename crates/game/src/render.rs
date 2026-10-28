@@ -7261,6 +7261,905 @@ pub unsafe extern "C" fn func_8003D444(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x18);
 }
 
+/// `func_8003D4F4(spr, x, y, sx, sy, angle, px, py, flags, r, g, b, a)`
+/// (draw a sprite made of tiles, **guess**: HUD and menu images): `spr` a
+/// sprite header (null: the one at `0x800A4908`): `+0` width and `+2`
+/// height (s16), `+4` format and `+5` size bytes, `+8` the palette, `+0xC`
+/// the tile count and `+0xE` the default tile height (s16), `+0x10` the
+/// tiles (8 bytes each: `+0` width, `+2` height (0: the default), `+4` the
+/// image). `x`, `y` are the low halfwords of `a1`, `a2` (signed), `sx` the
+/// float in `a3`; on the stack the float `sy` (`sp + 0x10`), the float
+/// `angle` (`+0x14`), halfwords `px`, `py` (`+0x1A`, `+0x1E`, signed, passed
+/// on), the word `flags` (`+0x20`) and colour bytes `r`, `g`, `b`, `a` (the
+/// low bytes of `+0x24..+0x30`). Commands go to the cursor `c = [0x801217B0]`
+/// (kept in the frame, stored back at the end).
+///
+/// Nothing at all with flag bit 3; nothing but the frame if `sx <= K` or `sy
+/// <= K` (`K` the float at `0x800AAB14`). Otherwise:
+/// 1. Bit 5 of `flags` set if `sx == 1.0` and `sy == 1.0`, else cleared.
+/// 2. With bit 23, [`func_80014CC0`]`(angle, &sn, &cs)`, else `sn = 0.0`,
+///    `cs = 1.0`; with bit 17 the centre `cx = (f32(w) * 0.5) * sx`, `cy =
+///    (f32(h) * 0.5) * sy` (sprite size), else 0.0.
+/// 3. `E7000000, 0`; the render mode, by `flags` against the last flags `L =
+///    [0x800A4960]`, unless they are equal: `(a1, a2)` = `(0x00404340,
+///    0x00104340)` with bit 1 (sent unless `L` has bit 1), else
+///    `(0x00404240, 0x00104240)` with bit 0, else `(0x0C087008, 0x03027008)`
+///    (each of the last two sent if `L` has bit 1 or lacks bit 0); with bit
+///    4 both `| 0x10` and, unless `L` has bit 4, `EE000000, [0x800A48D4] <<
+///    16` and `E2001D00, 4` (sent); without bit 4, if `L` has it, `EE000000,
+///    0` and `E2001D00, 0` (sent); `E200001C, a1 | a2` if sent. Then with
+///    bit 2, unless `L` has it, `F9000000, 0xFFFFFF01` and `E2001E01, 1`;
+///    without, if `L` has it, `E2001E01, 0`. Then `E3001201, 0x3000` if bit
+///    8 is set and `L` lacks it, else if bit 5 is set and `L` lacks it; else
+///    if neither bit is set and `L` has one, `E3001201, 0`. `L = flags`.
+/// 4. `FA000000, r << 24 | g << 16 | b << 8 | a` appended at `[0x801217B0]`
+///    itself (QUIRK: still the start of the cursor, so it replaces the pipe
+///    sync; `[0x801217B0]` advanced, then overwritten in step 8); the
+///    combiner `FC11FE23, FFFFF7FB` with bit 16, else `FCFF97FF, FF2DFEFF`
+///    with bit 28, else `FC119623, FF2FFFFF`.
+/// 5. Format 2 (colour index): `E3001001, 0x8000` and the palette `[spr +
+///    8]`: `FD100000`, `E8000000`, `F5000100, 0x07000000`, `E6000000`,
+///    `F0000000` with `0x073FC000` (size byte nonzero) or `0x0703C000`, then
+///    `E7000000` and `E6000000`.
+/// 6. `dsdx = 0x400` with bits 24 or 26, else `trunc(1024 / sx + 0.5)`;
+///    `dtdy = 0x400` with bits 25 or 27, else `trunc(1024 / sy + 0.5)`.
+/// 7. The tiles, while fewer than the count have been taken and the next
+///    width `tw` is positive: placed left to right (right to left with bit
+///    13) in rows of the sprite's width, a new row when the tile doesn't fit
+///    (`x0 < 0` or `w < x1`), rows top down (bottom up with bit 14) by the
+///    tile's height (or the default); the walk ends at a row with `y0 < 0`
+///    or `h < y1`. A new row sets the screen rows `Y0 = (f32(y) - cy) +
+///    f32(y0) * sy` and `Y1 = (f32(y) - cy) + f32(y1) * sy` and the texture
+///    row `t = (y1 - y0 - 1) << 5`, or with bit 14 `t = (trunc(f32(D) *
+///    (f32(trunc(Y0 + K2)) - Y0)) + 16) >> 5` (`D = trunc(1024 / sy + 0.5)`,
+///    `K2` the float at `0x800AAB18`), `+ 16` with bit 8, minus `trunc(32 *
+///    (Y1 - Y0))` with bits 25 or 27. The texture column `s` likewise:
+///    `(trunc(f32(D') * (f32(trunc(X0 + K2)) - X0)) + 16) >> 5` (`+ 16` with
+///    bit 8; `D'` as `D` from `sx`, even when `dsdx` is fixed; `X0 = (f32(x)
+///    - cx) + f32(x0) * sx`), or with bit 13 `(x1 - x0 - 1) << 5`, plus
+///    `trunc(32 * (X1 - X0))` with bits 24 or 26. A tile with an image is
+///    drawn by [`func_8003BAB0`]`(&c, spr, tile, X0, Y0, X1, Y1, px, py, s,
+///    t, dsdx, dtdy, flags & 0x2000, flags & 0x4000 == 0, sn, cs, flags)`
+///    (`X0`, `X1` computed again in the same way); after a drawn tile `K2`
+///    is reloaded from `0x800AAB1C`. QUIRK: a first tile that fits its row
+///    (bit 13, `tw <= 9000` and a sprite width of at least 9000) uses the
+///    uninitialised frame words for `Y0`, `Y1` and `t`.
+/// 8. Format 2: `E3001001, 0`. `[0x801217B0] = c`.
+///
+/// Each command is appended at `c` (read from the frame, stored advanced,
+/// its words in the code's order).
+///
+/// Frame (`sp - 0x188`): `s0` (`spr`), `s1` (the tile), `s2` (`flags`) at
+/// `+0x50..+0x58`, `ra` at `+0x5C`, restored sign-extended; `a1`, `a2`
+/// spilled to their home slots; `sx` at `+0x194` around the calls; `c` at
+/// `+0x11C`; `cy`, `cx` at `+0x128`, `+0x12C`; `t0`..`t3` (`x0`, `x1`,
+/// `y0`, `y1`) at `+0x138`, `+0x13C`, `+0x130`, `+0x134`, `t4` (`t`) at
+/// `+0x150`, `t5` at `+0x64`, `ra` (the tile counter) at `+0x184` around the
+/// call; `dtdy`, `dsdx` at `+0x158`, `+0x15C`; `cs`, `sn` at `+0x16C`,
+/// `+0x170`; `Y1`, `Y0` at `+0x174`, `+0x17C`; `flags & 0x5000000` at
+/// `+0x80`, `flags & 0xA000000` at `+0x7C`; stack arguments at `+0x10..+0x44`.
+/// Leaves the path's temporaries (`t6` = `c`, `t9` the cursor or its
+/// address, `at = 0x80120000` past step 8, the last tile's `t0`..`t5`, `a0`,
+/// `a2`, `v0`, `v1`, the FPRs of its arithmetic, `f16 = 32.0`, `f18 = K2`)
+/// and the callees' registers.
+///
+/// Domain: canonical pointers, the list not overlapping the sprite, its
+/// tiles, the globals or the frame; `sx`, `sy`, `angle` (with bit 23), the
+/// centre and every quotient, product and sum that runs not NaN; the
+/// callees' domains.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8003D4F4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x188i64) as u64);
+    sw(m, g[SP], 0x58, g[S2]);
+    g[S2] = lw(m, g[SP], 0x1A8);
+    g[T6] = li(0x8012_0000);
+    g[T6] = lw(m, g[T6], 0x17B0);
+    f[14].set_u32l(g[A3] as u32);
+    g[T7] = g[S2] & 8;
+    sw(m, g[SP], 0x5C, g[RA]);
+    sw(m, g[SP], 0x54, g[S1]);
+    sw(m, g[SP], 0x50, g[S0]);
+    sw(m, g[SP], 0x18C, g[A1]);
+    sw(m, g[SP], 0x190, g[A2]);
+    sw(m, g[SP], 0x11C, g[T6]);
+    if g[T7] == 0 {
+        g[AT] = li(0x800B_0000);
+        f[0].set_u32l(lw(m, g[AT], -0x54EC) as u32);
+        f[4].set_u32l(lw(m, g[SP], 0x198) as u32);
+        if !(f[14].fl() <= f[0].fl()) {
+            let tiny = f[4].fl() <= f[0].fl();
+            g[AT] = li(0x3F80_0000);
+            if !tiny {
+                sprite_draw(m, ctx);
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x5C);
+    g[S0] = lw(m, g[SP], 0x50);
+    g[S1] = lw(m, g[SP], 0x54);
+    g[S2] = lw(m, g[SP], 0x58);
+    g[SP] = addu(g[SP], 0x188);
+}
+
+/// Append `(w0, w1)` at the cursor in the frame word `sp + 0x11C`: the
+/// cursor into `g[cur]`, `g[cur] + 8` (through `next`) stored back, then
+/// the words from the registers in the given order (`(offset, register)`,
+/// register 0 for a zero word).
+fn sprite_append(m: &mut Mem, g: &mut [u64; 32], cur: usize, next: usize, words: [(i32, usize); 2]) {
+    g[cur] = lw(m, g[SP], 0x11C);
+    g[next] = addu(g[cur], 8);
+    sw(m, g[SP], 0x11C, g[next]);
+    for (off, r) in words {
+        sw(m, g[cur], off, g[r]);
+    }
+}
+
+/// [`func_8003D4F4`] past the scale tests (`at = 1.0`).
+fn sprite_draw(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    // 1. Unscaled: bit 5.
+    f[0].set_u32l(g[AT] as u32);
+    let unscaled = f[14].fl() == f[0].fl() && {
+        f[6].set_u32l(lw(m, g[SP], 0x198) as u32);
+        g[T8] = g[S2] | 0x20;
+        f[6].fl() == f[0].fl()
+    };
+    if unscaled {
+        g[S2] = g[T8];
+    } else {
+        g[AT] = (-0x21i64) as u64;
+        g[T9] = g[S2] & g[AT];
+        g[S2] = g[T9];
+    }
+    // 2. Rotation and centre.
+    g[T6] = sll(g[S2], 8);
+    if g[A0] != 0 {
+        g[S0] = g[A0];
+    } else {
+        g[S0] = li(0x800A_4908);
+    }
+    g[S1] = lw(m, g[S0], 0x10);
+    if (g[T6] as i64) >= 0 {
+        f[2].set_u32l(0);
+        sw(m, g[SP], 0x16C, u64::from(f[0].u32l()));
+        sw(m, g[SP], 0x170, u64::from(f[2].u32l()));
+    } else {
+        f[12].set_u32l(lw(m, g[SP], 0x19C) as u32);
+        g[A1] = addu(g[SP], 0x170);
+        g[A2] = addu(g[SP], 0x16C);
+        sw(m, g[SP], 0x194, u64::from(f[14].u32l()));
+        call(imports::func_80014CC0, m, ctx);
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        f[2].set_u32l(0);
+        f[14].set_u32l(lw(m, g[SP], 0x194) as u32);
+    }
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[T7] = sll(g[S2], 14);
+    g[A3] = li(0x800A_0000);
+    if (g[T7] as i64) >= 0 {
+        sw(m, g[SP], 0x12C, u64::from(f[2].u32l()));
+        sw(m, g[SP], 0x128, u64::from(f[2].u32l()));
+    } else {
+        g[T8] = lh(m, g[S0], 0);
+        g[AT] = li(0x3F00_0000);
+        f[0].set_u32l(g[AT] as u32);
+        f[8].set_u32l(g[T8] as u32);
+        f[10].set_fl(fpu::cvt_s_w(f[8].u32l(), fpu::NEAREST));
+        f[4].set_fl(f[10].fl() * f[0].fl());
+        f[6].set_fl(f[4].fl() * f[14].fl());
+        sw(m, g[SP], 0x12C, u64::from(f[6].u32l()));
+        g[T9] = lh(m, g[S0], 2);
+        f[6].set_u32l(lw(m, g[SP], 0x198) as u32);
+        f[8].set_u32l(g[T9] as u32);
+        f[10].set_fl(fpu::cvt_s_w(f[8].u32l(), fpu::NEAREST));
+        f[4].set_fl(f[10].fl() * f[0].fl());
+        f[8].set_fl(f[4].fl() * f[6].fl());
+        sw(m, g[SP], 0x128, u64::from(f[8].u32l()));
+    }
+    // 3. Pipe sync, then the render mode against the last flags.
+    g[T6] = lw(m, g[SP], 0x11C);
+    g[T0] = li(0xE700_0000);
+    g[A3] = addu(g[A3], 0x4960);
+    g[T7] = addu(g[T6], 8);
+    sw(m, g[SP], 0x11C, g[T7]);
+    sw(m, g[T6], 4, 0);
+    sw(m, g[T6], 0, g[T0]);
+    g[V1] = lw(m, g[A3], 0);
+    g[T8] = g[S2] & 2;
+    g[V0] = g[S2] & 0x10;
+    if g[S2] != g[V1] {
+        sprite_modes(m, g);
+    }
+    sw(m, g[A3], 0, g[S2]);
+    // 4. Primitive colour and combiner.
+    g[V0] = li(0x8012_0000);
+    g[V0] = lw(m, g[V0], 0x17B0);
+    g[AT] = li(0x8012_0000);
+    g[T7] = li(0xFA00_0000);
+    g[T6] = addu(g[V0], 8);
+    sw(m, g[AT], 0x17B0, g[T6]);
+    sw(m, g[V0], 0, g[T7]);
+    g[T9] = lbu(m, g[SP], 0x1AF);
+    g[T8] = lbu(m, g[SP], 0x1B3);
+    g[T6] = sll(g[T9], 24);
+    g[T9] = sll(g[T8], 16);
+    g[T7] = g[T6] | g[T9];
+    g[T6] = lbu(m, g[SP], 0x1B7);
+    g[T9] = sll(g[T6], 8);
+    g[T8] = g[T7] | g[T9];
+    g[T7] = lbu(m, g[SP], 0x1BB);
+    g[T6] = sll(g[S2], 15);
+    g[T9] = g[T8] | g[T7];
+    sw(m, g[V0], 4, g[T9]);
+    if (g[T6] as i64) < 0 {
+        g[T8] = lw(m, g[SP], 0x11C);
+        g[T9] = li(0xFC11_FE23);
+        g[T7] = addu(g[T8], 8);
+        sw(m, g[SP], 0x11C, g[T7]);
+        g[T6] = (-0x805i64) as u64;
+        sw(m, g[T8], 4, g[T6]);
+        sw(m, g[T8], 0, g[T9]);
+    } else {
+        g[T8] = sll(g[S2], 3);
+        g[T7] = lw(m, g[SP], 0x11C);
+        if (g[T8] as i64) < 0 {
+            g[T7] = lw(m, g[SP], 0x11C);
+            g[T6] = li(0xFCFF_0000);
+            g[T8] = li(0xFF2D_0000);
+            g[T9] = addu(g[T7], 8);
+            sw(m, g[SP], 0x11C, g[T9]);
+            g[T8] = g[T8] | 0xFEFF;
+            g[T6] = g[T6] | 0x97FF;
+            sw(m, g[T7], 0, g[T6]);
+            sw(m, g[T7], 4, g[T8]);
+        } else {
+            g[T9] = addu(g[T7], 8);
+            sw(m, g[SP], 0x11C, g[T9]);
+            g[T6] = li(0xFC11_0000);
+            g[T8] = li(0xFF2F_FFFF);
+            g[T6] = g[T6] | 0x9623;
+            sw(m, g[T7], 0, g[T6]);
+            sw(m, g[T7], 4, g[T8]);
+        }
+    }
+    // 5. A colour-index image: the TLUT mode and the palette.
+    g[T7] = lbu(m, g[S0], 4);
+    g[T9] = lw(m, g[SP], 0x11C);
+    g[AT] = 2;
+    g[T6] = addu(g[T9], 8);
+    if g[T7] == g[AT] {
+        sw(m, g[SP], 0x11C, g[T6]);
+        g[T8] = li(0xE300_1001);
+        g[T7] = 0x8000;
+        sw(m, g[T9], 4, g[T7]);
+        sw(m, g[T9], 0, g[T8]);
+        g[T9] = lbu(m, g[S0], 5);
+        g[T6] = lw(m, g[SP], 0x11C);
+        g[T7] = li(0xFD10_0000);
+        g[T8] = addu(g[T6], 8);
+        if g[T9] != 0 {
+            g[T9] = lw(m, g[SP], 0x11C);
+            g[T8] = li(0xFD10_0000);
+            g[A3] = li(0xE600_0000);
+            g[T6] = addu(g[T9], 8);
+            sw(m, g[SP], 0x11C, g[T6]);
+            sw(m, g[T9], 0, g[T8]);
+            g[T7] = lw(m, g[S0], 8);
+            g[T8] = li(0xE800_0000);
+            sw(m, g[T9], 4, g[T7]);
+            g[T9] = lw(m, g[SP], 0x11C);
+            g[T6] = addu(g[T9], 8);
+            sw(m, g[SP], 0x11C, g[T6]);
+            sw(m, g[T9], 4, 0);
+            sw(m, g[T9], 0, g[T8]);
+            g[T7] = lw(m, g[SP], 0x11C);
+            g[T6] = li(0xF500_0100);
+            g[T9] = addu(g[T7], 8);
+            sw(m, g[SP], 0x11C, g[T9]);
+            g[T8] = li(0x700_0000);
+            sw(m, g[T7], 4, g[T8]);
+            sw(m, g[T7], 0, g[T6]);
+            g[T7] = lw(m, g[SP], 0x11C);
+            g[T9] = addu(g[T7], 8);
+            sw(m, g[SP], 0x11C, g[T9]);
+            sw(m, g[T7], 4, 0);
+            sw(m, g[T7], 0, g[A3]);
+            g[T6] = lw(m, g[SP], 0x11C);
+            g[T9] = li(0x73F_C000);
+            g[T8] = addu(g[T6], 8);
+            sw(m, g[SP], 0x11C, g[T8]);
+            g[T7] = li(0xF000_0000);
+            sw(m, g[T6], 0, g[T7]);
+            sw(m, g[T6], 4, g[T9]);
+            g[T6] = lw(m, g[SP], 0x11C);
+            g[T8] = addu(g[T6], 8);
+            sw(m, g[SP], 0x11C, g[T8]);
+            sw(m, g[T6], 4, 0);
+            sw(m, g[T6], 0, g[T0]);
+        } else {
+            sw(m, g[SP], 0x11C, g[T8]);
+            sw(m, g[T6], 0, g[T7]);
+            g[T9] = lw(m, g[S0], 8);
+            g[T7] = li(0xE800_0000);
+            g[A3] = li(0xE600_0000);
+            sw(m, g[T6], 4, g[T9]);
+            g[T6] = lw(m, g[SP], 0x11C);
+            g[T8] = addu(g[T6], 8);
+            sw(m, g[SP], 0x11C, g[T8]);
+            sw(m, g[T6], 4, 0);
+            sw(m, g[T6], 0, g[T7]);
+            g[T9] = lw(m, g[SP], 0x11C);
+            g[T8] = li(0xF500_0100);
+            g[T6] = addu(g[T9], 8);
+            sw(m, g[SP], 0x11C, g[T6]);
+            g[T7] = li(0x700_0000);
+            sw(m, g[T9], 4, g[T7]);
+            sw(m, g[T9], 0, g[T8]);
+            g[T9] = lw(m, g[SP], 0x11C);
+            g[T6] = addu(g[T9], 8);
+            sw(m, g[SP], 0x11C, g[T6]);
+            sw(m, g[T9], 4, 0);
+            sw(m, g[T9], 0, g[A3]);
+            g[T8] = lw(m, g[SP], 0x11C);
+            g[T6] = li(0x703_C000);
+            g[T7] = addu(g[T8], 8);
+            sw(m, g[SP], 0x11C, g[T7]);
+            g[T9] = li(0xF000_0000);
+            sw(m, g[T8], 0, g[T9]);
+            sw(m, g[T8], 4, g[T6]);
+            g[T8] = lw(m, g[SP], 0x11C);
+            g[T7] = addu(g[T8], 8);
+            sw(m, g[SP], 0x11C, g[T7]);
+            sw(m, g[T8], 4, 0);
+            sw(m, g[T8], 0, g[T0]);
+        }
+        g[T7] = lw(m, g[SP], 0x11C);
+        g[T9] = addu(g[T7], 8);
+        sw(m, g[SP], 0x11C, g[T9]);
+        sw(m, g[T7], 4, 0);
+        sw(m, g[T7], 0, g[A3]);
+    }
+    // 6. dsdx and dtdy.
+    g[AT] = li(0x500_0000);
+    g[T6] = g[S2] & g[AT];
+    sw(m, g[SP], 0x80, g[T6]);
+    if g[T6] == 0 {
+        g[AT] = li(0x4480_0000);
+        f[10].set_u32l(g[AT] as u32);
+        g[AT] = li(0x3F00_0000);
+        f[6].set_u32l(g[AT] as u32);
+        f[4].set_fl(f[10].fl() / f[14].fl());
+        f[8].set_fl(f[4].fl() + f[6].fl());
+        f[10].set_u32l(fpu::trunc_w_s(f[8].fl()));
+        g[T6] = s32(f[10].u32l());
+        sw(m, g[SP], 0x15C, g[T6]);
+    } else {
+        g[T7] = 0x400;
+        sw(m, g[SP], 0x15C, g[T7]);
+    }
+    g[AT] = li(0xA00_0000);
+    g[V0] = g[S2] & g[AT];
+    g[AT] = li(0x4480_0000);
+    if g[V0] == 0 {
+        f[4].set_u32l(g[AT] as u32);
+        f[6].set_u32l(lw(m, g[SP], 0x198) as u32);
+        g[AT] = li(0x3F00_0000);
+        f[10].set_u32l(g[AT] as u32);
+        f[8].set_fl(f[4].fl() / f[6].fl());
+        f[4].set_fl(f[8].fl() + f[10].fl());
+        f[6].set_u32l(fpu::trunc_w_s(f[4].fl()));
+        g[T9] = s32(f[6].u32l());
+        sw(m, g[SP], 0x158, g[T9]);
+    } else {
+        g[T8] = 0x400;
+        sw(m, g[SP], 0x158, g[T8]);
+    }
+    // 7. The tiles.
+    g[T0] = u64::MAX;
+    if g[S1] != 0 {
+        sprite_tiles(m, ctx);
+    }
+    // 8. The TLUT mode back; the cursor.
+    let g = &mut ctx.gpr;
+    g[V0] = lbu(m, g[S0], 4);
+    g[AT] = 2;
+    g[T6] = lw(m, g[SP], 0x11C);
+    if g[V0] == g[AT] {
+        g[T8] = addu(g[T6], 8);
+        sw(m, g[SP], 0x11C, g[T8]);
+        g[T7] = li(0xE300_1001);
+        sw(m, g[T6], 0, g[T7]);
+        sw(m, g[T6], 4, 0);
+    }
+    g[T9] = lw(m, g[SP], 0x11C);
+    g[AT] = li(0x8012_0000);
+    sw(m, g[AT], 0x17B0, g[T9]);
+}
+
+/// [`func_8003D4F4`]'s step 3 when `flags != L` (`v1 = L`, `t8 = flags &
+/// 2`, `v0 = flags & 0x10`, `a3 = 0x800A4960`); the caller stores `L`.
+fn sprite_modes(m: &mut Mem, g: &mut [u64; 32]) {
+    // The render mode words and whether they are sent (a0).
+    g[A0] = 0;
+    if g[T8] != 0 {
+        g[A1] = li(0x40_0000);
+        g[A2] = li(0x10_0000);
+        g[T9] = g[V1] & 2;
+        g[A1] = g[A1] | 0x4340;
+        g[A2] = g[A2] | 0x4340;
+        if g[T9] == 0 {
+            g[A0] = 1;
+        }
+    } else {
+        g[T6] = g[S2] & 1;
+        g[A1] = li(0xC08_0000);
+        let keep;
+        if g[T6] == 0 {
+            g[A2] = li(0x302_0000);
+            g[T9] = g[V1] & 2;
+            g[A1] = g[A1] | 0x7008;
+            g[A2] = g[A2] | 0x7008;
+            keep = g[T9] == 0 && {
+                g[T6] = g[V1] & 1;
+                g[T6] != 0
+            };
+        } else {
+            g[A1] = li(0x40_0000);
+            g[A2] = li(0x10_0000);
+            g[T7] = g[V1] & 2;
+            g[A1] = g[A1] | 0x4240;
+            g[A2] = g[A2] | 0x4240;
+            keep = g[T7] == 0 && {
+                g[T8] = g[V1] & 1;
+                g[T8] != 0
+            };
+        }
+        if !keep {
+            g[A0] = 1;
+        }
+    }
+    // Bit 4 (depth from the primitive, guess).
+    g[T7] = g[A1] | 0x10;
+    if g[V0] == 0 {
+        g[T8] = g[V1] & 0x10;
+        g[T9] = lw(m, g[SP], 0x11C);
+        if g[T8] != 0 {
+            g[T6] = addu(g[T9], 8);
+            sw(m, g[SP], 0x11C, g[T6]);
+            g[T7] = li(0xEE00_0000);
+            sw(m, g[T9], 0, g[T7]);
+            sw(m, g[T9], 4, 0);
+            g[T6] = li(0xE200_1D00);
+            sprite_append(m, g, T8, T9, [(4, 0), (0, T6)]);
+            g[A0] = 1;
+        }
+    } else {
+        g[T8] = g[A2] | 0x10;
+        g[T9] = g[V1] & 0x10;
+        g[A1] = g[T7];
+        g[A2] = g[T8];
+        if g[T9] == 0 {
+            g[V0] = lw(m, g[SP], 0x11C);
+            g[T8] = li(0xEE00_0000);
+            g[T9] = li(0x800A_0000);
+            g[T7] = addu(g[V0], 8);
+            sw(m, g[SP], 0x11C, g[T7]);
+            sw(m, g[V0], 0, g[T8]);
+            g[T6] = lw(m, g[T9], 0x48D4);
+            g[A0] = 1;
+            g[T7] = sll(g[T6], 16);
+            sw(m, g[V0], 4, g[T7]);
+            g[T6] = li(0xE200_1D00);
+            g[T7] = 4;
+            sprite_append(m, g, T8, T9, [(4, T7), (0, T6)]);
+        }
+    }
+    g[V0] = g[S2] & 4;
+    if g[A0] != 0 {
+        g[T9] = li(0xE200_001C);
+        g[T6] = g[A1] | g[A2];
+        sprite_append(m, g, T7, T8, [(4, T6), (0, T9)]);
+    }
+    // Bit 2 (alpha compare, guess).
+    let mut sent = false;
+    if g[V0] != 0 {
+        g[T7] = lw(m, g[A3], 0);
+        g[T9] = lw(m, g[SP], 0x11C);
+        g[T8] = g[T7] & 4;
+        g[T6] = addu(g[T9], 8);
+        if g[T8] == 0 {
+            sw(m, g[SP], 0x11C, g[T6]);
+            g[T7] = li(0xF900_0000);
+            g[T8] = (-0xFFi64) as u64;
+            sw(m, g[T9], 4, g[T8]);
+            sw(m, g[T9], 0, g[T7]);
+            g[T7] = li(0xE200_1E01);
+            g[T8] = 1;
+            sprite_append(m, g, T9, T6, [(4, T8), (0, T7)]);
+            sent = true;
+        }
+    }
+    if !sent && g[V0] == 0 {
+        g[T9] = lw(m, g[A3], 0);
+        g[T7] = lw(m, g[SP], 0x11C);
+        g[T6] = g[T9] & 4;
+        g[T8] = addu(g[T7], 8);
+        if g[T6] != 0 {
+            sw(m, g[SP], 0x11C, g[T8]);
+            g[T9] = li(0xE200_1E01);
+            sw(m, g[T7], 0, g[T9]);
+            sw(m, g[T7], 4, 0);
+        }
+    }
+    g[T6] = g[S2] & 0x100;
+    // Bits 8 and 5 (texture filter, guess).
+    g[T9] = g[S2] & 0x20;
+    if g[T6] != 0 {
+        g[T7] = lw(m, g[A3], 0);
+        g[T8] = g[T7] & 0x100;
+        g[T7] = li(0xE300_0000);
+        if g[T8] == 0 {
+            g[T7] = g[T7] | 0x1201;
+            g[T8] = 0x3000;
+            sprite_append(m, g, T9, T6, [(4, T8), (0, T7)]);
+            return;
+        }
+    }
+    g[T8] = g[S2] & 0x120;
+    if g[T9] != 0 {
+        g[T6] = lw(m, g[A3], 0);
+        g[T7] = g[T6] & 0x20;
+        g[T6] = li(0xE300_0000);
+        if g[T7] == 0 {
+            g[T6] = g[T6] | 0x1201;
+            g[T7] = 0x3000;
+            sprite_append(m, g, T8, T9, [(4, T7), (0, T6)]);
+            return;
+        }
+    }
+    if g[T8] == 0 {
+        g[T9] = lw(m, g[A3], 0);
+        g[T7] = lw(m, g[SP], 0x11C);
+        g[T6] = g[T9] & 0x120;
+        g[T8] = addu(g[T7], 8);
+        if g[T6] != 0 {
+            sw(m, g[SP], 0x11C, g[T8]);
+            g[T9] = li(0xE300_1201);
+            sw(m, g[T7], 0, g[T9]);
+            sw(m, g[T7], 4, 0);
+        }
+    }
+}
+
+/// [`func_8003D4F4`]'s step 7 (`s1` the first tile, `t0 = -1`, `v0 =
+/// flags & 0xA000000`).
+fn sprite_tiles(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[A2] = lh(m, g[S0], 0xC);
+    g[T2] = u64::MAX;
+    g[T1] = 0x2328;
+    g[T3] = 0x2328;
+    g[RA] = 0;
+    if (g[A2] as i64) <= 0 {
+        return;
+    }
+    g[A0] = lh(m, g[S1], 0);
+    g[T5] = g[S2] & 0x2000;
+    g[T6] = sll(g[T5], 16);
+    g[T5] = sra(g[T6], 16);
+    if (g[A0] as i64) <= 0 {
+        return;
+    }
+    g[AT] = li(0x800B_0000);
+    f[18].set_u32l(lw(m, g[AT], -0x54E8) as u32);
+    g[AT] = li(0x4200_0000);
+    f[16].set_u32l(g[AT] as u32);
+    sw(m, g[SP], 0x7C, g[V0]);
+    // QUIRK: uninitialised for the first tile (see the doc).
+    g[T4] = lw(m, g[SP], 0x150);
+    loop {
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        // The tile's columns [t0, t1) in the current row.
+        g[A1] = g[S2] & 0x4000;
+        if g[T5] == 0 {
+            g[T1] = addu(g[A0], g[T0]);
+        } else {
+            g[T0] = subu(g[T1], g[A0]);
+        }
+        g[T9] = sll(g[A1], 16);
+        let fits = (g[T0] as i64) >= 0 && {
+            g[T7] = lh(m, g[S0], 0);
+            g[AT] = slt(g[T7], g[T1]);
+            g[AT] == 0
+        };
+        g[T6] = sra(g[T9], 16);
+        if !fits {
+            // A new row [t2, t3).
+            g[AT] = u64::MAX;
+            g[A1] = g[T6];
+            if g[T2] != g[AT] {
+                if g[A1] == 0 {
+                    g[V0] = lh(m, g[S1], 2);
+                    g[T2] = g[T3];
+                    if g[V0] == 0 {
+                        g[T9] = lh(m, g[S0], 0xE);
+                        g[T3] = addu(g[T3], g[T9]);
+                    } else {
+                        g[T3] = addu(g[T3], g[V0]);
+                    }
+                } else {
+                    g[V0] = lh(m, g[S1], 2);
+                    g[T3] = g[T2];
+                    if g[V0] == 0 {
+                        g[T7] = lh(m, g[S0], 0xE);
+                        g[T2] = subu(g[T2], g[T7]);
+                    } else {
+                        g[T2] = subu(g[T2], g[V0]);
+                    }
+                }
+            } else if g[T6] == 0 {
+                g[V0] = lh(m, g[S1], 2);
+                g[T2] = 0;
+                if g[V0] == 0 {
+                    g[T3] = lh(m, g[S0], 0xE);
+                } else {
+                    g[T3] = g[V0];
+                }
+            } else {
+                g[V0] = lh(m, g[S1], 2);
+                g[V1] = lh(m, g[S0], 2);
+                g[T3] = g[V1];
+                if g[V0] == 0 {
+                    g[T8] = lh(m, g[S0], 0xE);
+                    g[T2] = subu(g[V1], g[T8]);
+                } else {
+                    g[T2] = subu(g[V1], g[V0]);
+                }
+            }
+            g[T8] = lh(m, g[SP], 0x192);
+            if (g[T2] as i64) < 0 {
+                return;
+            }
+            g[T6] = lh(m, g[S0], 2);
+            g[T0] = 0;
+            g[T1] = g[A0];
+            g[AT] = slt(g[T6], g[T3]);
+            g[T4] = subu(g[T3], g[T2]);
+            if g[AT] != 0 {
+                return;
+            }
+            // The screen rows Y0, Y1 and the texture row t.
+            f[8].set_u32l(g[T8] as u32);
+            f[4].set_u32l(lw(m, g[SP], 0x128) as u32);
+            f[6].set_u32l(g[T2] as u32);
+            f[10].set_fl(fpu::cvt_s_w(f[8].u32l(), fpu::NEAREST));
+            g[T4] = addu(g[T4], u64::MAX);
+            g[T7] = sll(g[T4], 5);
+            g[AT] = li(0x4480_0000);
+            f[2].set_fl(f[10].fl() - f[4].fl());
+            if g[T5] != 0 {
+                g[T1] = lh(m, g[S0], 0);
+                g[T0] = subu(g[T1], g[A0]);
+            }
+            f[8].set_fl(fpu::cvt_s_w(f[6].u32l(), fpu::NEAREST));
+            f[10].set_u32l(lw(m, g[SP], 0x198) as u32);
+            f[6].set_u32l(g[T3] as u32);
+            f[4].set_fl(f[8].fl() * f[10].fl());
+            f[8].set_fl(fpu::cvt_s_w(f[6].u32l(), fpu::NEAREST));
+            f[0].set_fl(f[2].fl() + f[4].fl());
+            f[4].set_fl(f[8].fl() * f[10].fl());
+            f[8].set_u32l(lw(m, g[SP], 0x198) as u32);
+            sw(m, g[SP], 0x17C, u64::from(f[0].u32l()));
+            f[12].set_fl(f[2].fl() + f[4].fl());
+            sw(m, g[SP], 0x174, u64::from(f[12].u32l()));
+            if g[A1] != 0 {
+                f[6].set_u32l(g[AT] as u32);
+                g[AT] = li(0x3F00_0000);
+                f[4].set_u32l(g[AT] as u32);
+                f[10].set_fl(f[6].fl() / f[8].fl());
+                g[T8] = g[S2] & 0x100;
+                f[6].set_fl(f[10].fl() + f[4].fl());
+                f[8].set_u32l(fpu::trunc_w_s(f[6].fl()));
+                f[6].set_fl(f[0].fl() + f[18].fl());
+                g[T6] = s32(f[8].u32l());
+                f[8].set_u32l(fpu::trunc_w_s(f[6].fl()));
+                f[10].set_u32l(g[T6] as u32);
+                g[T7] = s32(f[8].u32l());
+                f[4].set_fl(fpu::cvt_s_w(f[10].u32l(), fpu::NEAREST));
+                f[10].set_u32l(g[T7] as u32);
+                g[T7] = lw(m, g[SP], 0x7C);
+                f[6].set_fl(fpu::cvt_s_w(f[10].u32l(), fpu::NEAREST));
+                f[8].set_fl(f[6].fl() - f[0].fl());
+                f[10].set_fl(f[4].fl() * f[8].fl());
+                f[6].set_u32l(fpu::trunc_w_s(f[10].fl()));
+                g[V0] = s32(f[6].u32l());
+                g[V0] = addu(g[V0], 0x10);
+                g[T6] = sra(g[V0], 5);
+                g[T4] = g[T6];
+                if g[T8] != 0 {
+                    g[T4] = addu(g[T6], 0x10);
+                }
+                if g[T7] != 0 {
+                    f[4].set_fl(f[12].fl() - f[0].fl());
+                    f[8].set_fl(f[16].fl() * f[4].fl());
+                    f[10].set_u32l(fpu::trunc_w_s(f[8].fl()));
+                    g[T6] = s32(f[10].u32l());
+                    g[T4] = subu(g[T4], g[T6]);
+                }
+            } else {
+                g[T4] = g[T7];
+            }
+        }
+        // The texture column s.
+        g[T7] = lh(m, g[SP], 0x18E);
+        if g[T5] == 0 {
+            f[10].set_u32l(g[T7] as u32);
+            f[4].set_u32l(lw(m, g[SP], 0x12C) as u32);
+            g[AT] = li(0x4480_0000);
+            f[6].set_fl(fpu::cvt_s_w(f[10].u32l(), fpu::NEAREST));
+            f[10].set_u32l(g[T0] as u32);
+            g[T8] = g[S2] & 0x100;
+            f[8].set_fl(f[6].fl() - f[4].fl());
+            f[6].set_fl(fpu::cvt_s_w(f[10].u32l(), fpu::NEAREST));
+            f[10].set_u32l(g[AT] as u32);
+            g[AT] = li(0x3F00_0000);
+            f[4].set_fl(f[6].fl() * f[14].fl());
+            f[6].set_fl(f[10].fl() / f[14].fl());
+            f[0].set_fl(f[8].fl() + f[4].fl());
+            f[8].set_u32l(g[AT] as u32);
+            f[4].set_fl(f[6].fl() + f[8].fl());
+            f[10].set_u32l(fpu::trunc_w_s(f[4].fl()));
+            f[4].set_fl(f[0].fl() + f[18].fl());
+            g[T6] = s32(f[10].u32l());
+            f[10].set_u32l(fpu::trunc_w_s(f[4].fl()));
+            f[6].set_u32l(g[T6] as u32);
+            g[T7] = s32(f[10].u32l());
+            f[8].set_fl(fpu::cvt_s_w(f[6].u32l(), fpu::NEAREST));
+            f[6].set_u32l(g[T7] as u32);
+            f[4].set_fl(fpu::cvt_s_w(f[6].u32l(), fpu::NEAREST));
+            f[10].set_fl(f[4].fl() - f[0].fl());
+            f[6].set_fl(f[8].fl() * f[10].fl());
+            f[4].set_u32l(fpu::trunc_w_s(f[6].fl()));
+            g[V1] = s32(f[4].u32l());
+            g[V1] = addu(g[V1], 0x10);
+            g[T6] = sra(g[V1], 5);
+            g[V0] = g[T6];
+            if g[T8] != 0 {
+                g[V0] = addu(g[T6], 0x10);
+            }
+        } else {
+            g[T7] = lw(m, g[SP], 0x80);
+            g[V1] = subu(g[T1], g[T0]);
+            g[V1] = addu(g[V1], u64::MAX);
+            g[V0] = sll(g[V1], 5);
+            g[V1] = g[V0];
+            if g[T7] != 0 {
+                g[T9] = lh(m, g[SP], 0x18E);
+                f[10].set_u32l(g[T1] as u32);
+                f[8].set_u32l(lw(m, g[SP], 0x12C) as u32);
+                f[6].set_u32l(g[T9] as u32);
+                f[4].set_fl(fpu::cvt_s_w(f[6].u32l(), fpu::NEAREST));
+                f[6].set_fl(fpu::cvt_s_w(f[10].u32l(), fpu::NEAREST));
+                f[10].set_u32l(g[T0] as u32);
+                f[0].set_fl(f[4].fl() - f[8].fl());
+                f[4].set_fl(f[6].fl() * f[14].fl());
+                f[6].set_fl(fpu::cvt_s_w(f[10].u32l(), fpu::NEAREST));
+                f[8].set_fl(f[0].fl() + f[4].fl());
+                f[4].set_fl(f[6].fl() * f[14].fl());
+                f[10].set_fl(f[0].fl() + f[4].fl());
+                f[6].set_fl(f[8].fl() - f[10].fl());
+                f[4].set_fl(f[16].fl() * f[6].fl());
+                f[8].set_u32l(fpu::trunc_w_s(f[4].fl()));
+                g[T8] = s32(f[8].u32l());
+                g[V0] = addu(g[V1], g[T8]);
+            }
+        }
+        // Draw the tile if it has an image.
+        g[T7] = lw(m, g[S1], 4);
+        g[A1] = g[S0];
+        g[T9] = lh(m, g[SP], 0x18E);
+        f[6].set_u32l(lw(m, g[SP], 0x12C) as u32);
+        if g[T7] != 0 {
+            f[8].set_u32l(g[T9] as u32);
+            f[4].set_u32l(g[T0] as u32);
+            g[T6] = lh(m, g[SP], 0x1A2);
+            f[10].set_fl(fpu::cvt_s_w(f[8].u32l(), fpu::NEAREST));
+            g[T8] = lh(m, g[SP], 0x1A6);
+            g[T7] = lw(m, g[SP], 0x15C);
+            g[T9] = lw(m, g[SP], 0x158);
+            sw(m, g[SP], 0x1C, g[T6]);
+            f[8].set_fl(fpu::cvt_s_w(f[4].u32l(), fpu::NEAREST));
+            f[4].set_u32l(lw(m, g[SP], 0x17C) as u32);
+            g[T6] = g[S2] & 0x4000;
+            sw(m, g[SP], 0x20, g[T8]);
+            sw(m, g[SP], 0x10, u64::from(f[4].u32l()));
+            f[0].set_fl(f[10].fl() - f[6].fl());
+            f[10].set_fl(f[8].fl() * f[14].fl());
+            f[8].set_u32l(g[T1] as u32);
+            g[T8] = sll(g[T6], 16);
+            sw(m, g[SP], 0x2C, g[T7]);
+            g[T7] = sra(g[T8], 16);
+            sw(m, g[SP], 0x30, g[T9]);
+            g[T9] = sltu(g[T7], 1);
+            f[6].set_fl(f[0].fl() + f[10].fl());
+            sw(m, g[SP], 0x184, g[RA]);
+            sw(m, g[SP], 0x38, g[T9]);
+            f[10].set_fl(fpu::cvt_s_w(f[8].u32l(), fpu::NEAREST));
+            g[A3] = s32(f[6].u32l());
+            f[8].set_u32l(lw(m, g[SP], 0x174) as u32);
+            g[A0] = addu(g[SP], 0x11C);
+            g[A2] = g[S1];
+            sw(m, g[SP], 0x24, g[V0]);
+            f[6].set_fl(f[10].fl() * f[14].fl());
+            f[10].set_u32l(lw(m, g[SP], 0x170) as u32);
+            sw(m, g[SP], 0x28, g[T4]);
+            sw(m, g[SP], 0x34, g[T5]);
+            sw(m, g[SP], 0x44, g[S2]);
+            sw(m, g[SP], 0x138, g[T0]);
+            sw(m, g[SP], 0x13C, g[T1]);
+            f[4].set_fl(f[0].fl() + f[6].fl());
+            f[6].set_u32l(lw(m, g[SP], 0x16C) as u32);
+            sw(m, g[SP], 0x130, g[T2]);
+            sw(m, g[SP], 0x134, g[T3]);
+            sw(m, g[SP], 0x14, u64::from(f[4].u32l()));
+            sw(m, g[SP], 0x150, g[T4]);
+            sw(m, g[SP], 0x64, g[T5]);
+            sw(m, g[SP], 0x194, u64::from(f[14].u32l()));
+            sw(m, g[SP], 0x18, u64::from(f[8].u32l()));
+            sw(m, g[SP], 0x3C, u64::from(f[10].u32l()));
+            sw(m, g[SP], 0x40, u64::from(f[6].u32l()));
+            call(imports::func_8003BAB0, m, ctx);
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            g[AT] = li(0x4200_0000);
+            f[16].set_u32l(g[AT] as u32);
+            g[AT] = li(0x800B_0000);
+            f[18].set_u32l(lw(m, g[AT], -0x54E4) as u32);
+            g[T0] = lw(m, g[SP], 0x138);
+            g[T1] = lw(m, g[SP], 0x13C);
+            g[T2] = lw(m, g[SP], 0x130);
+            g[T3] = lw(m, g[SP], 0x134);
+            g[T4] = lw(m, g[SP], 0x150);
+            g[T5] = lw(m, g[SP], 0x64);
+            g[RA] = lw(m, g[SP], 0x184);
+            f[14].set_u32l(lw(m, g[SP], 0x194) as u32);
+            g[A2] = lh(m, g[S0], 0xC);
+            g[A0] = lh(m, g[S1], 0);
+        }
+        // The next tile.
+        let g = &mut ctx.gpr;
+        g[RA] = addu(g[RA], 1);
+        if g[T5] == 0 {
+            g[T0] = addu(g[T0], g[A0]);
+        } else {
+            g[T1] = subu(g[T1], g[A0]);
+        }
+        g[AT] = slt(g[RA], g[A2]);
+        g[S1] = addu(g[S1], 8);
+        if g[AT] == 0 {
+            return;
+        }
+        g[A0] = lh(m, g[S1], 0);
+        if (g[A0] as i64) <= 0 {
+            break;
+        }
+    }
+    let g = &mut ctx.gpr;
+    sw(m, g[SP], 0x150, g[T4]);
+}
+
 /// `func_80046330(_, mode)` (fog and the default light by mode, **guess**:
 /// a track's environment): for `mode` 9..=0x12 (a full 64-bit test, signed
 /// below 9 and 0x10): [`func_80038DBC`]`(1)` (clear bit 6 of the settings
