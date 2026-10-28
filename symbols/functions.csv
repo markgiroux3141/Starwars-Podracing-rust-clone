@@ -874,16 +874,16 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80065CB0,func_80065CB0,ours,0,,rust_verified,unit_diff,high,if p: [p+0xF0] = v (game::misc)
 0x80065CD0,func_80065CD0,ours,2,,rust_verified,unit_diff,high,two angles in degrees: acos(a.c) - 90 and the signed angle of b x (c x a) (game::misc)
 0x80065E18,func_80065E18,ours,0,,rust_verified,unit_diff,high,[p + 0x190] = [0x800A3080] / 4 and a vec3 copy (game::misc)
-0x80065E54,func_80065E54,ours,3,,recomp,,,
+0x80065E54,func_80065E54,ours,3,,rust_verified,unit_diff,high,pod pitch/roll eased toward the ground (guess); depth3_80065E54.rs (game::misc)
 0x80066144,func_80066144,ours,1,,rust_verified,unit_diff,high,four ground contact points and matrices (game::misc)
 0x800665A4,func_800665A4,ours,22,,recomp,,,
 0x80066A80,func_80066A80,ours,23,,recomp,,,
 0x800670CC,func_800670CC,ours,5,,recomp,,,
 0x800672D4,func_800672D4,ours,1,,rust_verified,unit_diff,high,"pod engine step (thrust, force, Hitt message) (game::misc)"
-0x80067718,func_80067718,ours,3,,recomp,,,
+0x80067718,func_80067718,ours,3,,rust_verified,unit_diff,high,flickering engine flame matrix (guess); depth3_80065E54.rs (game::misc)
 0x800678A8,func_800678A8,ours,6,,recomp,,,
 0x80067AB4,func_80067AB4,ours,4,,recomp,,,
-0x80067C70,func_80067C70,ours,3,,recomp,,,
+0x80067C70,func_80067C70,ours,3,,rust_verified,unit_diff,high,"pod orientation turned by three angles, renormalised every 9th call (guess); depth3_80065E54.rs (game::misc)"
 0x80068410,func_80068410,ours,1,,rust_verified,unit_diff,high,pod speed limit (saturating rate curve) (game::misc)
 0x800689A0,func_800689A0,ours,1,,rust_verified,unit_diff,high,"boost charge (dt, decay through func_80081700) (game::misc)"
 0x80068AAC,func_80068AAC,ours,4,,recomp,,,
@@ -895,7 +895,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8006A3EC,func_8006A3EC,ours,4,,recomp,,,
 0x8006A49C,func_8006A49C,ours,7,,recomp,,,
 0x8006A9D4,func_8006A9D4,ours,7,,recomp,,,
-0x8006ABD0,func_8006ABD0,ours,3,,recomp,,,
+0x8006ABD0,func_8006ABD0,ours,3,,rust_verified,unit_diff,high,"nearest smoke pushes a pod sideways, may spark a meter (guess); depth3_80065E54.rs (game::misc)"
 0x8006AF48,func_8006AF48,ours,5,,recomp,,,
 0x8006B304,func_8006B304,ours,0,,rust_verified,unit_diff,high,grid-cell mask from thresholds at 0x8011C858 (game::misc)
 0x8006B568,func_8006B568,ours,7,,recomp,,,
@@ -906,7 +906,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8006C6D0,func_8006C6D0,ours,0,,rust_verified,unit_diff,high,set bit 12 of [p+0x60] if bit 13 of [0x800D76F0+4i] (game::misc)
 0x8006C708,func_8006C708,ours,0,,rust_verified,unit_diff,high,bit 0/1 if any of w0..2 / w3..5 at p+0x2A0 has bit 2 or 4 (game::misc)
 0x8006C828,func_8006C828,ours,0,,rust_verified,unit_diff,high,balance of six flags above a threshold (game::misc)
-0x8006C950,func_8006C950,ours,3,,recomp,,,
+0x8006C950,func_8006C950,ours,3,,rust_verified,unit_diff,high,random charges on flagged meters (guess); depth3_80065E54.rs (game::misc)
 0x8006CA2C,func_8006CA2C,ours,21,,recomp,,,
 0x8006D0C0,func_8006D0C0,ours,0,,rust_verified,unit_diff,high,threshold flag at [p + 0x2FC] (game::misc)
 0x8006D150,func_8006D150,ours,5,,recomp,,,

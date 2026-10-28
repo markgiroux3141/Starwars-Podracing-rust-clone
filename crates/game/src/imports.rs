@@ -240,6 +240,8 @@ recomp_imports! {
     func_8005EEFC, // root
     func_80060C6C, // show or hide a node by flag bit 2
     func_80064E90, // hide and free
+    func_80065CD0, // two angles
+    func_80071820, // charge a meter
     func_800736AC, // any object of a list stopped or finished
     func_80073C58, // float clamp
     func_8007531C, // material collect (self)
@@ -256,6 +258,7 @@ recomp_imports! {
     func_80081948, // 4x4 compose
     func_800819A4, // projection onto a plane
     func_80081A2C, // closest point on a segment
+    func_80082440, // look-at matrix
     func_800827C0, // model_load's error path (not yet understood)
     func_800827E0, // quaternion slerp (self)
     func_800829F4, // quaternion to axis and angle
