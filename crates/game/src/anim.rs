@@ -372,6 +372,116 @@ pub unsafe extern "C" fn func_80005DA8(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x48);
 }
 
+/// `func_80005F54(out, o, x, i)` (a rotation track's value, **guess**):
+/// with the float `x` in `a2`, keys `k = [o + 0x11C]` (floats) and values
+/// `v = [o + 0x120]` (16-byte axis-angle records `(x, y, z, angle)`):
+/// `*out = v[i + 1]` if `k[i + 1] < x`; else `v[i]` if `x <= k[i]` (both
+/// copies word moves, `[o + 0x120]` re-read for each word); else, with `t`
+/// = [`func_80005CAC`]`(o, x, i)`, both records are copied into the frame,
+/// turned into quaternions
+/// ([`func_80082B38`](crate::math::func_80082B38)), interpolated by
+/// [`func_800827E0`](crate::math::func_800827E0)`(A, B, t, Q)` (slerp) and
+/// `out` = [`func_800829F4`](crate::math::func_800829F4)`(out, Q)` (back to
+/// axis and angle).
+///
+/// Frame (`sp - 0x78`): `ra`, `s1` (`out`), `s0` (`o`) at `+0x1C`, `+0x18`,
+/// `+0x14`, restored; `i` spilled to `+0x84` (the caller's `a3` slot)
+/// around the first call, `t` at `+0x54`, `v[i]` at `+0x68`, `v[i + 1]` at
+/// `+0x58`, `A` at `+0x44`, `B` at `+0x34`, `Q` at `+0x24`. Leaves `t6 =
+/// k`, `t7 = 4i`, `a2 = i`, `f12 = x`, `f4 = k[i + 1]`; on a copy path `v0
+/// = 16 i`, the word addresses in `t8`..`t5` and the words in `f4`..`f16`
+/// (`a0 = o` on the `v[i]` path, `f18 = k[i]` on both but the first); on
+/// the interpolation path the same for the frame copies, `s0`'s interim
+/// `sp + 0x34`, `a0 = out`, `a1 = sp + 0x24` and the callees' registers.
+///
+/// Domain: canonical pointers, `i` an index whose keys and values are in
+/// RDRAM; on the interpolation path no NaN operand of [`func_80005CAC`]
+/// (`x` is never NaN there: a NaN `x` takes it) and the callees' domains:
+/// finite records whose products stay finite.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80005F54(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x78i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x18, g[S1]);
+    sw(m, g[SP], 0x14, g[S0]);
+    g[T6] = lw(m, g[A1], 0x11C);
+    g[T7] = sll(g[A3], 2);
+    f[12].set_u32l(g[A2] as u32);
+    g[V0] = addu(g[T6], g[T7]);
+    f[4].set_u32l(lw(m, g[V0], 4) as u32);
+    g[A2] = g[A3];
+    g[S0] = g[A1];
+    g[S1] = g[A0];
+    if f[4].fl() < f[12].fl() {
+        g[V0] = sll(g[A3], 4);
+        for (k, regs) in [(T8, T9, 6), (T0, T1, 8), (T2, T3, 10), (T4, T5, 16)].into_iter().enumerate() {
+            track_word(m, g, f, A1, regs, 0x10 + 4 * k as i32, A0, 4 * k as i32);
+        }
+    } else {
+        f[18].set_u32l(lw(m, g[V0], 0) as u32);
+        g[A0] = g[S0];
+        if f[12].fl() <= f[18].fl() {
+            g[V0] = sll(g[A2], 4);
+            for (k, regs) in [(T6, T7, 4), (T8, T9, 6), (T0, T1, 8), (T2, T3, 10)].into_iter().enumerate() {
+                track_word(m, g, f, S0, regs, 4 * k as i32, S1, 4 * k as i32);
+            }
+        } else {
+            g[A1] = s32(f[12].u32l());
+            sw(m, g[SP], 0x84, g[A2]);
+            call(imports::func_80005CAC, m, ctx);
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            g[A2] = lw(m, g[SP], 0x84);
+            sw(m, g[SP], 0x54, u64::from(f[0].u32l()));
+            g[V0] = sll(g[A2], 4);
+            g[A0] = addu(g[SP], 0x44);
+            g[A1] = addu(g[SP], 0x68);
+            let regs = [(T4, T5, 16), (T6, T7, 18), (T8, T9, 4), (T0, T1, 6), (T2, T3, 8), (T4, T5, 10), (T6, T7, 16), (T8, T9, 18)];
+            for (k, r) in regs.into_iter().enumerate() {
+                let to = if k < 4 { 0x68 + 4 * k as i32 } else { 0x58 + 4 * (k as i32 - 4) };
+                track_word(m, g, f, S0, r, 4 * k as i32, SP, to);
+            }
+            call(imports::func_80082B38, m, ctx);
+            let g = &mut ctx.gpr;
+            g[S0] = addu(g[SP], 0x34);
+            g[A0] = g[S0];
+            g[A1] = addu(g[SP], 0x58);
+            call(imports::func_80082B38, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A0] = addu(g[SP], 0x44);
+            g[A1] = g[S0];
+            g[A2] = lw(m, g[SP], 0x54);
+            g[A3] = addu(g[SP], 0x24);
+            call(imports::func_800827E0, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A0] = g[S1];
+            g[A1] = addu(g[SP], 0x24);
+            call(imports::func_800829F4, m, ctx);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x14);
+    g[S1] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x78);
+}
+
+/// One word of [`func_80005F54`]'s record copies: `ta = [g[base] + 0x120]`
+/// (re-read each time), `tb = ta + v0`, the word `[tb + off]` into the FPR
+/// `fr` and stored at `[g[dst] + to]`.
+fn track_word(m: &mut Mem, g: &mut [u64; 32], f: &mut [Fpr; 32], base: usize, (ta, tb, fr): (usize, usize, usize), off: i32, dst: usize, to: i32) {
+    g[ta] = lw(m, g[base], 0x120);
+    g[tb] = addu(g[ta], g[V0]);
+    f[fr].set_u32l(lw(m, g[tb], off) as u32);
+    sw(m, g[dst], to, u64::from(f[fr].u32l()));
+}
+
 /// `func_80006120(o)` (a vec3 track to its node's translation, **guess**):
 /// `p` = [`func_80005DA8`]`(o, u, s)` with the time `u = [o + 0x114]` (a
 /// float, passed in `a2`) and the segment `s = [o + 0x118]`. If bit 29 of

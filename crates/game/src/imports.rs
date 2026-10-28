@@ -32,12 +32,15 @@ recomp_imports! {
     func_80006EC0, // track time blend
     func_80006F28, // object +0xDC
     func_80006FD4, // empty
+    func_8000787C, // volume word from a float
     func_80007A44, // slot +0x18 clear
     func_80007CE4, // handle lookup
     func_80007F5C, // handle length
     func_80008718, // special sound id
     func_80008760, // sound request
     func_80008B14, // sound request if audible
+    func_80008B68, // sound request at least 1.0
+    func_80009744, // mode parameters
     func_8000A44C, // record init
     func_8000A920, // record or global on/off
     func_8000AA04, // record +0/+2 halfwords
@@ -54,6 +57,7 @@ recomp_imports! {
     func_8000AF4C, // entry floats
     func_8000B02C, // entry +0xC/+0x10
     func_8000B1B0, // entry select
+    func_8000B98C, // nearer selected entry's matrix
     func_8000C5F0, // push current id
     func_8000C6C8, // float clamp-add
     func_8000C724, // int clamp-add
@@ -126,6 +130,7 @@ recomp_imports! {
     func_80017874, // 4x4 identity
     func_80017918, // 4x4 rows scaled
     func_800179EC, // triangle plane
+    func_80017AC0, // plane from normal and point
     func_80017B7C, // node translation set
     func_80017BA8, // 4x4 to node transform
     func_80017C18, // node transform to 4x4
@@ -246,9 +251,12 @@ recomp_imports! {
     func_80081730, // point x 4x4 (w = 1)
     func_80081814, // 4x4 split
     func_80081948, // 4x4 compose
+    func_800819A4, // projection onto a plane
     func_80081A2C, // closest point on a segment
     func_800827C0, // model_load's error path (not yet understood)
     func_800827E0, // quaternion slerp (self)
+    func_800829F4, // quaternion to axis and angle
+    func_80082B38, // quaternion from axis and angle
     func_80082BE0, // random number
     func_80082C80, // node world matrix (self)
     func_80082FA4, // path to a node (self)
