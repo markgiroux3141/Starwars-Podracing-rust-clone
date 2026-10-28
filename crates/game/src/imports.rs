@@ -47,6 +47,7 @@ recomp_imports! {
     func_8000AB24, // record or global colour bytes
     func_8000ABD4, // record texture pixels
     func_8000AC34, // record flags |=
+    func_8000AC60, // record flags &= !
     func_8000ACC0, // entries reset
     func_8000AED4, // entry flags |=
     func_8000AEFC, // entry +6/+4/+8
@@ -60,10 +61,12 @@ recomp_imports! {
     func_8000D5EC, // edit setting
     func_8000DA6C, // [0x8009B7E4]
     func_8000E680, // record position from pixels
+    func_8000E738, // record +4/+6 from pixels
     func_8000E8C4, // node tree first word (self)
     func_8000E9BC, // six optional bytes
     func_8000EA4C, // node tree bytes (self)
     func_8000EBE8, // project a point
+    func_8000EEE0, // HUD record scaled and faded
     func_8000F5A0, // depth probes
     func_8000FD74, // 2x8 table entry
     func_8000FEAC, // marker word and triple
@@ -78,6 +81,7 @@ recomp_imports! {
     func_80011F38, // glyph rectangle
     func_800125E4, // texture load
     func_800129E4, // text width
+    func_80012BF0, // text drawer
     func_80014CC0, // sin and cos in degrees
     func_80014D4C, // asin in degrees
     func_80014F2C, // acos in degrees
@@ -137,6 +141,7 @@ recomp_imports! {
     func_80018324, // node header init
     func_800183A8, // [o + 4] (second)
     func_80018450, // empty (two arguments)
+    func_8001F464, // bit 1 of [0x80113688]
     func_80029A3C, // profile record reset
     func_80029C24, // part prices and affordability
     func_8002D968, // three bytes equal (bit 14)
@@ -229,6 +234,7 @@ recomp_imports! {
     func_80081A2C, // closest point on a segment
     func_800827C0, // model_load's error path (not yet understood)
     func_800827E0, // quaternion slerp (self)
+    func_80082BE0, // random number
     func_80082C80, // node world matrix (self)
     func_80082FA4, // path to a node (self)
     func_80083190, // path matrix

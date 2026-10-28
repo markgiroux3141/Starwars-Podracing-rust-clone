@@ -191,7 +191,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8000EA4C,func_8000EA4C,ours,1,,rust_verified,unit_diff,high,node tree: six bytes via func_8000E9BC (recursive through the C) (game::misc)
 0x8000EBE8,func_8000EBE8,ours,1,,rust_verified,unit_diff,high,project a point to the screen through 0x80112E20 and a viewport; margins of 8 (game::misc)
 0x8000EEE0,func_8000EEE0,ours,2,,rust_verified,unit_diff,high,HUD record scaled about the screen centre and faded (game::misc)
-0x8000F0DC,func_8000F0DC,ours,3,,recomp,,,
+0x8000F0DC,func_8000F0DC,ours,3,,rust_verified,unit_diff,high,"HUD marker fading by counter and screen-centre distance, eight satellites via func_8000EEE0 (guess: target ring) (game::misc)"
 0x8000F5A0,func_8000F5A0,ours,0,render,rust_verified,unit_diff,high,depth-buffer probes: 8x8 window counts and point samples; QUIRK: unbounded sample reads (game::render)
 0x8000FA2C,func_8000FA2C,ours,4,,recomp,,,
 0x8000FCA4,func_8000FCA4,ours,0,,rust_verified,unit_diff,high,byte 3 of word k at 0x8009B824; QUIRK unbounded (game::misc)
@@ -210,7 +210,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80010080,func_80010080,ours,9,,recomp,,,
 0x800105DC,func_800105DC,ours,2,,rust_verified,unit_diff,high,screen markers for 40 flagged points (two record lists) (game::misc)
 0x80010B34,func_80010B34,ours,2,,rust_verified,unit_diff,high,screen markers for the tracked points (game::misc)
-0x80010EA0,func_80010EA0,ours,3,,recomp,,,
+0x80010EA0,func_80010EA0,ours,3,,rust_verified,unit_diff,high,"falling particles drawn as streaks: spawn by RNG near the camera, fall by wind/speed, project, depth-hidden state, size by distance and speed band (guess: rain); QUIRK stale/uninitialised w frame word (game::misc)"
 0x800116E8,func_800116E8,ours,1,,rust_verified,unit_diff,high,"turn off the 80 listed records, clear their bytes (game::misc)"
 0x80011764,func_80011764,ours,0,,rust_verified,unit_diff,high,"[0x8009B878] = f12, [0x8009B87C] = f14 (game::misc)"
 0x80011778,func_80011778,ours,0,,rust_verified,unit_diff,high,four bytes at 0x8009B874 from a0-a3 (game::misc)
@@ -241,7 +241,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800129E4,func_800129E4,ours,0,,rust_verified,unit_diff,high,"text width: sum of glyph advances (+2 of 16-byte glyphs) up to NUL or ~n; ~~ literal, ~X skipped; lowercase folded if font lacks it; chars >= 0x97 remapped via 0x800A1C86/0x800A1CD8 to an extended table; QUIRKs: first==0 overrides extended glyphs, ~ before NUL runs past the string (game::misc)"
 0x80012B5C,func_80012B5C,ours,0,,rust_verified,unit_diff,high,lookup c in 16-byte records [o+0x5C] for c in [o+0x5A]..[o+0x5B]; QUIRK a miss copies uninitialised stack words (game::misc)
 0x80012BF0,func_80012BF0,ours,1,,rust_verified,unit_diff,high,"text drawer: walks a string with ~ escapes (colours ~0-9 via 0x800A1CA8 and func_80011F04, ~b segments vs [0x800A1CA4], ~k/~o/~s four-side/outline/shadow effects, ~p, ~c/~r centre/right via func_800129E4 in the selected font, ~n, ~t, ~~), draws glyphs on texture page p via func_80011F38 and accents (>= 0x97 through 0x800A1C86/0x800A1CD8) after the base letter; end position at 0x800A1CD4; QUIRKs: fp/s7 and glyph slots from uninitialised frame halfwords, page -2 draws missing glyphs as the previous one, page -5 redraws stale accent slots, ~ before NUL runs past the string (game::misc)"
-0x80013DC0,func_80013DC0,ours,2,,recomp,,,
+0x80013DC0,func_80013DC0,ours,2,,rust_verified,unit_diff,high,"draw a string with every page of the selected font: ~b scan, ~fD font prefix, colour/combine/texture setup by format, text box queued, cursor to end (game::misc)"
 0x800141EC,func_800141EC,ours,1,,rust_verified,unit_diff,high,"set up a glyph: colour, combine, texture prologue by font format, metrics, texture load (game::render)"
 0x80014568,func_80014568,ours,1,,rust_verified,unit_diff,high,"a glyph with an outline (o), shadow (s) or four-way (f) copies in black, then itself (game::render)"
 0x80014C98,func_80014C98,ours,0,render,rust_verified,unit_diff,high,"gDPPipeSync (0xE7000000, 0) onto the display list at [0x801217B0] (game::render)"
