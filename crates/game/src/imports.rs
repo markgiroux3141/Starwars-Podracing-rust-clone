@@ -240,15 +240,24 @@ recomp_imports! {
     func_8005EEFC, // root
     func_80060C6C, // show or hide a node by flag bit 2
     func_80064E90, // hide and free
+    func_80065810, // start a Smok element
+    func_80065C50, // set position
+    func_80065C74, // set vector
+    func_80065C98, // set +0x68
+    func_80065CB0, // set +0xF0
     func_80065CD0, // two angles
     func_80071820, // charge a meter
+    func_800735BC, // run object list
+    func_80073640, // stop object list
     func_800736AC, // any object of a list stopped or finished
     func_80073C58, // float clamp
     func_8007531C, // material collect (self)
     func_80075490, // material hand-out (self)
+    func_800755FC, // share materials
     func_8007B430, // first textured material (self)
     func_8007B544, // set a tree's animations (self)
     func_8007BB28, // transform node
+    func_8007EE40, // getter [0x800A6700]
     func_8008035C, // spline walker value
     func_800811DC, // 64-bit tick count
     func_80081530, // n bytes equal

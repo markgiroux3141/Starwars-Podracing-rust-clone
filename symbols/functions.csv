@@ -912,7 +912,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8006D150,func_8006D150,ours,5,,recomp,,,
 0x8006D7F0,func_8006D7F0,ours,1,,rust_verified,unit_diff,high,steer away from the nearest Test element (game::misc)
 0x8006D9DC,func_8006D9DC,ours,0,,rust_verified,unit_diff,high,value eased toward a target by rate * dt (game::misc)
-0x8006DB1C,func_8006DB1C,ours,3,,recomp,,,
+0x8006DB1C,func_8006DB1C,ours,3,,rust_verified,unit_diff,high,"engine pitch target (gear by random numbers) and approach, guess (game::misc)"
 0x8006E008,func_8006E008,ours,0,,rust_verified,unit_diff,high,QUIRK uninitialised frame word [sp-8] == 2 (game::misc)
 0x8006E034,func_8006E034,ours,5,,recomp,,,
 0x8006E1CC,func_8006E1CC,ours,6,,recomp,,,
@@ -953,13 +953,13 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8007531C,func_8007531C,ours,1,,rust_verified,unit_diff,high,collect a node tree's materials (self-recursive) (game::misc)
 0x80075490,func_80075490,ours,1,,rust_verified,unit_diff,high,hand out collected materials round-robin (self) (game::misc)
 0x800755FC,func_800755FC,ours,2,,rust_verified,unit_diff,high,collect b's materials and hand them out over a (game::misc)
-0x80075648,func_80075648,ours,3,,recomp,,,
+0x80075648,func_80075648,ours,3,,rust_verified,unit_diff,high,"flash node at a pod part, random rotation and scale, guess (game::misc)"
 0x80075940,func_80075940,ours,2,,rust_verified,unit_diff,high,hide the marker or place it from a matrix and a point (game::misc)
 0x80075A3C,func_80075A3C,ours,1,,rust_verified,unit_diff,high,push a point out of a slab of two planes (game::misc)
 0x80075BA8,func_80075BA8,ours,5,,recomp,,,
 0x80075FC4,func_80075FC4,ours,2,,rust_verified,unit_diff,high,"beam matrix between two pods' points (0x800A5CA0 + 0x6C k), rows scaled K, l/100, K (game::misc)"
 0x80076180,func_80076180,ours,4,,recomp,,,
-0x80076B34,func_80076B34,ours,3,,recomp,,,
+0x80076B34,func_80076B34,ours,3,,rust_verified,unit_diff,high,"engine smoke slots and a flame marking nearby pods' parts (QUIRK j = 3), guess (game::misc)"
 0x80077054,func_80077054,ours,6,,recomp,,,
 0x80077C94,func_80077C94,ours,3,,recomp,,,
 0x800784F8,func_800784F8,ours,4,,recomp,,,
