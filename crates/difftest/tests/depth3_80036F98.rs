@@ -56,6 +56,12 @@ fn load_data(s: &mut State) {
     }
 }
 
+/// The ROM image's float at `va` (data segment).
+fn rom_f(va: u32) -> f32 {
+    let o = (va - 0x8000_0400 + 0x1000) as usize;
+    f32::from_be_bytes(baserom()[o..o + 4].try_into().unwrap())
+}
+
 fn same_memory(after: &State, want: &State) -> Result<(), TestCaseError> {
     let (a, w) = (after.rdram.as_words(), want.rdram.as_words());
     if let Some(i) = (0..a.len()).find(|&i| a[i] != w[i]) {
@@ -1362,6 +1368,7 @@ fn func_8003D4F4_cases() {
 #[test]
 fn func_8003D4F4_row_rounding() {
     let mut rng = difftest::Rng::new(0x8003_D4F4);
+    let k2 = rom_f(K2A);
     let mut found = 0;
     for _ in 0..2_000_000 {
         if found >= 6 {
@@ -1372,7 +1379,6 @@ fn func_8003D4F4_row_rounding() {
         let (h, th) = (37i32, 37i32);
         let cy = (h as f32 * 0.5) * sy;
         let y0 = (y as f32 - cy) + (h - th) as f32 * sy;
-        let k2 = 0.9999f32;
         let r = trunc(y0 + k2) as f32 - y0;
         let q = 1024.0 / sy;
         let t = |d: i32| (trunc(d as f32 * r).wrapping_add(16)) >> 5;
