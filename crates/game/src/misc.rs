@@ -20705,6 +20705,130 @@ pub unsafe extern "C" fn func_80044CD8(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x130);
 }
 
+/// `func_80045004(o)` (**guess**: a pod's start-up sounds): the sound
+/// request [`func_80008B14`]`(0x93, 6, 0.25, 0.8, 1)`; then for each `i <
+/// 6` with the word `[o + 0xEC + 4i]` nonzero, [`func_80083190`]`(o + 0x7C4
+/// + 0x30i, sp + 0x74)` (the path matrix is never read) and the float `[o +
+/// 0xB7C + 4i]` loaded and compared with 0.0, both outcomes doing the same
+/// (`i += 1`: whatever depended on it is gone); last
+/// [`func_80008B14`]`(0x7E, 7, 0.25, 0.3, 1)` and `(0x78, 7, 0.25, 0.5,
+/// 1)`.
+///
+/// Frame (`sp - 0xC8`): `ra`, `s5`..`s0` at `+0x64..+0x4C`, `f30`, `f28`,
+/// `f26`, `f24`, `f22`, `f20` (64-bit) at `+0x40..+0x18`, all restored; the
+/// sound requests' stack argument (1) at `+0x10`, the matrix at `+0x74`.
+/// After the first request `f28 = 10.0`, `f20 = 30.0`, `f26 = 0.0` (low
+/// words; only the comparison reads `f26`), and in the loop `s0 = i`, `s1 = o
+/// + 4i`, `s2 = o`, `s3 = 0x30`, `s4 = sp + 0x74`, `s5 = 6`. Leaves `t6 =
+/// t9 = t0 = 1`, `t7` = the last flag word, from the last `i` with a flag
+/// `t8 = 0x30i` and `f2` = its float, `a0`..`a3` as the last request set
+/// them, and the callees' registers.
+///
+/// Domain: canonical `o`; the lists in [`func_80083190`]'s domain; the
+/// floats at `o + 0xB7C` anything (only compared); the sound requests'
+/// domain.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80045004(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0xC8i64) as u64);
+    sw(m, g[SP], 0x54, g[S2]);
+    g[S2] = g[A0];
+    sw(m, g[SP], 0x64, g[RA]);
+    g[A3] = li(0x3F4C_0000);
+    g[T6] = 1;
+    sw(m, g[SP], 0x60, g[S5]);
+    sw(m, g[SP], 0x5C, g[S4]);
+    sw(m, g[SP], 0x58, g[S3]);
+    sw(m, g[SP], 0x50, g[S1]);
+    sw(m, g[SP], 0x4C, g[S0]);
+    sd(m, g[SP], 0x40, f[30].u64);
+    sd(m, g[SP], 0x38, f[28].u64);
+    sd(m, g[SP], 0x30, f[26].u64);
+    sd(m, g[SP], 0x28, f[24].u64);
+    sd(m, g[SP], 0x20, f[22].u64);
+    sd(m, g[SP], 0x18, f[20].u64);
+    sw(m, g[SP], 0x10, g[T6]);
+    g[A3] |= 0xCCCD;
+    g[A0] = 0x93;
+    g[A1] = 6;
+    g[A2] = li(0x3E80_0000);
+    call(imports::func_80008B14, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[AT] = li(0x4120_0000);
+    f[28].set_u32l(g[AT] as u32);
+    g[AT] = li(0x41F0_0000);
+    f[20].set_u32l(g[AT] as u32);
+    f[26].set_u32l(0);
+    g[S0] = 0;
+    g[S1] = g[S2];
+    g[S5] = 6;
+    g[S4] = addu(g[SP], 0x74);
+    g[S3] = 0x30;
+    loop {
+        let g = &mut ctx.gpr;
+        g[T7] = lw(m, g[S1], 0xEC);
+        if g[T7] != 0 {
+            let (lo, _) = multu(g[S0], g[S3]);
+            g[A1] = g[S4];
+            g[T8] = lo;
+            g[A0] = addu(g[S2], g[T8]);
+            g[A0] = addu(g[A0], 0x7C4);
+            call(imports::func_80083190, m, ctx);
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            f[2].set_u32l(lw(m, g[S1], 0xB7C) as u32);
+            // Both outcomes of `f2 < f26` add 1 (bc1tl's delay slot, or
+            // the fall-through).
+            let _ = f[2].fl() < f[26].fl();
+        }
+        let g = &mut ctx.gpr;
+        g[S0] = addu(g[S0], 1);
+        g[S1] = addu(g[S1], 4);
+        if g[S0] == g[S5] {
+            break;
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[A3] = li(0x3E99_0000);
+    g[T9] = 1;
+    sw(m, g[SP], 0x10, g[T9]);
+    g[A3] |= 0x999A;
+    g[A0] = 0x7E;
+    g[A1] = 7;
+    g[A2] = li(0x3E80_0000);
+    call(imports::func_80008B14, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T0] = 1;
+    sw(m, g[SP], 0x10, g[T0]);
+    g[A0] = 0x78;
+    g[A1] = 7;
+    g[A2] = li(0x3E80_0000);
+    g[A3] = li(0x3F00_0000);
+    call(imports::func_80008B14, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[RA] = lw(m, g[SP], 0x64);
+    f[20].u64 = ld(m, g[SP], 0x18);
+    f[22].u64 = ld(m, g[SP], 0x20);
+    f[24].u64 = ld(m, g[SP], 0x28);
+    f[26].u64 = ld(m, g[SP], 0x30);
+    f[28].u64 = ld(m, g[SP], 0x38);
+    f[30].u64 = ld(m, g[SP], 0x40);
+    g[S0] = lw(m, g[SP], 0x4C);
+    g[S1] = lw(m, g[SP], 0x50);
+    g[S2] = lw(m, g[SP], 0x54);
+    g[S3] = lw(m, g[SP], 0x58);
+    g[S4] = lw(m, g[SP], 0x5C);
+    g[S5] = lw(m, g[SP], 0x60);
+    g[SP] = addu(g[SP], 0xC8);
+}
+
 /// `func_800454A8(o, list)` (**guess**: a race's setup from its objects):
 /// `m` = the largest float `[v + 0x108]` over the objects `v` of the
 /// zero-terminated `list`, from 0.0 up (`m < x` replaces, so NaN never
@@ -21006,6 +21130,127 @@ pub unsafe extern "C" fn func_80045E80(rdram: *mut u8, ctx: *mut RecompContext) 
     g[S7] = lw(m, g[SP], 0x34);
     g[FP] = lw(m, g[SP], 0x38);
     g[SP] = addu(g[SP], 0x40);
+}
+
+/// `func_80045F60(o)` (**guess**: a pod's part paths, the lists that
+/// [`func_80044A7C`], [`func_80044CD8`] and [`func_80045004`] read): for
+/// each `i < 6`, nine transform paths of at most 12 words
+/// [`func_80083134`]`([e + k], [o + 0xC8], o + L + 0x30i, 12)`, with `e` the
+/// word `[o + 0xEC + 4i]` and the root `[o + 0xC8]` both re-read for every
+/// call, for `(k, L)` = `(0, 0x104)`, `(0x10, 0x224)`, `(0x20, 0x344)`, `(8,
+/// 0x464)`, `(0x18, 0x584)`, `(0xC, 0x6A4)`, `(0x1C, 0x7C4)`, `(0x28,
+/// 0x8E4)`, `(0x2C, 0xA04)`, in that order.
+///
+/// Frame (`sp - 0x78`): `ra`, `fp`, `s7`..`s0` at `+0x3C..+0x18`, restored;
+/// the last three list pointers at `+0x4C`, `+0x48`, `+0x44` (advanced by
+/// 0x30 per entry, re-read for the calls). Meanwhile `s0 = o + 4i`, `s1 =
+/// o`, `s2 = 0x30i`, `s3`..`s7`, `fp` the first six lists. Leaves `at =
+/// 0x120`, `t8`, `t0`, `t2` = the frame's three pointers as read for `i =
+/// 5`, `t9`, `t1`, `t3` them plus 0x30, `t4`..`t7` the last entry's `e` as
+/// re-read, `a0`..`a3` the last call's arguments,
+/// and the callees' registers.
+///
+/// Domain: canonical `o`; every `e` (nothing tests it) a canonical pointer
+/// with its nine words in RDRAM; the root's tree in [`func_80083134`]'s
+/// domain.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80045F60(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x78i64) as u64);
+    sw(m, g[SP], 0x38, g[FP]);
+    sw(m, g[SP], 0x34, g[S7]);
+    sw(m, g[SP], 0x30, g[S6]);
+    sw(m, g[SP], 0x2C, g[S5]);
+    sw(m, g[SP], 0x28, g[S4]);
+    sw(m, g[SP], 0x24, g[S3]);
+    sw(m, g[SP], 0x20, g[S2]);
+    sw(m, g[SP], 0x1C, g[S1]);
+    sw(m, g[SP], 0x18, g[S0]);
+    g[T6] = addu(g[A0], 0x7C4);
+    g[T7] = addu(g[A0], 0x8E4);
+    g[T8] = addu(g[A0], 0xA04);
+    g[S1] = g[A0];
+    sw(m, g[SP], 0x3C, g[RA]);
+    sw(m, g[SP], 0x44, g[T8]);
+    sw(m, g[SP], 0x48, g[T7]);
+    sw(m, g[SP], 0x4C, g[T6]);
+    g[S0] = g[A0];
+    g[S2] = 0;
+    g[S3] = addu(g[A0], 0x104);
+    g[S4] = addu(g[A0], 0x224);
+    g[S5] = addu(g[A0], 0x344);
+    g[S6] = addu(g[A0], 0x464);
+    g[S7] = addu(g[A0], 0x584);
+    g[FP] = addu(g[A0], 0x6A4);
+    /// Where a call's list (`a2`) comes from.
+    enum List {
+        Reg(usize),
+        Frame(i32),
+    }
+    // (the register `e` is loaded into, the word of `e`, the list)
+    let calls = [
+        (T9, 0x0, List::Reg(S3)),
+        (T0, 0x10, List::Reg(S4)),
+        (T1, 0x20, List::Reg(S5)),
+        (T2, 0x8, List::Reg(S6)),
+        (T3, 0x18, List::Reg(S7)),
+        (T4, 0xC, List::Reg(FP)),
+        (T5, 0x1C, List::Frame(0x4C)),
+        (T6, 0x28, List::Frame(0x48)),
+        (T7, 0x2C, List::Frame(0x44)),
+    ];
+    loop {
+        for (t, k, list) in &calls {
+            let g = &mut ctx.gpr;
+            g[*t] = lw(m, g[S0], 0xEC);
+            g[A1] = lw(m, g[S1], 0xC8);
+            g[A2] = match *list {
+                List::Reg(r) => g[r],
+                List::Frame(off) => lw(m, g[SP], off),
+            };
+            g[A3] = 0xC;
+            g[A0] = lw(m, g[*t], *k);
+            call(imports::func_80083134, m, ctx);
+        }
+        let g = &mut ctx.gpr;
+        g[T8] = lw(m, g[SP], 0x4C);
+        g[T0] = lw(m, g[SP], 0x48);
+        g[T2] = lw(m, g[SP], 0x44);
+        g[S2] = addu(g[S2], 0x30);
+        g[AT] = 0x120;
+        g[T9] = addu(g[T8], 0x30);
+        g[T1] = addu(g[T0], 0x30);
+        g[T3] = addu(g[T2], 0x30);
+        sw(m, g[SP], 0x44, g[T3]);
+        sw(m, g[SP], 0x48, g[T1]);
+        sw(m, g[SP], 0x4C, g[T9]);
+        g[S0] = addu(g[S0], 4);
+        g[S3] = addu(g[S3], 0x30);
+        g[S4] = addu(g[S4], 0x30);
+        g[S5] = addu(g[S5], 0x30);
+        g[S6] = addu(g[S6], 0x30);
+        g[S7] = addu(g[S7], 0x30);
+        g[FP] = addu(g[FP], 0x30);
+        if g[S2] == g[AT] {
+            break;
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x3C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[S1] = lw(m, g[SP], 0x1C);
+    g[S2] = lw(m, g[SP], 0x20);
+    g[S3] = lw(m, g[SP], 0x24);
+    g[S4] = lw(m, g[SP], 0x28);
+    g[S5] = lw(m, g[SP], 0x2C);
+    g[S6] = lw(m, g[SP], 0x30);
+    g[S7] = lw(m, g[SP], 0x34);
+    g[FP] = lw(m, g[SP], 0x38);
+    g[SP] = addu(g[SP], 0x78);
 }
 
 /// `func_80046764()` (clear the scene lists, **guess**): zeroes the words
@@ -23280,6 +23525,558 @@ pub unsafe extern "C" fn func_8004F6E8(rdram: *mut u8, ctx: *mut RecompContext) 
 /// (save slots, **guess**).
 const SLOT_TAG: u32 = 0x4141_4949;
 
+/// `func_8004F790(o, go)` (**guess**: the race's racer slots from the
+/// selection record `o`): returns `v0 = 0x80118F90`, the slots (0x88 bytes
+/// each, `S_i = 0x80118F90 + 0x88 i`); with `go` (`a1`) zero nothing else.
+/// Otherwise, with `p` = the byte `[o + 0x70]` (players, **guess**), `n` =
+/// the byte `[o + 0x71]` (racers), `c_i` = the byte `[o + 0x72 + i]` (the
+/// racer of slot `i`), all signed and re-read where the C re-reads them, and
+/// `r()` = `f32(`[`func_80082BE0`]`()) / 2^31` (the random number
+/// generator):
+/// 1. `M = 0x0FFFFFFF` ORed with the words `[0x80113E74 + 0x2C j]`, `j < p`
+///    (0x2C-byte records at `0x80113E60`, one per player, **guess**).
+/// 2. If `[o + 0x64] == 2`: `c_0 = trunc(r() * 23.0)`.
+/// 3. For `i` from `p` while `i < n`: `c_i = trunc(r() * 23.0)`; for `i ==
+///    1`, if `c_0` differs from the byte `[0x800A21C2 + 12 b]` (`b` the
+///    byte `[o + 0x5D]`), `c_1` = that byte and the slot is done; otherwise
+///    `c_i` is drawn again while it equals some `c_j`, `j < i`, or bit `c_i &
+///    31` of `M` is clear (tested once per `j`, so not at all for `i <= 0`).
+/// 4. For each `i < n`: the frame word `w_i = [sp + 0x94 + 4i] = i`;
+///    `[S_i + 0xC] = 0x80113E60 + 0x2C i` for `i < 2`, else 0; `[S_i] = i`;
+///    `[S_i + 4]` = `"Locl"` for a player (`i < p`) when `[o + 0x64] == 0`,
+///    else `"AAII"` (a player with `[o + 0x64] != 0` gets `"Locl"`, then
+///    `"AAII"`); `[S_i + 8] &= !1`; for a player the bytes `[S_i + 0x10] =
+///    [S_i + 0x11] = k`, `k` (s16) counting the players; `[S_i + 0x14] =
+///    w_i`, `[S_i + 0x18] = 0x800A31E0 + 52 c_i` (the racer's table row).
+///    Then for `"AAII"` (tested by re-reading `[S_i + 4]`): the 0x3C bytes at
+///    `0x800A3BF0` copied to `S_i + 0x1C` (three words per step), and `[S_i
+///    + 0x44]`, `[S_i + 0x4C]`, `[S_i + 0x54]` = the words `+0x28`, `+0x30`,
+///    `+0x38` of `R = 0x800A368C + 0x3C c_i` (the racer's stats). For
+///    `"Locl"`: seven levels `L` (`sp + 0x70`) and conditions `C` (`sp +
+///    0x68`) = the bytes `+0x1D..+0x23` and `+0x24..+0x2A` of `[S_i + 0xC]`
+///    (re-read for every byte), or 0 and 0xFF when it is null;
+///    [`func_80032F2C`]`(S_i + 0x1C, R, L, C)`, [`func_800320E0`]`(0x80119838,
+///    R)` and `(0x80119858, S_i + 0x1C)`.
+/// 5. An empty loop counts to `p`. `v = `[`func_8004FE30`]`(o)`; then for
+///    each `i < n`, `[S_i + 8] |= 0x20` if `i == v`, else `&= !0x20`.
+///
+/// QUIRKs: a random number from `2^31 - 64` up converts to `2^31` (`r() =
+/// 1.0`), so a draw can be 23, one past the 23 racers (its stats row is the
+/// defaults block `0x800A3BF0`). `M` has bits 0..27 set, so its test never
+/// fails for a draw (only slot 1's table byte could fail it, and that one
+/// isn't tested). The player count `k` is kept in the delay slots of a dead
+/// branch (bit 0 of `[S_i + 8]`, just cleared). The frame array `w` has
+/// room for 15 slots: `n > 15` writes into the caller's frame. A negative
+/// `p` starts the draws below `o + 0x72`, i.e. on `p` and `n` themselves.
+///
+/// Frame (`sp - 0xD0`): `ra`, `fp`, `s7`..`s0` at `+0x4C..+0x28`, `f22`,
+/// `f20` (64-bit) at `+0x20`, `+0x18`, all restored; `w` at `+0x94`, `L` at
+/// `+0x70`, `C` at `+0x68`, `R` at `+0x7C` and the `w` cursor at `+0x5C`
+/// across the calls. Meanwhile `s4 = o`; `s2 = M` in steps 1 to 3, 0xFF in
+/// step 4; `f20 = 2^31`, `f22 = 23.0` (low words, set with or without a
+/// draw); in the draws `s1 = i`, `s3 = o + i`, `s0` the "again" flag, `s5 =
+/// 1`, `s6 = 0x800A21B8`, `s7 = 12`; in step 4 `s0 = S_i`, `fp = S_i +
+/// 0x1C`, `s1 = i`, `s3 = o + i`, `s5 = sp + 0x70`, `s6 = sp + 0x68`, `s7 =
+/// k`, `t0` = the `w` cursor, `v1 = 0x800A368C`, `v0 = "AAII"`, `a0 = 0x3C`;
+/// in step 5 `s0 = S_i`, `s1 = i`. With `go`, leaves `v1 = -0x21`, `t3` =
+/// `n` as read after [`func_8004FE30`], the flag step's `t4`..`t8`, `at`,
+/// and the registers earlier steps and the callees left.
+///
+/// Domain: canonical `o`; the loop of step 3 ends only when the random
+/// sequence reaches a distinct draw for each slot (tests bound the number
+/// of draws; with `n - p` above 23 it never ends); for `"Locl"` slots, `c_i`
+/// a racer whose stats keep the callees' floats free of NaN (0..=23 with
+/// the ROM's data); the random number generator's domain (its first call
+/// reads the tick count, osGetCount).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8004F790(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0xD0i64) as u64);
+    sw(m, g[SP], 0x30, g[S2]);
+    sw(m, g[SP], 0x38, g[S4]);
+    g[S2] = li(0xFFF_0000);
+    g[S4] = g[A0];
+    sw(m, g[SP], 0x4C, g[RA]);
+    sw(m, g[SP], 0x48, g[FP]);
+    sw(m, g[SP], 0x44, g[S7]);
+    sw(m, g[SP], 0x40, g[S6]);
+    sw(m, g[SP], 0x3C, g[S5]);
+    sw(m, g[SP], 0x34, g[S3]);
+    sw(m, g[SP], 0x2C, g[S1]);
+    sw(m, g[SP], 0x28, g[S0]);
+    sd(m, g[SP], 0x20, f[22].u64);
+    sd(m, g[SP], 0x18, f[20].u64);
+    g[S2] = g[S2] | 0xFFFF;
+    if g[A1] != 0 {
+        g[A0] = lb(m, g[S4], 0x70);
+        g[T6] = li(0x8011_0000);
+        g[V0] = addu(g[T6], 0x3E60);
+        g[T7] = sll(g[A0], 2);
+        if (g[A0] as i64) > 0 {
+            g[T7] = subu(g[T7], g[A0]);
+            g[T7] = sll(g[T7], 2);
+            g[T7] = subu(g[T7], g[A0]);
+            g[T7] = sll(g[T7], 2);
+            g[V1] = addu(g[T7], g[V0]);
+            loop {
+                g[T8] = lw(m, g[V0], 0x14);
+                g[V0] = addu(g[V0], 0x2C);
+                g[AT] = sltu(g[V0], g[V1]);
+                g[S2] = g[S2] | g[T8];
+                if g[AT] == 0 {
+                    break;
+                }
+            }
+        }
+        g[T9] = lw(m, g[S4], 0x64);
+        g[AT] = 2;
+        if g[T9] != g[AT] {
+            g[AT] = li(0x4F00_0000);
+        } else {
+            call(imports::func_80082BE0, m, ctx);
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            f[4].set_u32l(g[V0] as u32);
+            g[AT] = li(0x4F00_0000);
+            f[20].set_u32l(g[AT] as u32);
+            f[6].set_fl(fpu::cvt_s_w(f[4].u32l(), fpu::NEAREST));
+            g[AT] = li(0x41B8_0000);
+            f[22].set_u32l(g[AT] as u32);
+            g[A0] = lb(m, g[S4], 0x70);
+            f[8].set_fl(f[6].fl() / f[20].fl());
+            f[10].set_fl(f[8].fl() * f[22].fl());
+            f[16].set_u32l(fpu::trunc_w_s(f[10].fl()));
+            g[T2] = s32(f[16].u32l());
+            sb(m, g[S4], 0x72, g[T2]);
+            g[AT] = li(0x4F00_0000);
+        }
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        'b_8004F9FC: {
+            g[V0] = lb(m, g[S4], 0x71);
+            f[20].set_u32l(g[AT] as u32);
+            g[AT] = li(0x41B8_0000);
+            f[22].set_u32l(g[AT] as u32);
+            g[AT] = slt(g[A0], g[V0]);
+            g[S1] = g[A0];
+            if g[AT] != 0 {
+                g[S6] = li(0x800A_21B8);
+                g[S3] = addu(g[S4], g[A0]);
+                g[S7] = 0xC;
+                g[S5] = 1;
+                loop {
+                    let g = &mut ctx.gpr;
+                    'b_8004F9DC: {
+                        g[S0] = 0;
+                        call(imports::func_80082BE0, m, ctx);
+                        let g = &mut ctx.gpr;
+                        let f = &mut ctx.fpr;
+                        f[18].set_u32l(g[V0] as u32);
+                        f[4].set_fl(fpu::cvt_s_w(f[18].u32l(), fpu::NEAREST));
+                        f[6].set_fl(f[4].fl() / f[20].fl());
+                        f[8].set_fl(f[6].fl() * f[22].fl());
+                        f[10].set_u32l(fpu::trunc_w_s(f[8].fl()));
+                        g[T4] = s32(f[10].u32l());
+                        sb(m, g[S3], 0x72, g[T4]);
+                        if g[S1] == g[S5] {
+                            g[T5] = lb(m, g[S4], 0x5D);
+                            g[T8] = lb(m, g[S4], 0x72);
+                            let (lo, _) = multu(g[T5], g[S7]);
+                            g[T7] = lo;
+                            g[T6] = addu(g[S6], g[T7]);
+                            g[V0] = lb(m, g[T6], 0xA);
+                            if g[T8] != g[V0] {
+                                sb(m, g[S3], 0x72, g[V0]);
+                                break 'b_8004F9DC;
+                            }
+                        }
+                        g[V1] = 0;
+                        if (g[S1] as i64) > 0 {
+                            g[A3] = g[S1] & 3;
+                            g[A2] = g[A3];
+                            if g[A3] != 0 {
+                                g[A0] = lb(m, g[S3], 0x72);
+                                g[T9] = 1;
+                                g[V0] = addu(g[S4], 0);
+                                g[T1] = sllv(g[T9], g[A0]);
+                                g[A1] = g[T1] & g[S2];
+                                loop {
+                                    g[T2] = lb(m, g[V0], 0x72);
+                                    g[V1] = addu(g[V1], 1);
+                                    if g[A0] == g[T2] {
+                                        g[S0] = g[S5];
+                                    }
+                                    if g[A1] == 0 {
+                                        g[S0] = g[S5];
+                                    }
+                                    g[V0] = addu(g[V0], 1);
+                                    if g[A2] == g[V1] {
+                                        break;
+                                    }
+                                }
+                                if g[V1] == g[S1] {
+                                    break 'b_8004F9DC;
+                                }
+                            }
+                            g[A0] = lb(m, g[S3], 0x72);
+                            g[T3] = 1;
+                            g[V0] = addu(g[S4], g[V1]);
+                            g[T4] = sllv(g[T3], g[A0]);
+                            g[A1] = g[T4] & g[S2];
+                            g[A2] = addu(g[S1], g[S4]);
+                            g[T5] = lb(m, g[V0], 0x72);
+                            loop {
+                                if g[A0] == g[T5] {
+                                    g[S0] = g[S5];
+                                }
+                                if g[A1] == 0 {
+                                    g[S0] = g[S5];
+                                }
+                                g[T7] = lb(m, g[V0], 0x73);
+                                if g[A0] == g[T7] {
+                                    g[S0] = g[S5];
+                                }
+                                if g[A1] == 0 {
+                                    g[S0] = g[S5];
+                                }
+                                g[T6] = lb(m, g[V0], 0x74);
+                                if g[A0] == g[T6] {
+                                    g[S0] = g[S5];
+                                }
+                                if g[A1] == 0 {
+                                    g[S0] = g[S5];
+                                }
+                                g[T8] = lb(m, g[V0], 0x75);
+                                g[V0] = addu(g[V0], 4);
+                                if g[A0] == g[T8] {
+                                    g[S0] = g[S5];
+                                }
+                                if g[A1] == 0 {
+                                    g[S0] = g[S5];
+                                }
+                                if g[V0] == g[A2] {
+                                    break;
+                                }
+                                g[T5] = lb(m, g[V0], 0x72);
+                            }
+                        }
+                    }
+                    let g = &mut ctx.gpr;
+                    if g[S0] == 0 {
+                        g[V0] = lb(m, g[S4], 0x71);
+                        g[S1] = addu(g[S1], 1);
+                        g[S3] = addu(g[S3], 1);
+                        g[AT] = slt(g[S1], g[V0]);
+                        if g[AT] == 0 {
+                            break 'b_8004F9FC;
+                        }
+                    }
+                }
+            }
+        }
+        let g = &mut ctx.gpr;
+        g[S7] = 0;
+        g[S1] = 0;
+        if (g[V0] as i64) > 0 {
+            g[S0] = li(0x8012_0000);
+            g[FP] = li(0x8012_0000);
+            g[V1] = li(0x800A_0000);
+            g[V0] = li(0x4141_4949);
+            g[V1] = addu(g[V1], 0x368C);
+            g[FP] = addu(g[FP], (-0x7054i64) as u64);
+            g[S0] = addu(g[S0], (-0x7070i64) as u64);
+            g[S3] = g[S4];
+            g[T0] = addu(g[SP], 0x94);
+            g[S6] = addu(g[SP], 0x68);
+            g[S5] = addu(g[SP], 0x70);
+            g[S2] = 0xFF;
+            g[A0] = 0x3C;
+            loop {
+                let g = &mut ctx.gpr;
+                let f = &mut ctx.fpr;
+                g[AT] = slt(g[S1], 2);
+                sw(m, g[T0], 0, g[S1]);
+                if g[AT] == 0 {
+                    sw(m, g[S0], 0xC, 0);
+                } else {
+                    g[T9] = sll(g[S1], 2);
+                    g[T9] = subu(g[T9], g[S1]);
+                    g[T9] = sll(g[T9], 2);
+                    g[T9] = subu(g[T9], g[S1]);
+                    g[T1] = li(0x8011_3E60);
+                    g[T9] = sll(g[T9], 2);
+                    g[T2] = addu(g[T9], g[T1]);
+                    sw(m, g[S0], 0xC, g[T2]);
+                }
+                sw(m, g[S0], 0, g[S1]);
+                g[T3] = lb(m, g[S4], 0x70);
+                g[T4] = li(0x4C6F_636C);
+                g[AT] = slt(g[S1], g[T3]);
+                if g[AT] == 0 {
+                    sw(m, g[S0], 4, g[V0]);
+                } else {
+                    sw(m, g[S0], 4, g[T4]);
+                    g[T5] = lw(m, g[S4], 0x64);
+                    if g[T5] != 0 {
+                        sw(m, g[S0], 4, g[V0]);
+                    }
+                }
+                g[T7] = lw(m, g[S0], 8);
+                g[AT] = (-2i64) as u64;
+                g[T5] = li(0x800A_0000);
+                g[T6] = g[T7] & g[AT];
+                sw(m, g[S0], 8, g[T6]);
+                g[T8] = lb(m, g[S4], 0x70);
+                g[T1] = g[T6] & 1;
+                g[T5] = addu(g[T5], 0x3BF0);
+                g[AT] = slt(g[S1], g[T8]);
+                g[T6] = addu(g[T5], 0x3C);
+                if g[AT] != 0 {
+                    g[T3] = addu(g[S7], 1);
+                    if g[T1] == 0 {
+                        sb(m, g[S0], 0x10, g[S7]);
+                        sb(m, g[S0], 0x11, g[S7]);
+                        g[S7] = addu(g[S7], 1);
+                        g[T7] = sll(g[S7], 16);
+                        g[V0] = li(0x4141_4949);
+                        g[S7] = sra(g[T7], 16);
+                    } else {
+                        // Dead: bit 0 of [S + 8] was just cleared.
+                        sb(m, g[S0], 0x10, g[S7]);
+                        g[S7] = addu(g[T3], 1);
+                        g[T4] = sll(g[S7], 16);
+                        g[S7] = sra(g[T4], 16);
+                        sb(m, g[S0], 0x11, g[T3]);
+                    }
+                }
+                g[T8] = lw(m, g[T0], 0);
+                g[T4] = lw(m, g[S0], 4);
+                g[T2] = li(0x800A_0000);
+                sw(m, g[S0], 0x14, g[T8]);
+                g[T9] = lb(m, g[S3], 0x72);
+                g[T2] = addu(g[T2], 0x31E0);
+                g[T8] = g[FP];
+                g[T1] = sll(g[T9], 2);
+                g[T1] = subu(g[T1], g[T9]);
+                g[T1] = sll(g[T1], 2);
+                g[T1] = addu(g[T1], g[T9]);
+                g[T1] = sll(g[T1], 2);
+                g[T3] = addu(g[T1], g[T2]);
+                sw(m, g[S0], 0x18, g[T3]);
+                if g[V0] != g[T4] {
+                    g[V1] = lw(m, g[S0], 0xC);
+                    g[A2] = g[S5];
+                    g[A3] = g[S6];
+                    if g[V1] == 0 {
+                        sb(m, g[SP], 0x70, 0);
+                        sb(m, g[SP], 0x68, g[S2]);
+                        sb(m, g[SP], 0x71, 0);
+                        sb(m, g[SP], 0x69, g[S2]);
+                        sb(m, g[SP], 0x72, 0);
+                        sb(m, g[SP], 0x6A, g[S2]);
+                        g[V0] = 3;
+                        g[V1] = addu(g[S5], g[V0]);
+                        g[A0] = addu(g[S6], g[V0]);
+                        sb(m, g[A0], 1, g[S2]);
+                        sb(m, g[A0], 2, g[S2]);
+                        sb(m, g[A0], 3, g[S2]);
+                        sb(m, g[V1], 1, 0);
+                        sb(m, g[V1], 2, 0);
+                        sb(m, g[V1], 3, 0);
+                        sb(m, g[V1], 0, 0);
+                        sb(m, g[A0], 0, g[S2]);
+                    } else {
+                        g[T9] = lbu(m, g[V1], 0x1D);
+                        g[V0] = 3;
+                        g[V1] = addu(g[S5], g[V0]);
+                        sb(m, g[SP], 0x70, g[T9]);
+                        g[T1] = lw(m, g[S0], 0xC);
+                        g[A0] = addu(g[S6], g[V0]);
+                        g[T2] = lbu(m, g[T1], 0x24);
+                        sb(m, g[SP], 0x68, g[T2]);
+                        g[T3] = lw(m, g[S0], 0xC);
+                        g[T4] = lbu(m, g[T3], 0x1E);
+                        sb(m, g[SP], 0x71, g[T4]);
+                        g[T7] = lw(m, g[S0], 0xC);
+                        g[T6] = lbu(m, g[T7], 0x25);
+                        sb(m, g[SP], 0x69, g[T6]);
+                        g[T5] = lw(m, g[S0], 0xC);
+                        g[T8] = lbu(m, g[T5], 0x1F);
+                        sb(m, g[SP], 0x72, g[T8]);
+                        g[T9] = lw(m, g[S0], 0xC);
+                        g[T1] = lbu(m, g[T9], 0x26);
+                        sb(m, g[SP], 0x6A, g[T1]);
+                        g[T2] = lw(m, g[S0], 0xC);
+                        g[T3] = addu(g[T2], g[V0]);
+                        g[T4] = lbu(m, g[T3], 0x1D);
+                        sb(m, g[V1], 0, g[T4]);
+                        g[T7] = lw(m, g[S0], 0xC);
+                        g[T6] = addu(g[T7], g[V0]);
+                        g[T5] = lbu(m, g[T6], 0x24);
+                        sb(m, g[A0], 0, g[T5]);
+                        g[T8] = lw(m, g[S0], 0xC);
+                        g[T9] = addu(g[T8], g[V0]);
+                        g[T1] = lbu(m, g[T9], 0x1E);
+                        sb(m, g[V1], 1, g[T1]);
+                        g[T2] = lw(m, g[S0], 0xC);
+                        g[T3] = addu(g[T2], g[V0]);
+                        g[T4] = lbu(m, g[T3], 0x25);
+                        sb(m, g[A0], 1, g[T4]);
+                        g[T7] = lw(m, g[S0], 0xC);
+                        g[T6] = addu(g[T7], g[V0]);
+                        g[T5] = lbu(m, g[T6], 0x1F);
+                        sb(m, g[V1], 2, g[T5]);
+                        g[T8] = lw(m, g[S0], 0xC);
+                        g[T9] = addu(g[T8], g[V0]);
+                        g[T1] = lbu(m, g[T9], 0x26);
+                        sb(m, g[A0], 2, g[T1]);
+                        g[T2] = lw(m, g[S0], 0xC);
+                        g[T3] = addu(g[T2], g[V0]);
+                        g[T4] = lbu(m, g[T3], 0x20);
+                        sb(m, g[V1], 3, g[T4]);
+                        g[T7] = lw(m, g[S0], 0xC);
+                        g[T6] = addu(g[T7], g[V0]);
+                        g[T5] = lbu(m, g[T6], 0x27);
+                        sb(m, g[A0], 3, g[T5]);
+                    }
+                    g[T8] = lb(m, g[S3], 0x72);
+                    g[T1] = li(0x800A_368C);
+                    g[T9] = sll(g[T8], 4);
+                    g[T9] = subu(g[T9], g[T8]);
+                    g[T9] = sll(g[T9], 2);
+                    g[A1] = addu(g[T9], g[T1]);
+                    sw(m, g[SP], 0x7C, g[A1]);
+                    sw(m, g[SP], 0x5C, g[T0]);
+                    g[A0] = g[FP];
+                    call(imports::func_80032F2C, m, ctx);
+                    let g = &mut ctx.gpr;
+                    g[A0] = li(0x8012_0000);
+                    g[A1] = lw(m, g[SP], 0x7C);
+                    g[A0] = addu(g[A0], (-0x67C8i64) as u64);
+                    call(imports::func_800320E0, m, ctx);
+                    let g = &mut ctx.gpr;
+                    g[A0] = li(0x8011_9858);
+                    g[A1] = g[FP];
+                    call(imports::func_800320E0, m, ctx);
+                    let g = &mut ctx.gpr;
+                    g[V1] = li(0x800A_0000);
+                    g[V0] = li(0x4141_4949);
+                    g[V1] = addu(g[V1], 0x368C);
+                    g[T0] = lw(m, g[SP], 0x5C);
+                    g[A0] = 0x3C;
+                } else {
+                    loop {
+                        g[AT] = lw(m, g[T5], 0);
+                        g[T5] = addu(g[T5], 0xC);
+                        g[T8] = addu(g[T8], 0xC);
+                        sw(m, g[T8], -0xC, g[AT]);
+                        g[AT] = lw(m, g[T5], -8);
+                        sw(m, g[T8], -8, g[AT]);
+                        g[AT] = lw(m, g[T5], -4);
+                        sw(m, g[T8], -4, g[AT]);
+                        if g[T5] == g[T6] {
+                            break;
+                        }
+                    }
+                    g[T9] = lb(m, g[S3], 0x72);
+                    let (lo, _) = multu(g[T9], g[A0]);
+                    g[T1] = lo;
+                    g[T2] = addu(g[V1], g[T1]);
+                    f[16].set_u32l(lw(m, g[T2], 0x28) as u32);
+                    sw(m, g[S0], 0x44, u64::from(f[16].u32l()));
+                    g[T3] = lb(m, g[S3], 0x72);
+                    let (lo, _) = multu(g[T3], g[A0]);
+                    g[T4] = lo;
+                    g[T7] = addu(g[V1], g[T4]);
+                    f[18].set_u32l(lw(m, g[T7], 0x30) as u32);
+                    sw(m, g[S0], 0x4C, u64::from(f[18].u32l()));
+                    g[T6] = lb(m, g[S3], 0x72);
+                    let (lo, _) = multu(g[T6], g[A0]);
+                    g[T5] = lo;
+                    g[T8] = addu(g[V1], g[T5]);
+                    f[4].set_u32l(lw(m, g[T8], 0x38) as u32);
+                    sw(m, g[S0], 0x54, u64::from(f[4].u32l()));
+                }
+                let g = &mut ctx.gpr;
+                g[T2] = lb(m, g[S4], 0x71);
+                g[S1] = addu(g[S1], 1);
+                g[S3] = addu(g[S3], 1);
+                g[AT] = slt(g[S1], g[T2]);
+                g[T0] = addu(g[T0], 4);
+                g[S0] = addu(g[S0], 0x88);
+                g[FP] = addu(g[FP], 0x88);
+                if g[AT] == 0 {
+                    break;
+                }
+            }
+            let g = &mut ctx.gpr;
+            g[S1] = 0;
+        }
+        let g = &mut ctx.gpr;
+        g[A0] = lb(m, g[S4], 0x70);
+        if (g[A0] as i64) > 0 {
+            g[S1] = addu(g[S1], 1);
+            loop {
+                g[AT] = slt(g[S1], g[A0]);
+                if g[AT] == 0 {
+                    break;
+                }
+                g[S1] = addu(g[S1], 1);
+            }
+            g[S1] = 0;
+        }
+        g[A0] = g[S4];
+        call(imports::func_8004FE30, m, ctx);
+        let g = &mut ctx.gpr;
+        g[T3] = lb(m, g[S4], 0x71);
+        g[S0] = li(0x8011_8F90);
+        g[V1] = (-0x21i64) as u64;
+        if (g[T3] as i64) > 0 {
+            loop {
+                if g[V0] != g[S1] {
+                    g[T6] = lw(m, g[S0], 8);
+                    g[T5] = g[T6] & g[V1];
+                    sw(m, g[S0], 8, g[T5]);
+                } else {
+                    g[T4] = lw(m, g[S0], 8);
+                    g[T7] = g[T4] | 0x20;
+                    sw(m, g[S0], 8, g[T7]);
+                }
+                g[T8] = lb(m, g[S4], 0x71);
+                g[S1] = addu(g[S1], 1);
+                g[S0] = addu(g[S0], 0x88);
+                g[AT] = slt(g[S1], g[T8]);
+                if g[AT] == 0 {
+                    break;
+                }
+            }
+        }
+        g[V0] = li(0x8011_8F90);
+    } else {
+        g[V0] = li(0x8011_8F90);
+    }
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[RA] = lw(m, g[SP], 0x4C);
+    f[20].u64 = ld(m, g[SP], 0x18);
+    f[22].u64 = ld(m, g[SP], 0x20);
+    g[S0] = lw(m, g[SP], 0x28);
+    g[S1] = lw(m, g[SP], 0x2C);
+    g[S2] = lw(m, g[SP], 0x30);
+    g[S3] = lw(m, g[SP], 0x34);
+    g[S4] = lw(m, g[SP], 0x38);
+    g[S5] = lw(m, g[SP], 0x3C);
+    g[S6] = lw(m, g[SP], 0x40);
+    g[S7] = lw(m, g[SP], 0x44);
+    g[FP] = lw(m, g[SP], 0x48);
+    g[SP] = addu(g[SP], 0xD0);
+}
+
 /// `func_8004FE30(p)`: choose an index among `n = (s8) [p + 0x71]`: the
 /// last `i < n` whose byte `(s8) [p + 0x72 + i]` equals the key `(s8)
 /// [0x800A21C2 + 12 * (s8) [p + 0x5D]]`. With `[p + 0x64] != 0` that's
@@ -24310,6 +25107,208 @@ pub unsafe extern "C" fn func_800513E0(rdram: *mut u8, ctx: *mut RecompContext) 
     }
     g[RA] = lw(m, g[SP], 0x14);
     g[SP] = addu(g[SP], 0x70);
+}
+
+/// `func_8005163C(a0)` (**guess**: a random line-up of sixteen entries, seven
+/// of them ranked): with `r()` = `f32(`[`func_80082BE0`]`()) / 2^31` (the
+/// random number generator), for each `k < 16` the 3-byte record `R_k =
+/// 0x8011A210 + 3k` gets `[R_k] = -1`, the halfword `[0x800A4C98 + 32k] =
+/// -1`, `[R_k + 1] = trunc(r() * 5.0) + 1`, `[R_k + 2] = trunc(r() * 129.0)
+/// + 0x66`; then until seven are ranked: `k = trunc(r() * 16.0)`, and if
+/// the byte `[R_k]` (sign-extended) is -1, `[R_k]` = the rank (0, 1, ...)
+/// and the halfword `[0x800A4C98 + 32k] = 4`; otherwise another draw.
+///
+/// QUIRKs: a random number from `2^31 - 64` up converts to `2^31` (`r() =
+/// 1.0`), so the first byte can be 6, the second 231, and `k` can be 16:
+/// the byte `0x8011A240` past the records is tested (ranked if it reads
+/// -1) and the halfword `0x800A4E98` written. A second counter (`s4`,
+/// limit 16) counts the ranked entries too and never ends the loop first.
+///
+/// Frame (`sp - 0x50`): `ra`, `s6`..`s0` at `+0x4C..+0x30`, `f24`, `f22`,
+/// `f20` (64-bit) at `+0x28..+0x18`, all restored; `a0` spilled to its
+/// home slot `+0x50` (otherwise unused). Meanwhile `f22 = 2^31`, `f24 =
+/// 129.0`, `f20 = 5.0` then 16.0 (low words), `s2 = -1`; first loop `s0 =
+/// R_k`, `s1 = 0x800A4C00 + 32k`, `s3 = 0x800A4E00`; second loop `s0 =
+/// 0x8011A210`, `s1 = 3`, `s3` = the rank, `s4` the count, `s5 =
+/// 0x800A4C00`, `s6 = 4`. Leaves from the last draw `f16`, `f18`, `f4`,
+/// `f6`, `f8` (the conversion), `v1 = k`, `t3 = 3k`, `a0 = R_k`, `t4` its
+/// byte, `t5 = 32k`, `t6`, `at = 0`; from the first loop `t7`, `t8`, `t0`,
+/// `t1`, `f10`; and the generator's registers.
+///
+/// Domain: the random number generator's (its first call reads the tick
+/// count, osGetCount); the loop ends only when the sequence reaches seven
+/// unranked records (tests bound the number of draws).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8005163C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x50i64) as u64);
+    sd(m, g[SP], 0x28, f[24].u64);
+    g[AT] = li(0x4301_0000);
+    f[24].set_u32l(g[AT] as u32);
+    sd(m, g[SP], 0x20, f[22].u64);
+    g[AT] = li(0x4F00_0000);
+    f[22].set_u32l(g[AT] as u32);
+    sw(m, g[SP], 0x3C, g[S3]);
+    sw(m, g[SP], 0x34, g[S1]);
+    sw(m, g[SP], 0x30, g[S0]);
+    sd(m, g[SP], 0x18, f[20].u64);
+    g[AT] = li(0x40A0_0000);
+    sw(m, g[SP], 0x40, g[S4]);
+    sw(m, g[SP], 0x38, g[S2]);
+    g[S0] = li(0x8012_0000);
+    g[S1] = li(0x800A_0000);
+    g[S3] = li(0x800A_0000);
+    f[20].set_u32l(g[AT] as u32);
+    sw(m, g[SP], 0x4C, g[RA]);
+    sw(m, g[SP], 0x48, g[S6]);
+    sw(m, g[SP], 0x44, g[S5]);
+    sw(m, g[SP], 0x50, g[A0]);
+    g[S4] = 0;
+    g[S3] = addu(g[S3], 0x4E00);
+    g[S1] = addu(g[S1], 0x4C00);
+    g[S0] = addu(g[S0], (-0x5DF0i64) as u64);
+    g[S2] = u64::MAX;
+    loop {
+        let g = &mut ctx.gpr;
+        sb(m, g[S0], 0, g[S2]);
+        sh(m, g[S1], 0x98, g[S2]);
+        call(imports::func_80082BE0, m, ctx);
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        f[4].set_u32l(g[V0] as u32);
+        f[6].set_fl(fpu::cvt_s_w(f[4].u32l(), fpu::NEAREST));
+        f[8].set_fl(f[6].fl() / f[22].fl());
+        f[10].set_fl(f[8].fl() * f[20].fl());
+        f[16].set_u32l(fpu::trunc_w_s(f[10].fl()));
+        g[T7] = s32(f[16].u32l());
+        g[T8] = addu(g[T7], 1);
+        sb(m, g[S0], 1, g[T8]);
+        call(imports::func_80082BE0, m, ctx);
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        f[18].set_u32l(g[V0] as u32);
+        g[S1] = addu(g[S1], 0x20);
+        g[AT] = sltu(g[S1], g[S3]);
+        f[4].set_fl(fpu::cvt_s_w(f[18].u32l(), fpu::NEAREST));
+        g[S0] = addu(g[S0], 3);
+        f[6].set_fl(f[4].fl() / f[22].fl());
+        f[8].set_fl(f[6].fl() * f[24].fl());
+        f[10].set_u32l(fpu::trunc_w_s(f[8].fl()));
+        g[T0] = s32(f[10].u32l());
+        g[T1] = addu(g[T0], 0x66);
+        sb(m, g[S0], -1, g[T1]);
+        if g[AT] == 0 {
+            break;
+        }
+    }
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[AT] = li(0x4180_0000);
+    g[S5] = li(0x800A_0000);
+    g[S0] = li(0x8012_0000);
+    f[20].set_u32l(g[AT] as u32);
+    g[S0] = addu(g[S0], (-0x5DF0i64) as u64);
+    g[S5] = addu(g[S5], 0x4C00);
+    g[S3] = 0;
+    g[S6] = 4;
+    g[S1] = 3;
+    loop {
+        call(imports::func_80082BE0, m, ctx);
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        f[16].set_u32l(g[V0] as u32);
+        f[18].set_fl(fpu::cvt_s_w(f[16].u32l(), fpu::NEAREST));
+        f[4].set_fl(f[18].fl() / f[22].fl());
+        f[6].set_fl(f[4].fl() * f[20].fl());
+        f[8].set_u32l(fpu::trunc_w_s(f[6].fl()));
+        g[V1] = s32(f[8].u32l());
+        let (lo, _) = multu(g[V1], g[S1]);
+        g[T3] = lo;
+        g[A0] = addu(g[S0], g[T3]);
+        g[T4] = lb(m, g[A0], 0);
+        if g[S2] != g[T4] {
+            continue;
+        }
+        sb(m, g[A0], 0, g[S3]);
+        g[S3] = addu(g[S3], 1);
+        g[T5] = sll(g[V1], 5);
+        g[AT] = slt(g[S3], 7);
+        g[T6] = addu(g[S5], g[T5]);
+        sh(m, g[T6], 0x98, g[S6]);
+        g[S4] = addu(g[S4], 1);
+        if g[AT] == 0 {
+            break;
+        }
+        g[AT] = slt(g[S4], 0x10);
+        if g[AT] == 0 {
+            break;
+        }
+    }
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[RA] = lw(m, g[SP], 0x4C);
+    f[20].u64 = ld(m, g[SP], 0x18);
+    f[22].u64 = ld(m, g[SP], 0x20);
+    f[24].u64 = ld(m, g[SP], 0x28);
+    g[S0] = lw(m, g[SP], 0x30);
+    g[S1] = lw(m, g[SP], 0x34);
+    g[S2] = lw(m, g[SP], 0x38);
+    g[S3] = lw(m, g[SP], 0x3C);
+    g[S4] = lw(m, g[SP], 0x40);
+    g[S5] = lw(m, g[SP], 0x44);
+    g[S6] = lw(m, g[SP], 0x48);
+    g[SP] = addu(g[SP], 0x50);
+}
+
+/// `func_80051934()` (a random sign): with `r` = `f32(`[`func_80082BE0`]`())
+/// / 2^31` (the random number generator), `f0 = f32(2 * trunc(f64(r) *
+/// 2.0) - 1)`: -1.0 for `r < 0.5`, else 1.0.
+///
+/// QUIRK: a random number from `2^31 - 64` up converts to `2^31` (`r =
+/// 1.0`), giving 3.0.
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`, restored. Leaves `at =
+/// 0x40000000`, `f4` = the double product, `f6` its truncation, `f8` the
+/// word, `f10 = r`, `f16 = f64(r)`, `f18` = 2.0 (a double), `t7` the
+/// truncation, `t8 = 2 t7`, `t9 = t8 - 1`, and the generator's registers.
+///
+/// Domain: the random number generator's (its first call reads the tick
+/// count, osGetCount).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80051934(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    call(imports::func_80082BE0, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    f[4].set_u32l(g[V0] as u32);
+    g[AT] = li(0x4F00_0000);
+    f[8].set_u32l(g[AT] as u32);
+    f[6].set_fl(fpu::cvt_s_w(f[4].u32l(), fpu::NEAREST));
+    g[AT] = li(0x4000_0000);
+    f[18].set_u32h(g[AT] as u32); // f19
+    f[18].set_u32l(0);
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
+    f[10].set_fl(f[6].fl() / f[8].fl());
+    f[16].set_d(f64::from(f[10].fl()));
+    f[4].set_d(f[16].d() * f[18].d());
+    f[6].set_u32l(fpu::trunc_w_d(f[4].d()));
+    g[T7] = s32(f[6].u32l());
+    g[T8] = sll(g[T7], 1);
+    g[T9] = addu(g[T8], u64::MAX);
+    f[8].set_u32l(g[T9] as u32);
+    f[0].set_fl(fpu::cvt_s_w(f[8].u32l(), fpu::NEAREST));
 }
 
 /// `func_80051994(a, b)`: swap the words `a` and `b` of [`PLAYER_TABLE`]

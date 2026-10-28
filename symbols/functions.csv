@@ -699,7 +699,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80044668,func_80044668,ours,5,,recomp,,,
 0x80044A7C,func_80044A7C,ours,2,,rust_verified,unit_diff,high,"six stretched links between node-path pairs (midpoint frame, scale L / 20) (game::misc)"
 0x80044CD8,func_80044CD8,ours,2,,rust_verified,unit_diff,high,"bars between node-path pairs, two per entry (frame at P, scale L / 100) (game::misc)"
-0x80045004,func_80045004,ours,3,,recomp,,,
+0x80045004,func_80045004,ours,3,,rust_verified,unit_diff,high,pod start-up sounds (three requests; a dead per-part path matrix and compare) (game::misc)
 0x80045144,func_80045144,ours,6,,recomp,,,
 0x80045314,func_80045314,ours,23,,recomp,,,
 0x800454A8,func_800454A8,ours,1,,rust_verified,unit_diff,high,"largest [v+0x108] of a list to [o+0xB68]; [o+0x58] = (laps - 1) / it; entry 5, colour -103 (game::misc)"
@@ -709,7 +709,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80045C88,func_80045C88,ours,20,,recomp,,,
 0x80045DA0,func_80045DA0,ours,1,,rust_verified,unit_diff,high,node group of 12 (type 0x5064) with 0xD065 children at o+0x1710 (game::misc)
 0x80045E80,func_80045E80,ours,1,,rust_verified,unit_diff,high,node group of 18 with 0xD065 children at o+0x1094 (game::misc)
-0x80045F60,func_80045F60,ours,3,,recomp,,,
+0x80045F60,func_80045F60,ours,3,,rust_verified,unit_diff,high,"a pod's 54 part paths via func_80083134 (ids from [o+0xEC+4i], root [o+0xC8]) (game::misc)"
 0x8004611C,func_8004611C,ours,21,,recomp,,,
 0x80046330,func_80046330,ours,2,,rust_verified,unit_diff,high,"fog and default light by mode (9..0x12 fog on, 0x13 off) (game::render)"
 0x800464E8,func_800464E8,ours,22,,recomp,,,
@@ -758,7 +758,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8004F254,func_8004F254,ours,1,,rust_verified,unit_diff,high,NAsn messages to the cMan elements for Locl or flagged records (game::misc)
 0x8004F358,func_8004F358,ours,18,,recomp,,,
 0x8004F6E8,func_8004F6E8,ours,0,,rust_verified,unit_diff,high,"0x800A4B7C: 4 x -1, then word i = i for i < (s8)[p+0x70]; QUIRK unbounded (game::misc)"
-0x8004F790,func_8004F790,ours,3,,recomp,,,
+0x8004F790,func_8004F790,ours,3,,rust_verified,unit_diff,high,"race racer slots at 0x80118F90: random distinct racers, Locl/AAII stats, chosen slot bit 0x20 (QUIRK: draw 23, 15-slot frame array) (game::misc)"
 0x8004FE30,func_8004FE30,ours,0,,rust_verified,unit_diff,high,"choose slot: last key match (tagged AAII in mode 0), fallbacks (game::misc)"
 0x8004FF7C,func_8004FF7C,ours,0,,rust_verified,unit_diff,high,0x800A4B6C..78 = -1 (game::misc)
 0x8004FFA8,func_8004FFA8,ours,23,,recomp,,,
@@ -773,10 +773,10 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80050F88,func_80050F88,ours,5,,recomp,,,
 0x800511B0,func_800511B0,ours,4,,recomp,,,
 0x800513E0,func_800513E0,ours,2,,rust_verified,unit_diff,high,"camera point for an object's segment (fixed points or A + 60(c + 3n)), z by [o+0x38] (game::misc)"
-0x8005163C,func_8005163C,ours,3,,recomp,,,
+0x8005163C,func_8005163C,ours,3,,rust_verified,unit_diff,high,"random line-up: 16 records at 0x8011A210, seven ranked (QUIRK: record 16) (game::misc)"
 0x800517D8,func_800517D8,ours,21,,recomp,,,
 0x80051898,func_80051898,ours,17,,recomp,,,
-0x80051934,func_80051934,ours,3,,recomp,,,
+0x80051934,func_80051934,ours,3,,rust_verified,unit_diff,high,random sign in f0 (QUIRK: 3.0 at r = 1.0) (game::misc)
 0x80051994,func_80051994,ours,0,,rust_verified,unit_diff,high,swap two words of the table at 0x8011A508 (game::misc)
 0x800519C0,func_800519C0,ours,2,,rust_verified,unit_diff,high,"racer stats with the parts, and with one part changed (upgrade preview) (game::misc)"
 0x80051C80,func_80051C80,ours,2,,rust_verified,unit_diff,high,"one-time reset: object table, channels, kind 6, free five pools (game::misc)"

@@ -228,6 +228,7 @@ recomp_imports! {
     func_8003FDCC, // nearest pool elements
     func_8004110C, // save a pose
     func_8004E488, // mask bits set/clear
+    func_8004FE30, // choose slot
     func_8005058C, // camera transition start
     func_80051994, // swap two player table words
     func_800519C0, // racer stats with a part changed
@@ -260,6 +261,7 @@ recomp_imports! {
     func_80082BE0, // random number
     func_80082C80, // node world matrix (self)
     func_80082FA4, // path to a node (self)
+    func_80083134, // path to a node
     func_80083190, // path matrix
     func_800833B4, // set a tree's weights (self)
     func_800834F0, // tube geometry under a node tree (self-recursive)
