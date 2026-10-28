@@ -5236,16 +5236,16 @@ pub unsafe extern "C" fn func_8008241C(rdram: *mut u8, ctx: *mut RecompContext) 
 }
 
 /// `func_80082440(m, p, d, up, k)` (a look-at matrix, **guess**), `k` the
-/// float stack argument `[sp + 0x10]`: `m`'s fourth column becomes `(0, 0,
-/// 0, 1)` and its translation row `m[3] = d * k + p` (component by
-/// component, `d.i * k` then `+ p.i`, not fused; the fourth word 1.0 was
-/// stored first). With `c = up.z * d.z + (d.x * up.x + d.y * up.y)` (in
+/// float stack argument `[sp + 0x10]`: `m[3][3] = 1.0` and the translation
+/// row `m[3] = d * k + p` (component by component, `d.i * k` then `+ p.i`,
+/// not fused; the fourth word 1.0 was stored first). The fourth words of
+/// rows 0 to 2 (`m + 0xC`, `+0x1C`, `+0x2C`) are not written: they keep
+/// whatever the caller left there (session 16, agentJ). With `c = up.z * d.z + (d.x * up.x + d.y * up.y)` (in
 /// that order, nothing fused) and the floats `K1 = [0x800ADCD0]`, `K2 =
 /// [0x800ADCD4]`: `m[1] = -d` (each `d.i * -1.0`); `m[0] = up`, or `(0, 0,
 /// 1)` when `K1 <= c` or `c <= K2` (`up` nearly along `d`); then `m[2] =
 /// m[0] x m[1]` and `m[0] = m[1] x m[2]` ([`func_80015538`]), and `m[0]`,
-/// `m[2]` normalised ([`func_800154D0`]). The rows are 16 bytes apart; their
-/// fourth words are only the column above.
+/// `m[2]` normalised ([`func_800154D0`]). The rows are 16 bytes apart.
 ///
 /// Frame (`sp - 0x28`): `s0` (`m`), `s1` (`d`), `s2` (`m + 0x10`), `s3` (`m
 /// + 0x20`) at `+0x14..+0x20`, `ra` at `+0x24`, restored sign-extended.
