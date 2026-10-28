@@ -810,7 +810,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8005B3F0,func_8005B3F0,ours,20,,recomp,,,
 0x8005B708,func_8005B708,ours,22,,recomp,,,
 0x8005B764,func_8005B764,ours,2,,rust_verified,unit_diff,high,menu buttons 0x200 unless the Jdge element's flags say no (game::misc)
-0x8005B810,func_8005B810,ours,3,,recomp,,,
+0x8005B810,func_8005B810,ours,3,,rust_verified,unit_diff,high,"start lights (guess): three lamps by the timer, colours fixed or random, node bytes (game::misc)"
 0x8005C210,func_8005C210,ours,1,,rust_verified,unit_diff,high,"racers' markers (w = -9999, then h or -h) (game::misc)"
 0x8005C36C,func_8005C36C,ours,21,,recomp,,,
 0x8005CBD8,func_8005CBD8,ours,24,,recomp,,,
@@ -844,13 +844,13 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80062C78,func_80062C78,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
 0x80062C80,func_80062C80,ours,2,,rust_verified,unit_diff,high,an object's nodes hidden and shown by state and kind; pending count added (game::misc)
 0x80062E14,func_80062E14,ours,2,,rust_verified,unit_diff,high,"element messages: Aloc/Free/Modl 1, Load/RSet free, else 0 (game::misc)"
-0x80062EC8,func_80062EC8,ours,3,,recomp,,,
+0x80062EC8,func_80062EC8,ours,3,,rust_verified,unit_diff,high,"resets an element's motion state, two RNG draws (game::misc)"
 0x80063084,func_80063084,ours,22,,recomp,,,
 0x80063344,func_80063344,ours,0,,rust_verified,unit_diff,high,float pair by [obj+8] type and [obj+0x88] index (jump table) (game::misc)
 0x800636D0,func_800636D0,ours,1,,rust_verified,unit_diff,high,arrived at the target (distance <= 10) (game::misc)
 0x8006373C,func_8006373C,ours,22,,recomp,,,
 0x80063AA0,func_80063AA0,ours,22,,recomp,,,
-0x80063AE0,func_80063AE0,ours,3,,recomp,,,
+0x80063AE0,func_80063AE0,ours,3,,rust_verified,unit_diff,high,pulsing value from a wrapped phase (cosine ease) (game::misc)
 0x80063B60,func_80063B60,ours,2,,rust_verified,unit_diff,high,"turn toward a target: move along d until cos >= 0.5 (40 moves at most), place the nodes (game::misc)"
 0x80063D0C,func_80063D0C,ours,0,,rust_verified,unit_diff,high,point lookup in 16 entries at 0x800A5100 (game::misc)
 0x80063E08,func_80063E08,ours,1,,rust_verified,unit_diff,high,place at a start point (table 0x800A5100) (game::misc)
@@ -862,7 +862,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80064AF4,func_80064AF4,ours,0,,rust_verified,unit_diff,high,[0x8011A278] counted down by dt (game::misc)
 0x80064B44,func_80064B44,ours,4,,recomp,,,
 0x80064E90,func_80064E90,ours,2,,rust_verified,unit_diff,high,"hide an object's nodes, clear its pointed word, free it (game::misc)"
-0x80064F1C,func_80064F1C,ours,3,,recomp,,,
+0x80064F1C,func_80064F1C,ours,3,,rust_verified,unit_diff,high,"object timer and fade, or hide and free (game::misc)"
 0x8006506C,func_8006506C,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
 0x80065074,func_80065074,ours,4,,recomp,,,
 0x80065690,func_80065690,ours,2,,rust_verified,unit_diff,high,"element messages (Aloc: five nodes from the row [0x8011C840] + 20h, Free, Load/RSet free) (game::misc)"

@@ -227,6 +227,7 @@ recomp_imports! {
     func_8003FD7C, // free an element
     func_8003FDCC, // nearest pool elements
     func_8004110C, // save a pose
+    func_8004E034, // cosine ease
     func_8004E488, // mask bits set/clear
     func_8004FE30, // choose slot
     func_8005058C, // camera transition start
@@ -238,6 +239,7 @@ recomp_imports! {
     func_80053220, // menu buttons pressed
     func_8005EEFC, // root
     func_80060C6C, // show or hide a node by flag bit 2
+    func_80064E90, // hide and free
     func_800736AC, // any object of a list stopped or finished
     func_80073C58, // float clamp
     func_8007531C, // material collect (self)
