@@ -412,7 +412,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8002DBD8,func_8002DBD8,ours,1,,rust_verified,unit_diff,high,"0 iff three vec3 equalities hold (0x800A4C00 + 32*[o+0x34] vs 0x80118E50/ED0/E10), else 1 (game::misc)"
 0x8002DC7C,func_8002DC7C,ours,0,,rust_verified,unit_diff,high,[p+0x6C] ? halfwords at 0x80113E6C all set : bit 5 of [0x80113688] (game::misc)
 0x8002DCF4,func_8002DCF4,ours,1,,rust_verified,unit_diff,high,1 iff 8002D968 holds for four fixed pairs (game::misc)
-0x8002DD7C,func_8002DD7C,ours,3,,recomp,,,
+0x8002DD7C,func_8002DD7C,ours,3,,rust_verified,unit_diff,high,"five random tracks (rand picks c, j; unlock bit, distinct word) into bytes 0x80119668; QUIRK c=5, j=n (game::misc)"
 0x8002DFB0,func_8002DFB0,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 a1 (debug hook?) (game::misc)"
 0x8002DFBC,func_8002DFBC,ours,14,,recomp,,,
 0x8002E028,func_8002E028,ours,0,,rust_verified,unit_diff,high,[0x800A268C] = 0 (game::misc)
@@ -421,7 +421,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8002E0B4,func_8002E0B4,ours,12,,recomp,,,
 0x8002E124,func_8002E124,ours,13,,recomp,,,
 0x8002E2FC,func_8002E2FC,ours,5,,recomp,,,
-0x8002E4B4,func_8002E4B4,ours,2,,recomp,,,
+0x8002E4B4,func_8002E4B4,ours,2,,rust_verified,unit_diff,high,"[0x800A26A0] = tick count in usec; osCreateMesgQueue 0x800D7420; osSetEventMesg SP=1, DP=2 (game::misc)"
 0x8002E548,func_8002E548,ours,13,,recomp,,,
 0x8002E5D4,func_8002E5D4,ours,6,,recomp,,,
 0x8002E644,func_8002E644,ours,6,,recomp,,,
@@ -438,7 +438,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8002F060,func_8002F060,ours,0,,rust_verified,unit_diff,high,f0 = [0x800D7740] (game::misc)
 0x8002F06C,func_8002F06C,ours,4,,recomp,,,
 0x8002F0EC,func_8002F0EC,ours,1,,rust_verified,unit_diff,high,"unless [0x800A26F8]: [0x800A26F4]=0, broadcast {Paws, -1, 8000DA6C()} to All! (game::misc)"
-0x8002F144,func_8002F144,ours,3,,recomp,,,
+0x8002F144,func_8002F144,ours,3,,rust_verified,unit_diff,high,"unless [0x800A26F8]: sound 0x4D (80008B14), [0x800A26F4] = 3 (game::misc)"
 0x8002F18C,func_8002F18C,ours,5,,recomp,,,
 0x8002F1CC,func_8002F1CC,ours,0,,rust_verified,unit_diff,high,"[0x800A26F8] = 0, byte [0x800A26FC] = 1 (game::misc)"
 0x8002F1E4,func_8002F1E4,ours,0,,rust_verified,unit_diff,high,empty (game::misc)
@@ -461,7 +461,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8002FC58,heap_free,ours,1,asset,rust_verified,unit_diff,high,[0x800D9DBC] heap end - heap_cursor()
 0x8002FC80,heap_check,ours,0,asset,rust_verified,unit_diff,med,stripped assert: last nonzero cursor < [0x80114538]; no stores; QUIRK: unbounded walk into texture cache
 0x8002FCD8,func_8002FCD8,ours,19,,recomp,,,
-0x8002FDBC,func_8002FDBC,ours,5,,recomp,,,
+0x8002FDBC,func_8002FDBC,ours,5,,rust_verified,unit_diff,high,"1 if osRecvMesg(0x800D9C70, NULL, NOBLOCK) took a message (game::misc)"
 0x8002FDF8,func_8002FDF8,ours,1,,rust_verified,unit_diff,high,"clear the block at 0x800D6960 (six floats, +0x18, +0x20 = 2), colour -103 black, 80038DF8(0x3E4, 0x3E8, 0xFF x4) (game::misc)"
 0x8002FE80,func_8002FE80,ours,0,,rust_verified,unit_diff,high,"empty, spills a0..a3 (game::misc)"
 0x8002FE94,func_8002FE94,ours,0,,rust_verified,unit_diff,high,"round up to a power of two, min 16 (game::misc)"
@@ -498,8 +498,8 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80031640,func_80031640,ours,0,channels,rust_verified,unit_diff,high,channel [+8]=0; -1 = all four (self-call) (game::channels)
 0x800316A8,func_800316A8,ours,11,,recomp,,,
 0x80031924,func_80031924,ours,2,,rust_verified,unit_diff,high,stop channel wrapper (game::channels)
-0x80031944,func_80031944,ours,3,,recomp,,,
-0x800319CC,func_800319CC,ours,3,,recomp,,,
+0x80031944,func_80031944,ours,3,,rust_verified,unit_diff,high,"channel i: +0x18 = on, reset or +0x10 = 0; stop; [0x800DB910+4i] = 0 (game::channels)"
+0x800319CC,func_800319CC,ours,3,,rust_verified,unit_diff,high,80031BBC(i) then 80031924(i) (game::channels)
 0x800319F4,func_800319F4,ours,1,,rust_verified,unit_diff,high,start entry k on channel i if k > CURRENT[i] (or equal and idle); QUIRK: k >= 13 hangs (game::channels)
 0x80031AB0,func_80031AB0,ours,1,,rust_verified,unit_diff,high,800319F4 with a given value; QUIRK: k >= 13 hangs (game::channels)
 0x80031B70,func_80031B70,ours,2,,rust_verified,unit_diff,high,start or stop an element's channel (game::channels)
@@ -547,8 +547,8 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80034E20,func_80034E20,ours,1,,rust_verified,unit_diff,high,"gSPMatrix(4x3 below the depth), gSPForceMatrix(its product with 0x80112E20); QUIRK: offset round trip (game::misc)"
 0x8003527C,func_8003527C,ours,0,render,rust_verified,unit_diff,high,DL gSPMatrix(proj) + gSPForceMatrix from [cam+0x34]/[cam+0x38] (game::render)
 0x800352E4,func_800352E4,ours,0,render,rust_verified,unit_diff,high,DL gSPMatrix(proj) + gSPForceMatrix from 0x801134D0/D4 (game::render)
-0x80035354,func_80035354,ours,3,,recomp,,,
-0x80035598,func_80035598,ours,3,,recomp,,,
+0x80035354,func_80035354,ours,3,,rust_verified,unit_diff,high,"render features on by flag bits (3D64, 3D3C/40, 3D60, 4004 + slot lights); returns what changed (game::render)"
+0x80035598,func_80035598,ours,3,,rust_verified,unit_diff,high,"render features back by flag bits, default lights (game::render)"
 0x80035698,func_80035698,ours,0,,rust_verified,unit_diff,high,[0x800A3D9C] = (v == 1) (game::misc)
 0x800356BC,func_800356BC,ours,0,render,rust_verified,unit_diff,high,"render mode words 0x800A3DA0/A4: ZBZB and AAEN switches, Full sets both (game::render)"
 0x800358A0,func_800358A0,ours,0,,rust_verified,unit_diff,high,"input mask: clear bits 16/17 by settings, clear or swap bits 9/10 (game::misc)"

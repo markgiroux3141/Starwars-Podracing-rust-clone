@@ -162,6 +162,7 @@ recomp_imports! {
     func_80031560, // channel start (self-call for all four)
     func_800315D8, // channel +0xC = 0 (self-call)
     func_80031640, // channel +8 = 0 (self-call)
+    func_80031924, // stop channel
     func_800319F4, // start channel entry
     func_80031BBC, // stop channel
     func_800320E0, // stats normalised
@@ -176,6 +177,7 @@ recomp_imports! {
     func_80034948, // matrices to the RSP
     func_80035BF0, // render state commands
     func_8003609C, // render mode switches
+    func_80038C3C, // render state reset
     func_80038D5C, // append the projection matrix
     func_80038DBC, // settings bit 6
     func_80038DF8, // six halfwords
@@ -249,14 +251,17 @@ recomp_imports! {
     func_80087FC0, // alHeapDBAlloc
     func_80088020, // alUnlink
     func_80088050, // alLink
+    func_800880E0, // osCreateMesgQueue
     func_800883E0, // osAiGetLength (a double)
     func_80089290, // bank patching
     func_800894D0, // sound player record allocate
     func_8008A750, // cosf
     func_8008A8C0, // sinf
+    func_8008AB48, // __ull_div
     func_8008AB84, // __ll_lshift
     func_8008ABEC, // __ll_div
     func_8008AC48, // __ll_mul
+    func_8008AE30, // osSetEventMesg
     func_8008C550, // osGetCount (no C: a double in tests)
     func_8008C7B0, // osJamMesg (difftest::mq double)
     func_8008C930, // osSendMesg (difftest::mq double)

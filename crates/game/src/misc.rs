@@ -12788,6 +12788,190 @@ pub unsafe extern "C" fn func_8002DCF4(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x18);
 }
 
+/// `func_8002DD7C(o)` (**guess**: five random tracks, e.g. for a random
+/// tournament order): `[0x800A5998] = 1`, `[0x80113688] |= 0x40`, `[o +
+/// 0x14] |= 8`. With `k = 0` slots filled and the bit tables at
+/// `0x80113E68` (the ones [`func_8002DAD0`] uses for a nonzero `[p +
+/// 0x6C]`): if [`func_8002D968`]`(0x80113E60, 0x800A9ACC)` and bit 2 of
+/// `[0x800A4B94]`, slot 0 of the byte array `0x80119668` = the byte `[o +
+/// 0x5D]`, `k = 1`, and the tables are those at `0x8011368C` instead. Then,
+/// while `k < 5`: with `r()` = `f32(`[`func_80082BE0`]`()) / 2^31` (the
+/// random number generator), `c = trunc(r() * 5.0)` (a circuit, **guess**),
+/// `j = trunc(r() * f32(n))` with `n` the byte `[0x800A21B4 + c]`; if bit
+/// `j & 31` of the table's byte `c` is set and the word `t = [0x800A22E8 +
+/// 28c + 4j]` equals none of the first `k` slots (each loaded
+/// sign-extended), slot `k` = `t`'s low byte and `k += 1`.
+///
+/// QUIRKs: a random number from `2^31 - 64` up converts to `2^31` (`r() =
+/// 1.0`), so `c` can be 5 (one past the five count bytes and rows: the
+/// byte `0x800A21B9`, the row `0x800A2374`) and `j` can be `n` (one past
+/// the row); `j` itself is unchecked against the table's eight bits (the
+/// shift takes `j & 31`). The whole word `t` is compared with the
+/// sign-extended slot bytes, so a word outside `-128..=127` never matches
+/// and its low byte can be picked twice.
+///
+/// Frame (`sp - 0x50`): `s0`..`s7`, `fp`, `ra` at `+0x28..+0x4C`, `f20`,
+/// `f22` at `+0x18`, `+0x20` (`sdc1`, the whole 64-bit registers), all
+/// restored (the GPRs sign-extended from their low words). Leaves `at` = 0
+/// (the loop's last test), `t1 = 0x800A0000` or the flag word (with `t2`,
+/// `t3` from its test) if the loop never ran, and otherwise the last
+/// pick's registers: `f4`..`f18` (the conversions), `v1`, `a1`, `a2 = j`,
+/// `t0`..`t9`, `v0`, `a0` (from the comparison and the second call) and the
+/// random number generator's registers.
+///
+/// Domain: the loop ends only when five slots are filled, so the tables
+/// must offer five distinct picks the random sequence reaches (tests bound
+/// the number of picks); the random number generator's own domain (its
+/// first call reads the tick count, osGetCount).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8002DD7C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x50i64) as u64);
+    sw(m, g[SP], 0x44, g[S7]);
+    g[S7] = li(0x8011_3680);
+    g[T6] = 1;
+    g[AT] = li(0x800A_0000);
+    sw(m, g[AT], 0x5998, g[T6]);
+    g[T7] = lw(m, g[S7], 8);
+    sw(m, g[SP], 0x4C, g[RA]);
+    sw(m, g[SP], 0x48, g[FP]);
+    g[T8] = g[T7] | 0x40;
+    for (off, r) in [(0x40, S6), (0x3C, S5), (0x38, S4), (0x34, S3), (0x30, S2), (0x2C, S1), (0x28, S0)] {
+        sw(m, g[SP], off, g[r]);
+    }
+    sd(m, g[SP], 0x20, f[22].u64);
+    sd(m, g[SP], 0x18, f[20].u64);
+    sw(m, g[S7], 8, g[T8]);
+    g[T9] = lw(m, g[A0], 0x14);
+    g[FP] = li(0x8011_3E60);
+    g[S0] = g[A0];
+    g[T0] = g[T9] | 8;
+    sw(m, g[A0], 0x14, g[T0]);
+    g[A1] = li(0x800A_9ACC);
+    g[S2] = 0;
+    g[S3] = 0;
+    g[A0] = g[FP];
+    call(imports::func_8002D968, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T1] = li(0x800A_0000);
+    if g[V0] != 0 {
+        g[T1] = lw(m, g[T1], 0x4B94);
+        g[AT] = li(0x8012_0000);
+        g[T2] = g[T1] & 4;
+        if g[T2] != 0 {
+            g[T3] = lb(m, g[S0], 0x5D);
+            g[S2] = 1;
+            g[S3] = 1;
+            sb(m, g[AT], -0x6998, g[T3]);
+        }
+    }
+    g[AT] = slt(g[S2], 5);
+    g[S0] = g[S2];
+    if g[AT] != 0 {
+        let f = &mut ctx.fpr;
+        g[AT] = li(0x40A0_0000);
+        f[22].set_u32l(g[AT] as u32);
+        g[AT] = li(0x4F00_0000);
+        g[S6] = li(0x800A_22E8);
+        g[S5] = li(0x8011_9668);
+        g[S4] = li(0x800A_21B4);
+        f[20].set_u32l(g[AT] as u32);
+        loop {
+            call(imports::func_80082BE0, m, ctx);
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            f[4].set_u32l(g[V0] as u32);
+            f[6].set_fl(fpu::cvt_s_w(f[4].u32l(), fpu::NEAREST));
+            f[8].set_fl(f[6].fl() / f[20].fl());
+            f[10].set_fl(f[8].fl() * f[22].fl());
+            f[16].set_u32l(fpu::trunc_w_s(f[10].fl()));
+            g[S1] = s32(f[16].u32l());
+            call(imports::func_80082BE0, m, ctx);
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            f[18].set_u32l(g[V0] as u32);
+            g[T5] = addu(g[S4], g[S1]);
+            g[T6] = lbu(m, g[T5], 0);
+            f[4].set_fl(fpu::cvt_s_w(f[18].u32l(), fpu::NEAREST));
+            g[T8] = addu(g[FP], g[S1]);
+            f[8].set_u32l(g[T6] as u32);
+            g[V1] = lbu(m, g[T8], 8);
+            g[T9] = addu(g[S7], g[S1]);
+            f[10].set_fl(fpu::cvt_s_w(f[8].u32l(), fpu::NEAREST));
+            g[T0] = 1;
+            g[A1] = 0;
+            f[6].set_fl(f[4].fl() / f[20].fl());
+            f[16].set_fl(f[6].fl() * f[10].fl());
+            f[18].set_u32l(fpu::trunc_w_s(f[16].fl()));
+            g[A2] = s32(f[18].u32l());
+            if g[S3] != 0 {
+                g[V1] = lbu(m, g[T9], 0xC);
+            }
+            g[T1] = sllv(g[T0], g[A2]);
+            g[T2] = g[V1] & g[T1];
+            if g[T2] != 0 {
+                g[V0] = 0;
+                'search: {
+                    if (g[S0] as i64) > 0 {
+                        g[T3] = sll(g[S1], 3);
+                        g[T3] = subu(g[T3], g[S1]);
+                        g[T3] = sll(g[T3], 2);
+                        g[T4] = addu(g[S6], g[T3]);
+                        g[T5] = sll(g[A2], 2);
+                        g[T6] = addu(g[T4], g[T5]);
+                        g[V1] = li(0x8011_9668);
+                        g[A0] = lw(m, g[T6], 0);
+                        loop {
+                            g[T7] = lb(m, g[V1], 0);
+                            g[V0] = addu(g[V0], 1);
+                            if g[A0] == g[T7] {
+                                g[A1] = 1;
+                                break 'search;
+                            }
+                            g[V1] = addu(g[V1], 1);
+                            if g[V0] == g[S0] {
+                                break;
+                            }
+                        }
+                    }
+                }
+                g[T8] = sll(g[S1], 3);
+                if g[A1] == 0 {
+                    g[T8] = subu(g[T8], g[S1]);
+                    g[T8] = sll(g[T8], 2);
+                    g[T9] = addu(g[S6], g[T8]);
+                    g[T0] = sll(g[A2], 2);
+                    g[T1] = addu(g[T9], g[T0]);
+                    g[T2] = lw(m, g[T1], 0);
+                    g[T3] = addu(g[S5], g[S2]);
+                    g[S2] = addu(g[S2], 1);
+                    g[S0] = g[S2] & 0xFF;
+                    g[S2] = g[S0];
+                    sb(m, g[T3], 0, g[T2]);
+                }
+            }
+            g[AT] = slt(g[S0], 5);
+            if g[AT] == 0 {
+                break;
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[RA] = lw(m, g[SP], 0x4C);
+    f[20].u64 = ld(m, g[SP], 0x18);
+    f[22].u64 = ld(m, g[SP], 0x20);
+    for (off, r) in [(0x28, S0), (0x2C, S1), (0x30, S2), (0x34, S3), (0x38, S4), (0x3C, S5), (0x40, S6), (0x44, S7), (0x48, FP)] {
+        g[r] = lw(m, g[SP], off);
+    }
+    g[SP] = addu(g[SP], 0x50);
+}
+
 /// `func_8002DFB0(a, b)`: an empty function that spills both arguments to
 /// their slots `[sp]`, `[sp + 4]`. `func_8002E034` calls it with `(0x3F,
 /// 0)` and `(0x40, 0)`, presumably a compiled-out debug hook.
@@ -12824,6 +13008,65 @@ pub unsafe extern "C" fn func_8002E0A8(rdram: *mut u8, ctx: *mut RecompContext) 
     let g = &mut ctx.gpr;
     g[AT] = li(0x800A_0000);
     sw(&mut mem, g[AT], 0x2690, 0);
+}
+
+/// `func_8002E4B4()` (**guess**: the start of the graphics task queue): the
+/// 64-bit word `[0x800A26A0]` (high word first) = the tick count
+/// [`func_800811DC`]`()` in microseconds, `t * 64 / 3000` (libultra's
+/// `OS_CYCLES_TO_USEC`: [`crate::libultra::func_8008AC48`] (`__ll_mul`),
+/// then [`crate::libultra::func_8008AB48`] (`__ull_div`)); then
+/// [`crate::libultra::func_800880E0`] (`osCreateMesgQueue`)`(0x800D7420,
+/// 0x800D7438, 20)` and [`crate::libultra::func_8008AE30`]
+/// (`osSetEventMesg`) for events 4 (`OS_EVENT_SP`) with message 1 and 9
+/// (`OS_EVENT_DP`) with message 2 on that queue.
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`. Leaves `a0 = 9`, `a1 =
+/// 0x800D7420`, `a2 = 2`, `at = 0x800A0000` and the callees' registers.
+///
+/// Domain: the callees' (the tick count reads osGetCount).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8002E4B4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    call(imports::func_800811DC, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = g[V0];
+    g[A1] = g[V1];
+    g[A2] = 0;
+    g[A3] = 0x40;
+    call(imports::func_8008AC48, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = g[V0];
+    g[A1] = g[V1];
+    g[A2] = 0;
+    g[A3] = 0xBB8;
+    call(imports::func_8008AB48, m, ctx);
+    let g = &mut ctx.gpr;
+    g[AT] = li(0x800A_0000);
+    sw(m, g[AT], 0x26A0, g[V0]);
+    sw(m, g[AT], 0x26A4, g[V1]);
+    g[A1] = li(0x800D_7438);
+    g[A0] = li(0x800D_7420);
+    g[A2] = 0x14;
+    call(imports::func_800880E0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A1] = li(0x800D_7420);
+    g[A0] = 4;
+    g[A2] = 1;
+    call(imports::func_8008AE30, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A1] = li(0x800D_7420);
+    g[A0] = 9;
+    g[A2] = 2;
+    call(imports::func_8008AE30, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
 }
 
 /// `func_8002E8D4(i)`: the word `[0x800D7498 + 4 * i]`. Unbounded; the
@@ -12922,6 +13165,42 @@ pub unsafe extern "C" fn func_8002F0EC(rdram: *mut u8, ctx: *mut RecompContext) 
     let g = &mut ctx.gpr;
     g[RA] = lw(m, g[SP], 0x14);
     g[SP] = addu(g[SP], 0x28);
+}
+
+/// `func_8002F144()` (**guess**: a pause sound): unless `[0x800A26F8]` (the
+/// flag [`func_8002F0EC`] tests), [`func_80008B14`]`(0x4D, 6, 0.25, 1.0,
+/// 0)` (the last on the stack, `sp + 0x10`) and `[0x800A26F4] = 3`.
+///
+/// Frame (`sp - 0x20`): `ra` at `+0x1C`. Leaves `a0 = 0x4D` and `t6` = the
+/// flag; after the call `t7 = 3`, `at = 0x800A0000` and the callee's
+/// registers.
+///
+/// Domain: the callee's.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8002F144(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[T6] = lw(m, li(0x800A_0000), 0x26F8);
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    g[A0] = 0x4D;
+    if g[T6] == 0 {
+        g[A1] = 6;
+        g[A2] = li(0x3E80_0000);
+        g[A3] = li(0x3F80_0000);
+        sw(m, g[SP], 0x10, 0);
+        call(imports::func_80008B14, m, ctx);
+        let g = &mut ctx.gpr;
+        g[T7] = 3;
+        g[AT] = li(0x800A_0000);
+        sw(m, g[AT], 0x26F4, g[T7]);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[SP] = addu(g[SP], 0x20);
 }
 
 /// `func_8002F1CC()`: `[0x800A26F8] = 0` and the byte `[0x800A26FC] = 1`.
@@ -13075,6 +13354,35 @@ pub unsafe extern "C" fn func_8002F9E0(rdram: *mut u8, ctx: *mut RecompContext) 
         sw(m, g[SP], 8 + 4 * k as i32, g[r]);
     }
     g[SP] = addu(g[SP], 8);
+}
+
+/// `func_8002FDBC()`: 1 if a message was waiting on the queue `0x800D9C70`,
+/// else 0: `osRecvMesg(0x800D9C70, 0, OS_MESG_NOBLOCK)` (`func_80087E80`,
+/// the message dropped) returning anything but -1.
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`. Leaves `at = -1` and the callee's
+/// registers.
+///
+/// Domain: the callee's (a valid queue: a nonzero message count, no thread
+/// waiting to send).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8002FDBC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    g[A0] = li(0x800D_9C70);
+    g[A1] = 0;
+    g[A2] = 0;
+    call(imports::func_80087E80, m, ctx);
+    let g = &mut ctx.gpr;
+    g[AT] = u64::MAX;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[V0] = if g[V0] == g[AT] { 0 } else { 1 };
+    g[SP] = addu(g[SP], 0x18);
 }
 
 /// `func_8002FDF8()` (a reset, **guess**): clears the block at

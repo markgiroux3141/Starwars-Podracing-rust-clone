@@ -200,6 +200,89 @@ pub unsafe extern "C" fn func_80031924(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x18);
 }
 
+/// `func_80031944(i, on)` (**guess**: switch channel `i` on or off): with
+/// `rec` = [`CHANNELS`] `+ 28i`, `[rec + 0x18] = on` (the low word); for
+/// `on == 0` (64-bit) `[rec + 0x10] = 0`, otherwise `[rec + 0x10] = 1`,
+/// `[rec] = 0`, `h[rec + 4] = 0`, `h[rec + 6] = 0x8000`, `h[rec + 8] = 0`,
+/// `h[rec + 0xA] = 0`, `[rec + 0xC] = 0`, `h[rec + 0x14] = 0`, `h[rec + 0x16]
+/// = 0` (in that order). Then [`func_80031924`]`(i)` (stop it) and the word
+/// `[0x800DB910 + 4i] = 0` (`i` re-read from its home slot); returns 0.
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`, `i` spilled to its home slot `sp +
+/// 0x18` and re-read sign-extended into `a0`. Leaves `v0 = 0`, `t0 = 4i`,
+/// `at = 0x800E0000 + 4i`, and from before the call, as far as the callee
+/// keeps them, `t6 = 28i`, `t7 = CHANNELS`, and `t8 = 1`, `t9 = 0x8000`
+/// when switched on; otherwise the callee's registers.
+///
+/// Domain: the callee's; `i` unbounded (the records are addressed
+/// unchecked).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80031944(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    channel_offset(g, A0, T6);
+    g[T7] = li(CHANNELS);
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    g[V0] = addu(g[T6], g[T7]);
+    sw(m, g[SP], 0x14, g[RA]);
+    sw(m, g[V0], 0x18, g[A1]);
+    if g[A1] != 0 {
+        g[T8] = 1;
+        g[T9] = 0x8000;
+        sw(m, g[V0], 0x10, g[T8]);
+        sw(m, g[V0], 0, 0);
+        sh(m, g[V0], 4, 0);
+        sh(m, g[V0], 6, g[T9]);
+        sh(m, g[V0], 8, 0);
+        sh(m, g[V0], 0xA, 0);
+        sw(m, g[V0], 0xC, 0);
+        sh(m, g[V0], 0x14, 0);
+        sh(m, g[V0], 0x16, 0);
+    } else {
+        sw(m, g[V0], 0x10, 0);
+    }
+    sw(m, g[SP], 0x18, g[A0]);
+    call(imports::func_80031924, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = lw(m, g[SP], 0x18);
+    g[RA] = lw(m, g[SP], 0x14);
+    g[T0] = sll(g[A0], 2);
+    g[AT] = addu(li(0x800E_0000), g[T0]);
+    sw(m, g[AT], -0x46F0, 0);
+    g[SP] = addu(g[SP], 0x18);
+    g[V0] = 0;
+}
+
+/// `func_800319CC(i)`: [`func_80031BBC`]`(i)` then [`func_80031924`]`(i)`
+/// (stop channel `i` twice over, **guess**).
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`, `i` spilled to its home slot `sp +
+/// 0x18` and re-read sign-extended into `a0` for the second call. Leaves
+/// the callees' registers.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800319CC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    sw(m, g[SP], 0x18, g[A0]);
+    call(imports::func_80031BBC, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = lw(m, g[SP], 0x18);
+    call(imports::func_80031924, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
+}
+
 /// `func_800319F4(i, k)` (start entry `k` on channel `i` if it ranks high
 /// enough, **guess**): with `cur` = [`CURRENT`]`[i]` and the entry `e` =
 /// [`ENTRIES`] `+ 12k`: nothing if `k < cur` (signed); for `k == cur`,

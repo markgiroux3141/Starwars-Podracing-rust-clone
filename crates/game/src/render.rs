@@ -1968,6 +1968,285 @@ const MODE_CHANGES: [[[ModeChange; 2]; 2]; 2] = [
     ],
 ];
 
+/// `func_80035354(flags, i)` (**guess**: switch render features on, the
+/// undo of [`func_80035598`]): returns the mask of the features it changed.
+/// With `r = 0`:
+/// - bit 3: if `[0x800A3D64]` is nonzero, it becomes 0 and `r = 8`;
+/// - bit 4: if `[0x800A3D3C]` is zero, `[0x800A3D3C] = [0x800A3D40] = 1`
+///   and `r |= 0x10`;
+/// - bit 8: if `[0x800A3D3C]` is nonzero (as bit 4 left it),
+///   [`func_80038C3C`]`()` (the render state reset), `[0x800A3D3C] = 0`,
+///   `r |= 0x100`;
+/// - bit 0: `[0x800A3D60] = ([0x800A3D60] == 0)`, `r |= 1`;
+/// - bit 2: if `[0x800A4004]` is zero, it becomes 1 and light slot `k` (`k`
+///   = `i`'s low halfword, signed; slot `LIGHT_SLOTS + 40k`) is appended to
+///   the display list at [`DL2_HEAD`] (each command: read the head, store
+///   it advanced by 8, then the two words, the second first except for
+///   `0xDC08060A`, whose slot address is computed after its first word is
+///   stored): with one light (the slot's word `[0x800A3FA8 + 4k] == 1`)
+///   `gSPNumLights` `(0xDB020000, 0x18)`, `(0xDC08060A, slot + 8)` and
+///   `(0xDC08090A, slot)`; with any other count `(0xDB020000, 0x30)`,
+///   `(0xDC08060A, slot + 8)`, `(0xDC08090A, slot + 0x18)` and
+///   `(0xDC080C0A, slot)`; `r |= 4`.
+///
+/// QUIRK: `k` isn't checked against the twelve slots.
+///
+/// Frame (`sp - 0x20`): `ra` at `+0x14`; `i` spilled to its home slot `sp +
+/// 0x24`; around the call `flags` and `r` at `+0x20`, `+0x1C` (re-read
+/// sign-extended). Leaves `v0 = r`, `t1 = r`, the bit tests in `t6`, `t8`,
+/// `t3`, `t9` (the later ones overwritten by the light commands' temporaries),
+/// `a1` = `i` or 1 (from bit 4 or 8), `v0`'s address temporaries, and after
+/// bit 2's commands `v1 = DL2_HEAD`, `a0` = the slot, `t2`..`t9` the
+/// command words.
+///
+/// Domain: the callee's; the display list's head in RDRAM, its commands not
+/// overlapping the words read after them.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80035354(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    g[T6] = g[A0] & 8;
+    sw(m, g[SP], 0x14, g[RA]);
+    sw(m, g[SP], 0x24, g[A1]);
+    g[T1] = 0;
+    if g[T6] != 0 {
+        g[V0] = li(0x800A_3D64);
+        g[T7] = lw(m, g[V0], 0);
+        if g[T7] != 0 {
+            sw(m, g[V0], 0, 0);
+            g[T1] = 8;
+        }
+    }
+    g[T8] = g[A0] & 0x10;
+    g[T3] = g[A0] & 0x100;
+    if g[T8] != 0 {
+        g[V0] = li(0x800A_3D3C);
+        g[T9] = lw(m, g[V0], 0);
+        g[A1] = 1;
+        g[AT] = li(0x800A_0000);
+        g[T2] = g[T1] | 0x10;
+        if g[T9] == 0 {
+            sw(m, g[V0], 0, g[A1]);
+            sw(m, g[AT], 0x3D40, g[A1]);
+            g[T1] = g[T2];
+        }
+    }
+    g[V0] = li(0x800A_3D3C);
+    g[A1] = 1;
+    if g[T3] != 0 {
+        g[T4] = lw(m, g[V0], 0);
+        if g[T4] != 0 {
+            sw(m, g[SP], 0x20, g[A0]);
+            sw(m, g[SP], 0x1C, g[T1]);
+            call(imports::func_80038C3C, m, ctx);
+            let g = &mut ctx.gpr;
+            g[T1] = lw(m, g[SP], 0x1C);
+            g[V0] = li(0x800A_3D3C);
+            g[T5] = g[T1] | 0x100;
+            g[A0] = lw(m, g[SP], 0x20);
+            g[A1] = 1;
+            sw(m, g[V0], 0, 0);
+            g[T1] = g[T5];
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[T6] = g[A0] & 1;
+    g[T9] = g[A0] & 4;
+    if g[T6] != 0 {
+        g[V1] = li(0x800A_3D60);
+        g[V0] = lw(m, g[V1], 0);
+        g[T8] = g[T1] | 1;
+        g[T1] = g[T8];
+        g[T7] = sltu(g[V0], 1);
+        sw(m, g[V1], 0, g[T7]);
+    }
+    g[V0] = li(0x800A_0000);
+    if g[T9] != 0 {
+        g[V0] = addu(g[V0], 0x4004);
+        g[T2] = lw(m, g[V0], 0);
+        if g[T2] == 0 {
+            g[T3] = lh(m, g[SP], 0x26);
+            sw(m, g[V0], 0, g[A1]);
+            g[T4] = sll(g[T3], 2);
+            g[T5] = addu(li(0x800A_0000), g[T4]);
+            g[T5] = lw(m, g[T5], 0x3FA8);
+            g[V1] = li(DL2_HEAD);
+            g[T2] = li(0xDB02_0000);
+            if g[A1] != g[T5] {
+                g[V0] = lw(m, g[V1], 0);
+                g[T3] = 0x30;
+                g[T5] = li(0xDC08_0000);
+                g[T9] = addu(g[V0], 8);
+                sw(m, g[V1], 0, g[T9]);
+                sw(m, g[V0], 4, g[T3]);
+                sw(m, g[V0], 0, g[T2]);
+                g[V0] = lw(m, g[V1], 0);
+                g[T5] = g[T5] | 0x60A;
+                g[T8] = li(0x800A_0000);
+                g[T4] = addu(g[V0], 8);
+                sw(m, g[V1], 0, g[T4]);
+                sw(m, g[V0], 0, g[T5]);
+                g[T6] = lh(m, g[SP], 0x26);
+                g[T8] = addu(g[T8], 0x3DC8);
+                g[T3] = li(0xDC08_0000);
+                light_slot_of(g, T6, T7);
+                g[A0] = addu(g[T7], g[T8]);
+                g[T9] = addu(g[A0], 8);
+                sw(m, g[V0], 4, g[T9]);
+                g[V0] = lw(m, g[V1], 0);
+                g[T4] = addu(g[A0], 0x18);
+                g[T3] = g[T3] | 0x90A;
+                g[T2] = addu(g[V0], 8);
+                sw(m, g[V1], 0, g[T2]);
+                sw(m, g[V0], 4, g[T4]);
+                sw(m, g[V0], 0, g[T3]);
+                g[V0] = lw(m, g[V1], 0);
+                g[T6] = li(0xDC08_0C0A);
+                g[T5] = addu(g[V0], 8);
+                sw(m, g[V1], 0, g[T5]);
+                sw(m, g[V0], 4, g[A0]);
+                sw(m, g[V0], 0, g[T6]);
+            } else {
+                g[V0] = lw(m, g[V1], 0);
+                g[T7] = li(0xDB02_0000);
+                g[T8] = 0x18;
+                g[T6] = addu(g[V0], 8);
+                sw(m, g[V1], 0, g[T6]);
+                sw(m, g[V0], 4, g[T8]);
+                sw(m, g[V0], 0, g[T7]);
+                g[V0] = lw(m, g[V1], 0);
+                g[T2] = li(0xDC08_060A);
+                g[T9] = addu(g[V0], 8);
+                sw(m, g[V1], 0, g[T9]);
+                sw(m, g[V0], 0, g[T2]);
+                g[T3] = lh(m, g[SP], 0x26);
+                g[T5] = li(LIGHT_SLOTS);
+                light_slot_of(g, T3, T4);
+                g[A0] = addu(g[T4], g[T5]);
+                g[T6] = addu(g[A0], 8);
+                sw(m, g[V0], 4, g[T6]);
+                g[V0] = lw(m, g[V1], 0);
+                g[T8] = li(0xDC08_090A);
+                g[T7] = addu(g[V0], 8);
+                sw(m, g[V1], 0, g[T7]);
+                sw(m, g[V0], 4, g[A0]);
+                sw(m, g[V0], 0, g[T8]);
+            }
+            g[T7] = g[T1] | 4;
+            g[T1] = g[T7];
+        }
+    }
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x20);
+    g[V0] = g[T1];
+}
+
+/// `40k` as [`func_80035354`] computes the slot offset: `t = ((k << 2) + k)
+/// << 3`, 32-bit.
+fn light_slot_of(g: &mut [u64; 32], k: usize, t: usize) {
+    g[t] = sll(g[k], 2);
+    g[t] = addu(g[t], g[k]);
+    g[t] = sll(g[t], 3);
+}
+
+/// `func_80035598(flags)` (**guess**: switch render features back, the
+/// undo of [`func_80035354`]), unconditionally by bit:
+/// - bit 0: `[0x800A3D60] = ([0x800A3D60] == 0)`;
+/// - bit 3: `[0x800A3D64] = 1`;
+/// - bit 4: `[0x800A3D3C] = 0`, then [`func_80038C3C`]`()` (the render
+///   state reset);
+/// - bit 8: `[0x800A3D3C] = [0x800A3D40] = 1`;
+/// - bit 2: `[0x800A4004] = 0` and the default lights appended to the
+///   display list at [`DL2_HEAD`] (each command: read the head, store it
+///   advanced by 8, then the two words): `(0xDB020000, 0x18)` (second word
+///   first), `(0xDC08060A, 0x800A3DB8)` and `(0xDC08090A, 0x800A3DB0)`.
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`; `flags` spilled to its home slot
+/// `sp + 0x18` around the call and re-read sign-extended into `a0`. Leaves
+/// the bit tests in `t6`, `t8`, `t0`, `t1`, `t4` (as later steps leave
+/// them), `at = 0x800A0000`, `v1 = 0x80110000` (`DL2_HEAD` after bit 2),
+/// bit 0's `v0` (the old word) and `t7`, the stored values, after bit 2 `v0`
+/// = the last head read and the command words in `t0`..`t9`, and the
+/// callee's registers.
+///
+/// Domain: the callee's; the display list's head in RDRAM, its commands not
+/// overlapping the head.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80035598(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    g[T6] = g[A0] & 1;
+    sw(m, g[SP], 0x14, g[RA]);
+    if g[T6] != 0 {
+        g[V1] = li(0x800A_3D60);
+        g[V0] = lw(m, g[V1], 0);
+        g[T7] = sltu(g[V0], 1);
+        sw(m, g[V1], 0, g[T7]);
+    }
+    g[T8] = g[A0] & 8;
+    g[T0] = g[A0] & 0x10;
+    if g[T8] != 0 {
+        g[T9] = 1;
+        g[AT] = li(0x800A_0000);
+        sw(m, g[AT], 0x3D64, g[T9]);
+    }
+    g[AT] = li(0x800A_0000);
+    if g[T0] != 0 {
+        sw(m, g[AT], 0x3D3C, 0);
+        sw(m, g[SP], 0x18, g[A0]);
+        call(imports::func_80038C3C, m, ctx);
+        let g = &mut ctx.gpr;
+        g[A0] = lw(m, g[SP], 0x18);
+    }
+    let g = &mut ctx.gpr;
+    g[T1] = g[A0] & 0x100;
+    g[T4] = g[A0] & 4;
+    if g[T1] != 0 {
+        g[T2] = 1;
+        g[AT] = li(0x800A_0000);
+        sw(m, g[AT], 0x3D3C, g[T2]);
+        g[T3] = 1;
+        sw(m, g[AT], 0x3D40, g[T3]);
+    }
+    g[V1] = li(0x8011_0000);
+    if g[T4] != 0 {
+        g[AT] = li(0x800A_0000);
+        g[V1] = addu(g[V1], 0x2C90);
+        sw(m, g[AT], 0x4004, 0);
+        g[V0] = lw(m, g[V1], 0);
+        g[T6] = li(0xDB02_0000);
+        g[T7] = 0x18;
+        g[T5] = addu(g[V0], 8);
+        sw(m, g[V1], 0, g[T5]);
+        sw(m, g[V0], 4, g[T7]);
+        sw(m, g[V0], 0, g[T6]);
+        g[V0] = lw(m, g[V1], 0);
+        g[T9] = li(0xDC08_060A);
+        g[T0] = li(0x800A_3DB8);
+        g[T8] = addu(g[V0], 8);
+        sw(m, g[V1], 0, g[T8]);
+        sw(m, g[V0], 0, g[T9]);
+        sw(m, g[V0], 4, g[T0]);
+        g[V0] = lw(m, g[V1], 0);
+        g[T2] = li(0xDC08_090A);
+        g[T3] = li(0x800A_3DB0);
+        g[T1] = addu(g[V0], 8);
+        sw(m, g[V1], 0, g[T1]);
+        sw(m, g[V0], 0, g[T2]);
+        sw(m, g[V0], 4, g[T3]);
+    }
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
+}
+
 /// `func_800356BC(tag, _, a2)`: switch the render mode words at
 /// `0x800A3DA0`/`0x800A3DA4`. Tag `"ZBZB"` or `"AAEN"` turns one of two
 /// switches on (`a2 == 1`, full 64-bit compare) or off, moving between the
