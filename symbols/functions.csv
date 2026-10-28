@@ -634,7 +634,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8003E1EC,func_8003E1EC,ours,6,,recomp,,,
 0x8003E2B0,func_8003E2B0,ours,3,,recomp,,,
 0x8003E54C,func_8003E54C,ours,0,,rust_verified,unit_diff,high,"append (x, y, b) to 190-entry list (game::misc)"
-0x8003E59C,func_8003E59C,ours,3,,recomp,,,
+0x8003E59C,func_8003E59C,ours,3,,rust_verified,unit_diff,high,"draw the marks func_8003E54C lists: flicker factors, colour by kind, glyph . or X (game::misc)"
 0x8003E870,func_8003E870,ours,3,,recomp,,,
 0x8003E920,func_8003E920,ours,3,,recomp,,,
 0x8003E9D0,func_8003E9D0,ours,4,,recomp,,,
@@ -671,8 +671,8 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8003FC94,func_8003FC94,ours,1,,rust_verified,unit_diff,high,"Free to every unflagged element of the pools with the id, then flag it (game::pools)"
 0x8003FD7C,func_8003FD7C,ours,1,,rust_verified,unit_diff,high,"Free an unflagged element, then flag it (game::pools)"
 0x8003FDCC,func_8003FDCC,ours,0,pools,rust_verified,unit_diff,high,"nearest pool elements, sorted by squared distance (capped) (game::pools)"
-0x80040050,func_80040050,ours,3,,recomp,,,
-0x800401FC,func_800401FC,ours,3,,recomp,,,
+0x80040050,func_80040050,ours,3,,rust_verified,unit_diff,high,a timer at 0x800A4AD4 reset/advanced/raised; a sound at 6.0; an accumulator by the frame time (game::misc)
+0x800401FC,func_800401FC,ours,3,,rust_verified,unit_diff,high,"a light blended toward its target slot: snap, copy, point, pulse, blend, flickering second light (game::misc)"
 0x800408D0,func_800408D0,ours,2,,rust_verified,unit_diff,high,"a light slot from a record (two 13-word slots, flags by record bits 2..4); [o+0x398] = f32(dt / 0.5 + 1) (game::misc)"
 0x80040CE8,func_80040CE8,ours,4,,recomp,,,
 0x80041058,func_80041058,ours,4,,recomp,,,
@@ -686,7 +686,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80041F40,func_80041F40,ours,4,,recomp,,,
 0x80042970,func_80042970,ours,5,,recomp,,,
 0x80042BB8,func_80042BB8,ours,2,,rust_verified,unit_diff,high,"pulsing marker: phase at 0x800A4AF0 by dt (double multiply-add), node colour and transform (game::misc)"
-0x80042EEC,func_80042EEC,ours,3,,recomp,,,
+0x80042EEC,func_80042EEC,ours,3,,rust_verified,unit_diff,high,"a view's field of view, fog and colour eased toward targets; camera record, fog and light calls (game::misc)"
 0x80043598,func_80043598,ours,6,,recomp,,,
 0x800438BC,func_800438BC,ours,8,,recomp,,,
 0x80043B6C,func_80043B6C,ours,9,,recomp,,,

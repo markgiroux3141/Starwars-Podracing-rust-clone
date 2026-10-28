@@ -77,11 +77,15 @@ recomp_imports! {
     func_80011CDC, // rom_read
     func_80011D60, // rom_read_small
     func_80011E54, // select pointer k
+    func_80011EA4, // select font k
     func_80011F04, // colour
     func_80011F38, // glyph rectangle
     func_800125E4, // texture load
     func_800129E4, // text width
     func_80012BF0, // text drawer
+    func_800141EC, // set up a glyph
+    func_80014568, // a glyph with outline copies
+    func_80014C98, // pipe sync
     func_80014CC0, // sin and cos in degrees
     func_80014D4C, // asin in degrees
     func_80014F2C, // acos in degrees
@@ -227,6 +231,7 @@ recomp_imports! {
     func_800521C0, // progress figure
     func_80053220, // menu buttons pressed
     func_8005EEFC, // root
+    func_80060C6C, // show or hide a node by flag bit 2
     func_800736AC, // any object of a list stopped or finished
     func_80073C58, // float clamp
     func_8007531C, // material collect (self)
@@ -252,7 +257,9 @@ recomp_imports! {
     func_800834F0, // tube geometry under a node tree (self-recursive)
     func_80083D80, // first box in world space (self)
     func_80085F78, // camera record +0x154
+    func_80086730, // set a camera record's parameters
     func_80086A20, // light from floats
+    func_80086B8C, // a light's second light from floats
     func_80086CC8, // three halfwords at 0x801488B8
     func_80087814, // queue a screen rectangle
     func_80087E80, // osRecvMesg (difftest::mq double)
