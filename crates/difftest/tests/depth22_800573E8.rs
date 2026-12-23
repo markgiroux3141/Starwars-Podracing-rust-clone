@@ -801,7 +801,7 @@ proptest! {
                 go(&mut w, imports::func_8003EC40, &[0xA0, 0x50, 0xFF, green as u32, 0, 0xFF, 0x800A_CE14]);
             }
         }
-        let differs = (0x8000_0000..0x8080_0000u32).step_by(4).find(|&a| word(&after, a) != word(&w, a) && !(SP_AT - 0x1000..SP_AT + 0x10).contains(&a));
+        let differs = after.first_difference(&w, SP_AT - 0x1000..SP_AT + 0x10);
         prop_assert_eq!(differs.map(|a| (a, word(&after, a), word(&w, a))), None);
     }
 }
@@ -998,7 +998,7 @@ proptest! {
             (w.ctx.gpr[SP], w.ctx.gpr[A0]) = (sext(SP_AT - 0x38), judge);
             w.run(f);
         }
-        let differs = (0x8000_0000..0x8080_0000u32).step_by(4).find(|&a| word(&after, a) != word(&w, a) && !(SP_AT - 0x1000..SP_AT + 0x10).contains(&a));
+        let differs = after.first_difference(&w, SP_AT - 0x1000..SP_AT + 0x10);
         prop_assert_eq!(differs.map(|a| (a, word(&after, a), word(&w, a))), None);
     }
 }

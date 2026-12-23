@@ -326,11 +326,11 @@ fn a_world(seed: u64, rigid: bool) -> World {
             let turn = a_matrix(r, size);
             let m = if only_moves { [ONE[0], ONE[1], ONE[2], turn[3]] } else { turn };
             let children = if kind & 0x4000 != 0 {
-                (0..2 + pick(r, 2) as usize).map(|j| (j < 2 && 2 * k + 1 + j < many).then_some(2 * k + 1 + j)).collect()
+                (0..[0, 1, 2, 2, 2, 3, 3, 3, 3, 3][pick(r, 10) as usize]).map(|j| (j < 2 && 2 * k + 1 + j < many).then_some(2 * k + 1 + j)).collect()
             } else {
                 vec![]
             };
-            Node { kind, m, only_moves, word: if chance(r, 85) { 7 } else { pick(r, 8) }, meshes: (0..pick(r, 4)).map(|_| pick(r, meshes.len() as u32) as usize).collect(), children, any_box: chance(r, 5) }
+            Node { kind, m, only_moves, word: r.next_u32() & !7 | if chance(r, 85) { 7 } else { pick(r, 8) }, meshes: (0..pick(r, 4)).map(|_| pick(r, meshes.len() as u32) as usize).collect(), children, any_box: chance(r, 8) }
         })
         .collect();
     World { seed, meshes, nodes, all: [0, 1, 1, 3][pick(r, 4) as usize], any: [4, 7, 6, 0xFFFF_FFFF, 0][if chance(r, 3) { 4 } else { pick(r, 4) as usize }] }
@@ -387,7 +387,7 @@ impl World {
             let a = node_at(k);
             let list: Vec<u32> = if n.kind & 0x4000 != 0 { n.children.iter().map(|c| c.map_or(0, node_at)).collect() } else { n.meshes.iter().map(|i| mesh_at(*i)).collect() };
             wr(s, a, n.kind);
-            wr(s, a + 8, r.next_u32() & !7 | n.word);
+            wr(s, a + 8, n.word);
             let h = half(s, a + 0xC) & !0x18;
             wh(s, a + 0xC, if n.only_moves { h | 8 } else { h });
             wr(s, a + 0x14, list.len() as u32);
@@ -405,6 +405,10 @@ impl World {
                 }
             }
         }
+        // Which sides the query before asked for.
+        for a in [0x8009_A274, 0x8009_A278] {
+            wr(s, a, pick(r, 2));
+        }
         wr(s, 0x8009_A28C, self.all);
         wr(s, 0x8009_A290, self.any);
     }
@@ -412,7 +416,7 @@ impl World {
     fn node_box(&self, k: usize) -> [V3; 2] {
         let n = &self.nodes[k];
         if n.any_box {
-            return [n.m[3].map(|x| x - 20.0), n.m[3].map(|x| x + 20.0)];
+            return [n.m[3].map(|x| x - 200.0), n.m[3].map(|x| x + 200.0)];
         }
         let mut b: [V3; 2] = [[1.0e4; 3], [-1.0e4; 3]];
         for i in &n.meshes {
@@ -443,12 +447,7 @@ impl World {
             let m = if n.kind & 0x8000 != 0 { inside(&n.m, m) } else { *m };
             for c in n.children.iter().flatten() {
                 let w = self.nodes[*c].word;
-                let any = if self.any == 0xFFFF_FFFF { 0xFFFF_FFFF } else { self.any & 7 };
-                // (The other bits of the words are random.)
-                if any == 0xFFFF_FFFF && w == 0 {
-                    *plain = false;
-                }
-                if w & self.all == self.all && (w & any != 0) {
+                if w & self.all == self.all && w & self.any != 0 {
                     self.below(*c, &m, all, out, plain);
                 }
             }
@@ -541,10 +540,16 @@ fn a_ray(r: &mut Rng, faces: &[Face]) -> Ray {
     };
     let (mut to_there, far) = (way(r), if chance(r, 20) { between(r, 1.0, 30.0) } else { between(r, 30.0, 500.0) });
     if chance(r, 15) {
-        to_there = [0.0, 0.0, if chance(r, 50) { 1.0 } else { -1.0 }];
+        // Along an axis, mostly the third.
+        let k = [0, 1, 2, 2, 2, 2][pick(r, 6) as usize];
+        to_there = [0.0; 3];
+        to_there[k] = if chance(r, 50) { 1.0 } else { -1.0 };
     }
     // (As the game has it.)
-    let from = wide(narrow(sub(to, by(to_there, far))));
+    let mut from = wide(narrow(sub(to, by(to_there, far))));
+    if chance(r, 8) {
+        from[pick(r, 3) as usize] = -0.0;
+    }
     Ray { from, way: wide(narrow(to_there)), long: f64::from((far * between(r, 0.7, 3.0)) as f32) }
 }
 
@@ -731,7 +736,7 @@ proptest! {
         let world = a_world(seed, true);
         let r = &mut Rng::new(seed ^ 0x3BF8);
         let (m, flags) = a_space(r);
-        let k = (0..world.nodes.len()).find(|k| world.nodes[*k].kind == 0x3064 && !world.nodes[*k].meshes.is_empty());
+        let k = (0..world.nodes.len()).find(|k| world.nodes[*k].kind == 0x3064 && (world.nodes[*k].any_box || !world.nodes[*k].meshes.is_empty()));
         prop_assume!(k.is_some());
         let k = k.unwrap();
         let faces: Vec<Face> = world.nodes[k].meshes.iter().flat_map(|i| world.faces_of(*i, &m, true)).collect();
@@ -863,7 +868,7 @@ proptest! {
         let world = a_world(seed, true);
         let r = &mut Rng::new(seed ^ 0x49FC);
         let (m, flags) = a_space(r);
-        let k = (0..world.nodes.len()).find(|k| world.nodes[*k].kind == 0x3064 && !world.nodes[*k].meshes.is_empty());
+        let k = (0..world.nodes.len()).find(|k| world.nodes[*k].kind == 0x3064 && (world.nodes[*k].any_box || !world.nodes[*k].meshes.is_empty()));
         prop_assume!(k.is_some());
         let n = &world.nodes[k.unwrap()];
         let faces: Vec<Face> = n.meshes.iter().flat_map(|i| world.faces_of(*i, &m, all)).collect();
@@ -996,6 +1001,25 @@ proptest! {
     }
 }
 
+/// A face just at the ray's end is met, one a little further is not.
+#[test]
+fn func_80005134_end() {
+    for (long, met) in [(10.0, true), (9.5, false), (10.5, true)] {
+        let mut s = state(5);
+        floor(0x3064, ONE).put(&mut s);
+        put_ray(&mut s, RAY, &Ray { from: [5.0, -8.0, 10.0], way: [0.0, 0.0, -1.0], long });
+        wr(&mut s, ALL_FACES, 1);
+        args(&mut s, &[sext(node_at(0)), sext(RAY), sext(TO), sext(FACING)]);
+        let after = run("func_80005134", misc::func_80005134, &s).unwrap();
+        assert_eq!(after.ctx.gpr[V0], if met { sext(mesh_at(0)) } else { 0 }, "{long}");
+        let after = run("func_80004FB0", misc::func_80004FB0, &s).unwrap();
+        assert_eq!(after.ctx.fpr[0].fl(), if met { 10.0 } else { -1.0 }, "{long}");
+        args(&mut s, &[sext(mesh_at(0))]);
+        let after = run("func_80005240", misc::func_80005240, &s).unwrap();
+        assert_eq!(after.ctx.fpr[0].fl(), if met { 10.0 } else { -1.0 }, "{long}");
+    }
+}
+
 // ---- func_80033010, func_80033140: a way that must not go through a wall ----
 
 const HERE: u32 = 0x8033_0200;
@@ -1025,7 +1049,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
     #[test]
-    fn func_80033010(seed: u64, (how, all) in (prop_oneof![6 => Just(0u32), 1 => 1u32..4], any::<bool>())) {
+    fn func_80033010(seed: u64, (how, all, none) in (prop_oneof![6 => Just(0u32), 1 => 1u32..4], any::<bool>(), prop::bool::weighted(0.05))) {
         let world = a_world(seed, false);
         let (faces, plain) = world.faces(all);
         let ray = a_ray(&mut Rng::new(seed ^ 0x3010), &faces);
@@ -1033,7 +1057,8 @@ proptest! {
         world.put(&mut s);
         let ray = put_way(&mut s, seed, &ray, how, 0x800A_A470);
         wr(&mut s, ALL_FACES, u32::from(all));
-        args(&mut s, &[sext(HERE), sext(BEFORE), sext(node_at(0)), sext(WALL)]);
+        let faces = if none { vec![] } else { faces };
+        args(&mut s, &[sext(HERE), sext(BEFORE), if none { 0 } else { sext(node_at(0)) }, sext(WALL)]);
         let after = run("func_80033010", misc::func_80033010, &s)?;
         let stopped = after.ctx.gpr[V0];
         prop_assert!(stopped <= 1 && (how == 0 || stopped == 0));
@@ -1051,7 +1076,7 @@ proptest! {
     }
 
     #[test]
-    fn func_80033140(seed: u64, (how, all) in (prop_oneof![6 => Just(0u32), 1 => 1u32..4], any::<bool>())) {
+    fn func_80033140(seed: u64, (how, all, none) in (prop_oneof![6 => Just(0u32), 1 => 1u32..4], any::<bool>(), prop::bool::weighted(0.05))) {
         let world = a_world(seed, true);
         let (faces, plain) = world.faces(all);
         let ray = a_ray(&mut Rng::new(seed ^ 0x3140), &faces);
@@ -1059,7 +1084,8 @@ proptest! {
         world.put(&mut s);
         let ray = put_way(&mut s, seed, &ray, how, 0x800A_A474);
         wr(&mut s, ALL_FACES, u32::from(all));
-        args(&mut s, &[sext(HERE), sext(BEFORE), sext(node_at(0)), sext(WALL)]);
+        let faces = if none { vec![] } else { faces };
+        args(&mut s, &[sext(HERE), sext(BEFORE), if none { 0 } else { sext(node_at(0)) }, sext(WALL)]);
         let after = run("func_80033140", misc::func_80033140, &s)?;
         let stopped = after.ctx.gpr[V0];
         prop_assert!(stopped <= 1 && (how == 0 || stopped == 0));
@@ -1080,6 +1106,29 @@ proptest! {
             }
         }
     }
+}
+
+/// From just on a wall there is no way through it.
+#[test]
+fn func_80033010_start() {
+    from_the_wall("func_80033010", misc::func_80033010, 0.0);
+}
+
+/// The same, but it ends 2 in front.
+#[test]
+fn func_80033140_start() {
+    from_the_wall("func_80033140", misc::func_80033140, 2.0);
+}
+
+fn from_the_wall(name: &str, port: RecompFn, z: f32) {
+    let mut s = state(6);
+    floor(0x3064, ONE).put(&mut s);
+    wr(&mut s, ALL_FACES, 1);
+    put3(&mut s, BEFORE, [5.0, -8.0, 0.0]);
+    put3(&mut s, HERE, [5.0, -8.0, -3.0]);
+    args(&mut s, &[sext(HERE), sext(BEFORE), sext(node_at(0)), sext(WALL)]);
+    let after = run(name, port, &s).unwrap();
+    assert_eq!((after.ctx.gpr[V0], row(&after, HERE)), (1, [5.0, -8.0, z]));
 }
 
 // ---- func_800670CC: how high a pod is ----
@@ -1109,7 +1158,8 @@ proptest! {
         a_pod(&mut s, seed);
         let flags = word(&s, POD + 0x64) & !0x480 | if own { 0x400 } else { 0 } | if known & 2 != 0 { 0x80 } else { 0 };
         wr(&mut s, POD + 0x64, flags);
-        put3(&mut s, POD + 0x160, narrow(by(first, -1.0)));
+        let third = if own { by(first, -1.0) } else { way(r) };
+        put3(&mut s, POD + 0x160, narrow(third));
         put3(&mut s, POD + 0x194, narrow(down));
         wr(&mut s, POD + 0xEC, if known & 1 != 0 { mesh_at(0) } else { 0 });
         wr(&mut s, POD + 0x13C, if none { 0 } else { node_at(0) });
@@ -1117,6 +1167,7 @@ proptest! {
         if chance(r, 50) {
             wr(&mut s, HIT_NOW, 0);
         }
+        wr(&mut s, HIT, r.next_u32());
         put3(&mut s, HERE, p);
         args(&mut s, &[sext(POD), sext(HERE), sext(WALL)]);
         let after = run("func_800670CC", misc::func_800670CC, &s)?;
@@ -1157,13 +1208,78 @@ proptest! {
     }
 }
 
+/// Ground just where the ray starts, 2 above the pod, is met: the pod's own mesh (nothing else is asked), or the
+/// tree's (not asked again the other way, where there is none).
+#[test]
+fn func_800670CC_start() {
+    for own in [true, false] {
+        let mut s = state(7);
+        floor(0x3064, ONE).put(&mut s);
+        a_pod(&mut s, 7);
+        let flags = word(&s, POD + 0x64) & !0x480 | if own { 0 } else { 0x480 };
+        wr(&mut s, POD + 0x64, flags);
+        put3(&mut s, POD + 0x160, [0.0, 0.0, 1.0]);
+        put3(&mut s, POD + 0x194, if own { [0.0, 0.0, -1.0] } else { [0.0, 0.6, 0.8] });
+        wr(&mut s, POD + 0xEC, if own { mesh_at(0) } else { 0 });
+        wr(&mut s, POD + 0x13C, if own { 0 } else { node_at(0) });
+        wr(&mut s, ALL_FACES, 1);
+        put3(&mut s, HERE, [5.0, -8.0, -2.0]);
+        args(&mut s, &[sext(POD), sext(HERE), sext(WALL)]);
+        let after = run("func_800670CC", misc::func_800670CC, &s).unwrap();
+        assert_eq!(after.ctx.fpr[0].fl(), -2.0, "{own}");
+        assert_eq!((word(&after, POD + 0x140), rf(&after, POD + 0x188)), (mesh_at(0), 0.0), "{own}");
+    }
+}
+
 // ---- func_800678A8: a pod kept out of the walls ----
+
+/// Sparks on a floor by how the pod stands on it: none from half its direction on. The pod comes from where the
+/// floor puts it, so nothing is asked about the way.
+#[test]
+fn func_800678A8_sparks() {
+    for (z, sparks) in [(0.5, false), (-0.5, false), (0.4, true), (-0.4, true), (0.0, true)] {
+        let mut s = state(9);
+        floor(0x3064, ONE).put(&mut s);
+        a_pod(&mut s, 9);
+        let seeded = 1 << 24 | word(&s, 0x800A_6770) & 0xFF_FFFF;
+        wr(&mut s, 0x800A_6770, seeded);
+        for (off, x) in [(0xA8, 5.0), (0x208, 0.0), (0x1A0, 100.0)] {
+            wf(&mut s, POD + off, x);
+        }
+        let x = 0.7f64;
+        put3(&mut s, POD + 0x40, narrow([x, (1.0 - x * x - z * z).sqrt(), z]));
+        put3(&mut s, POD + 0x30, narrow(unit([0.3, 0.2, 0.9])));
+        for k in 0..8 {
+            wf(&mut s, POD + 0x1390 + 0x10 * k + 0xC, 0.5);
+        }
+        wr(&mut s, POD + 0x13C, node_at(0));
+        let fl = word(&s, POD + 0x60) & !0x3000_0000;
+        wr(&mut s, POD + 0x60, fl);
+        wr(&mut s, ALL_FACES, 1);
+        put3(&mut s, HERE, [5.0, -8.0, 0.75]);
+        let mut c = s.clone();
+        for k in 0..2 {
+            for (off, x) in [(0x10, 1.0f32.to_bits()), (0x14, (-1.0f32).to_bits()), (0x18, TO), (0x1C, FACING), (0x20, RAY)] {
+                wr(&mut c, SP_AT - 0x400 + off, x);
+            }
+            let (hit, _) = done(&mut c, &[sext(node_at(0)), sext(HERE), bits(5.0), sext(POD + 0x40)], imports::func_80004670);
+            if k == 0 {
+                assert_eq!((hit, row(&c, TO)), (1, [0.0, 0.0, 1.0]), "{z}");
+            }
+        }
+        let at = row(&c, HERE);
+        put3(&mut s, BEFORE, at);
+        args(&mut s, &[sext(POD), sext(HERE), sext(BEFORE)]);
+        let after = run("func_800678A8", misc::func_800678A8, &s).unwrap();
+        assert_eq!((word(&after, POD + 0x60) != fl, row(&after, HERE)), (sparks, at), "{z}");
+    }
+}
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
     #[test]
-    fn func_800678A8(seed: u64, (how, fast) in (0u32..4, 0u32..5)) {
+    fn func_800678A8(seed: u64, (how, fast, none) in (0u32..4, 0u32..5, prop::bool::weighted(0.05))) {
         let world = a_world(seed, false);
         let r = &mut Rng::new(seed ^ 0x78A8);
         let (faces, plain) = world.faces(true);
@@ -1184,7 +1300,8 @@ proptest! {
         for k in 0..8 {
             wf(&mut s, POD + 0x1390 + 0x10 * k + 0xC, 0.5);
         }
-        wr(&mut s, POD + 0x13C, node_at(0));
+        let tree = if none { 0 } else { node_at(0) };
+        wr(&mut s, POD + 0x13C, tree);
         let fl = word(&s, POD + 0x60) & !0x3000_0000;
         wr(&mut s, POD + 0x60, fl);
         // Both sides of the faces count for the way too, or as they are.
@@ -1200,7 +1317,7 @@ proptest! {
         for (off, x) in [(0x10, 1.0f32.to_bits()), (0x14, (-1.0f32).to_bits()), (0x18, TO), (0x1C, FACING), (0x20, RAY)] {
             wr(&mut c, SP_AT - 0x400 + off, x);
         }
-        let (hit, _) = done(&mut c, &[sext(node_at(0)), sext(HERE), bits(w as f32), sext(POD + 0x40)], imports::func_80004670);
+        let (hit, _) = done(&mut c, &[sext(tree), sext(HERE), bits(w as f32), sext(POD + 0x40)], imports::func_80004670);
         let along = dot(wide(row(&c, TO)), wide(row(&s, POD + 0x40)));
         let sparks = hit != 0 && fast > 1 && along.abs() < 0.5;
         prop_assert_eq!(word(&after, POD + 0x60), fl | if sparks { 0x1000_0000 } else { 0 });
@@ -1211,7 +1328,7 @@ proptest! {
         if hit == 0 && now != row(&s, BEFORE) {
             prop_assert_eq!(now, row(&s, HERE));
         }
-        let (faces, _) = world.faces(how & 1 != 0);
+        let faces = if none { vec![] } else { world.faces(how & 1 != 0).0 };
         if let (0, true) = (hit, plain) {
             let d = sub(wide(narrow(b.c)), wide(narrow(from)));
             if long(d) > 0.01 {
@@ -1260,8 +1377,8 @@ fn path_place(s: &State, path: u32) -> [f32; 3] {
 }
 
 /// The pod's parts over the ground; what each of the three shadows meets, if sure.
-fn put_shadows(s: &mut State, r: &mut Rng, world: &World) -> Vec<Option<Option<Met>>> {
-    let (faces, plain) = world.faces(true);
+fn put_shadows(s: &mut State, r: &mut Rng, world: &World, none: bool) -> Vec<Option<Option<Met>>> {
+    let (faces, plain) = if none { (vec![], true) } else { world.faces(true) };
     let mut met = vec![];
     for i in 0..18 {
         let path = POD + [0x104, 0x224, 0x344][i % 3] + 0x30 * (i / 3) as u32;
@@ -1289,12 +1406,12 @@ fn shadow_node(i: usize) -> u32 {
 }
 
 /// The pod's nodes and flags; which parts are there.
-fn put_parts(s: &mut State, r: &mut Rng) -> [bool; 6] {
+fn put_parts(s: &mut State, r: &mut Rng, tree: u32) -> [bool; 6] {
     let there = [0; 6].map(|_| chance(r, 60));
     for (i, x) in (0..).zip(there) {
         wr(s, POD + 0xEC + 4 * i, if x { r.next_u32() | 1 } else { 0 });
     }
-    wr(s, POD + 0xBB4, node_at(0));
+    wr(s, POD + 0xBB4, tree);
     there
 }
 
@@ -1325,11 +1442,43 @@ fn shadows_told(s: &State, after: &State, there: &[bool; 6], met: &[Option<Optio
     Ok(())
 }
 
+/// A part right on the ground (0 below it) has no shadow, one a little over it has.
+#[test]
+fn func_80044668_ground() {
+    for (over, shown) in [(0.0, false), (0.25, true)] {
+        let mut s = state(8);
+        floor(0x3064, ONE).put(&mut s);
+        a_pod(&mut s, 8);
+        s.randomise_memory(8, PATHS, 0x4000);
+        put_parts(&mut s, &mut Rng::new(8), node_at(0));
+        for i in 0..18 {
+            let node = PATHS + 0x60 * i as u32;
+            let path = POD + [0x104, 0x224, 0x344][i % 3] + 0x30 * (i / 3) as u32;
+            wr(&mut s, path, node);
+            wr(&mut s, path + 4, 0);
+            wr(&mut s, node, 0xD064);
+            let h = half(&s, node + 0xC) & !0x10;
+            wh(&mut s, node + 0xC, h);
+            for (j, x) in (0..).zip([ONE[0], ONE[1], ONE[2], [5.0, -8.0, over]]) {
+                put3(&mut s, node + 0x1C + 0xC * j, narrow(x));
+            }
+            wr(&mut s, POD + 0xEC + 4 * (i / 3) as u32, 1);
+        }
+        args(&mut s, &[sext(POD)]);
+        let after = run("func_80044668", misc::func_80044668, &s).unwrap();
+        assert_eq!(f64::from(rf(&after, POD + 0xB7C)), over);
+        for i in 0..18 {
+            let at = shadow_node(i) + 4;
+            assert_eq!(word(&after, at), if shown { word(&s, at) | 3 } else { word(&s, at) & !3 }, "{over} {i}");
+        }
+    }
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(ProptestConfig::with_cases(512))]
 
     #[test]
-    fn func_80044668(seed: u64) {
+    fn func_80044668(seed: u64, none in prop::bool::weighted(0.05)) {
         let world = a_world(seed, false);
         let r = &mut Rng::new(seed ^ 0x4668);
         let mut s = state(seed);
@@ -1337,8 +1486,8 @@ proptest! {
         a_pod(&mut s, seed);
         s.randomise_memory(seed ^ 0x4669, PATHS, 0x4000);
         put_paths(&mut s, r, &[0x104, 0x224, 0x344]);
-        let there = put_parts(&mut s, r);
-        let met = put_shadows(&mut s, r, &world);
+        let there = put_parts(&mut s, r, if none { 0 } else { node_at(0) });
+        let met = put_shadows(&mut s, r, &world, none);
         wr(&mut s, ALL_FACES, pick(r, 2));
         args(&mut s, &[sext(POD)]);
         let after = run("func_80044668", misc::func_80044668, &s)?;
@@ -1349,7 +1498,7 @@ proptest! {
     }
 
     #[test]
-    fn func_80045144(seed: u64) {
+    fn func_80045144(seed: u64, none in prop::bool::weighted(0.05)) {
         let world = a_world(seed, false);
         let r = &mut Rng::new(seed ^ 0x5144);
         let mut s = state(seed);
@@ -1362,8 +1511,8 @@ proptest! {
         s.randomise_memory(seed ^ 0x3684, 0x8011_3684, 8);
         s.randomise_memory(seed ^ 0x0BE8, 0x8012_0BE8, 4);
         put_paths(&mut s, r, &[0x104, 0x224, 0x344, 0x464, 0x584, 0x6A4, 0x7C4, 0x8E4, 0xA04]);
-        let there = put_parts(&mut s, r);
-        let met = put_shadows(&mut s, r, &world);
+        let there = put_parts(&mut s, r, if none { 0 } else { node_at(0) });
+        let met = put_shadows(&mut s, r, &world, none);
         // The nodes of the pod: its own, the size's, the other's, the one shown.
         const OWN: u32 = 0x8033_0400;
         s.randomise_memory(seed ^ 0x4670, OWN, 0x200);
@@ -1457,25 +1606,53 @@ fn put_walker(s: &mut State, r: &mut Rng, walker: u32, faces: &[Face], over: [f6
     }
 }
 
+/// The matrix a little further for the pod's walker; the place 50 along it.
+fn matrix(s: &State) -> M34 {
+    let mut w = s.clone();
+    done(&mut w, &[sext(POD + 0xAC), sext(MAT), bits(1.0)], imports::func_8003B184);
+    [0, 1, 2, 3].map(|k| wide(row(&w, MAT + 0x10 * k)))
+}
+
+fn ahead(s: &State) -> V3 {
+    let m = matrix(s);
+    add(m[3], by(m[0], 50.0))
+}
+
+/// Ground just where the ray starts (1000 above the place ahead) is met.
+#[test]
+fn func_800703A0_start() {
+    let r = &mut Rng::new(12);
+    let mut s = state(12);
+    a_pod(&mut s, 12);
+    put_walker(&mut s, r, POD + 0xAC, &[], [0.0; 2], ahead);
+    let mut w = s.clone();
+    done(&mut w, &[sext(POD + 0xAC), sext(MAT), bits(1.0)], imports::func_8003B184);
+    done(&mut w, &[sext(TO), sext(MAT + 0x30), bits(50.0), sext(MAT)], imports::func_800155EC);
+    let [x, y, z] = row(&w, TO);
+    let from = [x, y, z + 1000.0];
+    let world = floor(0xD064, [ONE[0], ONE[1], ONE[2], wide(from)]);
+    world.put(&mut s);
+    wr(&mut s, POD + 0x13C, node_at(0));
+    wr(&mut s, ALL_FACES, 1);
+    args(&mut s, &[sext(HERE), sext(POD)]);
+    let after = run("func_800703A0", misc::func_800703A0, &s).unwrap();
+    assert_eq!(rf(&after, TRACKED), 0.0);
+    assert_eq!(row(&after, HERE), [from[0], from[1], from[2] + 20.0]);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
     #[test]
-    fn func_800703A0(seed: u64, all: bool) {
+    fn func_800703A0(seed: u64, (all, none) in (any::<bool>(), prop::bool::weighted(0.05))) {
         let world = a_world(seed, false);
         let r = &mut Rng::new(seed ^ 0x3A0);
-        let (faces, plain) = world.faces(all);
+        let (faces, plain) = if none { (vec![], true) } else { world.faces(all) };
         let mut s = state(seed);
         world.put(&mut s);
         a_pod(&mut s, seed);
-        let matrix = |s: &State| {
-            let mut w = s.clone();
-            done(&mut w, &[sext(POD + 0xAC), sext(MAT), bits(1.0)], imports::func_8003B184);
-            [0, 1, 2, 3].map(|k| wide(row(&w, MAT + 0x10 * k)))
-        };
-        let ahead = |s: &State| { let m = matrix(s); add(m[3], by(m[0], 50.0)) };
         put_walker(&mut s, r, POD + 0xAC, &faces, [-1200.0, 700.0], ahead);
-        wr(&mut s, POD + 0x13C, node_at(0));
+        wr(&mut s, POD + 0x13C, if none { 0 } else { node_at(0) });
         wr(&mut s, ALL_FACES, u32::from(all));
         args(&mut s, &[sext(HERE), sext(POD)]);
         let after = run("func_800703A0", misc::func_800703A0, &s)?;
@@ -1488,13 +1665,13 @@ proptest! {
     }
 
     #[test]
-    fn func_8007F098(seed: u64, step in prop_oneof![Just(1.0f32), Just(2.0), Just(4.0), 0.3f32..6.0]) {
+    fn func_8007F098(seed: u64, (step, none) in (prop_oneof![Just(1.0f32), Just(2.0), Just(4.0), 0.3f32..6.0], prop::bool::weighted(0.05))) {
         const WALKER: u32 = POD + 0x40;
         const PLACES: u32 = 0x8033_0800;
         const TABLE: u32 = 0x8011_DCF8;
         let world = a_world(seed, false);
         let r = &mut Rng::new(seed ^ 0xF098);
-        let (faces, plain) = world.faces(true);
+        let (faces, plain) = if none { (vec![], true) } else { world.faces(true) };
         let mut s = state(seed);
         world.put(&mut s);
         a_pod(&mut s, seed);
@@ -1509,7 +1686,7 @@ proptest! {
             wh(&mut s, PLACES + 2 * k, (pick(r, 3) as u16).wrapping_sub(1));
         }
         wr(&mut s, ALL_FACES, pick(r, 2));
-        args(&mut s, &[sext(WALKER), bits(step), sext(node_at(0)), sext(PLACES)]);
+        args(&mut s, &[sext(WALKER), bits(step), if none { 0 } else { sext(node_at(0)) }, sext(PLACES)]);
         let after = run("func_8007F098", misc::func_8007F098, &s)?;
         prop_assert_eq!(word(&after, ALL_FACES), 0);
         let (from, mut w) = moved(&s);

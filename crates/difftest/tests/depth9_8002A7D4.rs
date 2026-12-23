@@ -612,7 +612,7 @@ proptest! {
                 go(game::imports::func_80033590, &[PAIR, MENU + 0x44]);
             }
         }
-        let differs = (0x8000_0000..0x8080_0000u32).step_by(4).find(|&a| word(&after, a) != word(&w, a) && !(SP_AT - 0x800..SP_AT).contains(&a));
+        let differs = after.first_difference(&w, SP_AT - 0x800..SP_AT);
         prop_assert_eq!(differs.map(|a| (a, word(&after, a), word(&w, a))), None);
     }
 }

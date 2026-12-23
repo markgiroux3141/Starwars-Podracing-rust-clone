@@ -35835,7 +35835,8 @@ pub unsafe extern "C" fn func_80033010(rdram: *mut u8, ctx: *mut RecompContext) 
     }
     sw(m, sp, 0x24, 0);
     (g[S1], g[S0]) = (p, from);
-    if way_met(m, ctx, [p, from], 0x800A_A470, 0x44, 0x34, |m| lw(m, sp, 0x6C)) {
+    let n = lw(m, sp, 0x6C);
+    if way_met(m, ctx, [p, from], 0x800A_A470, 0x44, 0x34, n) {
         let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
         f[4].set_u32l(0);
         if f[4].fl() <= f[0].fl() {
@@ -35856,7 +35857,7 @@ pub unsafe extern "C" fn func_80033010(rdram: *mut u8, ctx: *mut RecompContext) 
 
 /// The way from `from` to `p` as a ray at `sp + ray` for [`func_80033010`] and [`func_80033140`]: if it is longer than
 /// the float `least`, true, with [`func_80004FB0`]`([sp + ray + 0x24], the ray, sp + at, n)` asked.
-unsafe fn way_met(m: &mut Mem, ctx: &mut RecompContext, [p, from]: [u64; 2], least: u32, ray: i32, at: i32, n: impl Fn(&Mem) -> u64) -> bool {
+unsafe fn way_met(m: &mut Mem, ctx: &mut RecompContext, [p, from]: [u64; 2], least: u32, ray: i32, at: i32, n: u64) -> bool {
     let f = &mut ctx.fpr;
     let sp = ctx.gpr[SP];
     let way = ray + 0xC;
@@ -35888,7 +35889,7 @@ unsafe fn way_met(m: &mut Mem, ctx: &mut RecompContext, [p, from]: [u64; 2], lea
         f[to].set_fl(by);
         keep_float(m, f, sp, way + off, to);
     }
-    let args = [lw(m, sp, ray + 0x24), addu(sp, ray as u64), addu(sp, at as u64), n(m)];
+    let args = [lw(m, sp, ray + 0x24), addu(sp, ray as u64), addu(sp, at as u64), n];
     pod_call(m, ctx, imports::func_80004FB0, &args);
     true
 }
@@ -35916,7 +35917,7 @@ pub unsafe extern "C" fn func_80033140(rdram: *mut u8, ctx: *mut RecompContext) 
     }
     sw(m, sp, 0x44, 0);
     (g[S0], g[S1]) = (p, from);
-    if way_met(m, ctx, [p, from], 0x800A_A474, 0x64, 0x54, |_| addu(sp, 0x20)) {
+    if way_met(m, ctx, [p, from], 0x800A_A474, 0x64, 0x54, addu(sp, 0x20)) {
         let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
         f[4].set_u32l(0);
         g[V0] = lw(m, sp, 0x8C);

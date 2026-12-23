@@ -448,6 +448,8 @@ fn put_turning(seed: u64, i: i32, there: bool, eye: [f32; 3], target: [f32; 3], 
     }
     wr(&mut s, FIGURE_SLOTS + 0x10 * i as u32, if there { FIGURE } else { 0 });
     put3(&mut s, CAMERA + 0x30, eye);
+    // (The matrix's last corner is multiplied as well: a number.)
+    wf(&mut s, CAMERA + 0x3C, (seed as i16) as f32 / 256.0);
     put3(&mut s, TARGET, target);
     wf(&mut s, TURN, turn);
     s.ctx.gpr[A0] = sext(i as u32);

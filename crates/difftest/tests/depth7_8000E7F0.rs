@@ -492,7 +492,7 @@ proptest! {
             (w.ctx.gpr[SP], w.ctx.gpr[A0], w.ctx.gpr[A1]) = (sext(SP_AT - 0x20), sext(PORT), s.ctx.gpr[A1]);
             w.run(f);
         }
-        let differs = (0x8000_0000..0x8080_0000u32).step_by(4).find(|&a| word(&after, a) != word(&w, a) && !(SP_AT - 0x800..SP_AT + 0x40).contains(&a));
+        let differs = after.first_difference(&w, SP_AT - 0x800..SP_AT + 0x40);
         prop_assert_eq!(differs, None);
         prop_assert_eq!(word(&after, TRACKED), if c.on == 0 { 0 } else { c.tracked });
     }

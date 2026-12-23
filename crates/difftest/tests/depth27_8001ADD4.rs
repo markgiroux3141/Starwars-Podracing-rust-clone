@@ -470,7 +470,7 @@ fn wh(s: &mut State, a: u32, v: u16) {
 
 /// The same memory but for the stack.
 fn same(after: &State, want: &State) -> Result<(), TestCaseError> {
-    let differs = (0x8000_0000..0x8080_0000u32).step_by(4).find(|&a| word(after, a) != word(want, a) && !(SP_AT - 0x1000..SP_AT + 0x10).contains(&a));
+    let differs = after.first_difference(want, SP_AT - 0x1000..SP_AT + 0x10);
     prop_assert_eq!(differs.map(|a| (a, word(after, a), word(want, a))), None);
     Ok(())
 }

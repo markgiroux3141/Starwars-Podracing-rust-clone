@@ -77,7 +77,9 @@ fn run_c_all(name: &str, s: &State, regs: &[(u32, u32)]) -> (Box<RecompContext>,
     // is exclusive.
     unsafe { f(buf.as_mut_ptr(), &mut *ctx) };
     let after: Vec<u32> = regs.iter().map(|&(a, _)| u32::from_ne_bytes(buf[reg_at(a)..reg_at(a) + 4].try_into().unwrap())).collect();
-    let rdram = buf[..bytes.len()].chunks_exact(4).map(|w| u32::from_ne_bytes(w.try_into().unwrap())).collect();
+    let mut rdram = vec![0u32; words.len()];
+    // SAFETY: `rdram` has as many bytes; a byte copy (in one piece: word by word it was nearly all of the test's time).
+    unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), rdram.as_mut_ptr().cast::<u8>(), 4 * words.len()) };
     (ctx, after, rdram)
 }
 

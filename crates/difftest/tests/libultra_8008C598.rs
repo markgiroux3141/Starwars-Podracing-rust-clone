@@ -257,7 +257,7 @@ proptest! {
     }
 
     #[test]
-    fn func_80097F60(seed: u64, a in prop_oneof![-50i32..50, any::<i32>()], b in prop_oneof![-9i32..9, any::<i32>()]) {
+    fn func_80097F60(seed: u64, a in prop_oneof![8 => -50i32..50, 8 => any::<i32>(), 1 => Just(i32::MIN)], b in prop_oneof![-9i32..9, any::<i32>()]) {
         prop_assume!(b != 0 && !(a == i32::MIN && b == -1));
         let mut s = state(seed);
         for (r, v) in [(A0, HERE), (A1, a as u32), (A2, b as u32)] {

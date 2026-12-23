@@ -98,6 +98,17 @@ impl State {
         s
     }
 
+    /// The first address whose word isn't the other's, those within `but` left out. (Page by page: a
+    /// test's own loop over all 2M words takes a quarter of a second.)
+    pub fn first_difference(&self, other: &Self, but: std::ops::Range<u32>) -> Option<u32> {
+        const PAGE: usize = 1024;
+        let pages = self.rdram.as_words().chunks(PAGE).zip(other.rdram.as_words().chunks(PAGE));
+        pages.enumerate().filter(|(_, (a, b))| a != b).find_map(|(k, (a, b))| {
+            let at = |i: usize| 0x8000_0000 + 4 * (k * PAGE + i) as u32;
+            (0..a.len()).find(|&i| a[i] != b[i] && !but.contains(&at(i))).map(at)
+        })
+    }
+
     /// Randomise every GPR (except `r0`), `hi`, `lo` and every FPR from `seed`.
     /// GPRs are sign-extended 32-bit values, as they are for 32-bit code on
     /// hardware; callers override the argument registers they care about.

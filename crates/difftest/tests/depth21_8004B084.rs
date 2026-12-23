@@ -993,7 +993,7 @@ fn page_model(s: &State, page: u32) -> State {
 fn page_check(s: &State, page: u32) -> Result<State, TestCaseError> {
     let after = run("func_800469B4", misc::func_800469B4, s)?;
     let want = page_model(s, page);
-    let differs = (0x8000_0000..0x8080_0000u32).step_by(4).find(|&a| word(&after, a) != word(&want, a) && !(SP_AT - 0x1000..SP_AT).contains(&a));
+    let differs = after.first_difference(&want, SP_AT - 0x1000..SP_AT);
     prop_assert_eq!(differs.map(|a| (a, word(&after, a), word(&want, a))), None);
     // The name, on the stack.
     let name = match word(&after, MENU + 8) {

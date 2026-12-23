@@ -94,7 +94,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(2048))]
 
     #[test]
-    fn func_8008EEE4(seed: u64, count in prop_oneof![1 => Just(0u32), 6 => 1u32..200, 1 => 1u32..0x10_0000], to in prop_oneof![5 => 1.0f64..32767.0, 1 => -5.0f64..1.0, 1 => Just(1.0f64)], from in prop_oneof![5 => 1.0f64..32767.0, 1 => 0.001f64..1.0, 1 => -5.0f64..0.0, 1 => Just(0.0f64)], same: bool) {
+    fn func_8008EEE4(seed: u64, count in prop_oneof![1 => Just(0u32), 6 => 1u32..200, 1 => 1u32..0x10_0000], to in prop_oneof![5 => 1.0f64..32767.0, 1 => 1.0f64..3.0, 1 => -5.0f64..1.0, 1 => Just(1.0f64)], from in prop_oneof![5 => 1.0f64..32767.0, 1 => 0.001f64..1.0, 1 => -5.0f64..0.0, 1 => Just(0.0f64)], same: bool) {
         let mut s = state(seed);
         load_data(&mut s);
         let from = if same && seed & 7 == 0 { to } else { from };
