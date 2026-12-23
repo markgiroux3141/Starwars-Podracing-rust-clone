@@ -683,7 +683,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800419B4,func_800419B4,ours,5,,recomp,,,
 0x800419EC,func_800419EC,ours,4,,rust_verified,unit_diff,high,"the view camera's closing steps (guess): swing, ride and end, then its matrices (game::misc)"
 0x80041D14,func_80041D14,ours,4,,rust_verified,unit_diff,high,the cockpit's camera (guess): a place in the pod's own matrix by its kind and state (game::misc)
-0x80041F40,func_80041F40,ours,4,,recomp,,,
+0x80041F40,func_80041F40,ours,4,,rust_verified,unit_diff,high,a view's camera behind its pod (guess) (game::misc)
 0x80042970,func_80042970,ours,5,,recomp,,,
 0x80042BB8,func_80042BB8,ours,2,,rust_verified,unit_diff,high,"pulsing marker: phase at 0x800A4AF0 by dt (double multiply-add), node colour and transform (game::misc)"
 0x80042EEC,func_80042EEC,ours,3,,rust_verified,unit_diff,high,"a view's field of view, fog and colour eased toward targets; camera record, fog and light calls (game::misc)"
@@ -725,10 +725,10 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80047A78,func_80047A78,ours,1,,rust_verified,unit_diff,high,two-record gauge (ids from 0x800A4BB8); FCR31 idiom for the colour (game::misc)
 0x80047DB0,func_80047DB0,ours,9,,recomp,,,
 0x8004850C,func_8004850C,ours,5,,recomp,,,
-0x80048A50,func_80048A50,ours,4,,recomp,,,
+0x80048A50,func_80048A50,ours,4,,rust_verified,unit_diff,high,the hangar's lamps and light (guess) (game::misc)
 0x80048F74,func_80048F74,ours,2,,rust_verified,unit_diff,high,"group objects split by facing, ids reordered by key passes (keys never move), object slots replaced (game::misc)"
 0x800494D0,func_800494D0,ours,5,,recomp,,,
-0x80049C14,func_80049C14,ours,4,,recomp,,,
+0x80049C14,func_80049C14,ours,4,,rust_verified,unit_diff,high,a track's hologram (guess) (game::misc)
 0x8004A36C,func_8004A36C,ours,5,,recomp,,,
 0x8004A5B4,func_8004A5B4,ours,5,,recomp,,,
 0x8004A6A4,func_8004A6A4,ours,19,,recomp,,,
@@ -958,13 +958,13 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80075A3C,func_80075A3C,ours,1,,rust_verified,unit_diff,high,push a point out of a slab of two planes (game::misc)
 0x80075BA8,func_80075BA8,ours,5,,recomp,,,
 0x80075FC4,func_80075FC4,ours,2,,rust_verified,unit_diff,high,"beam matrix between two pods' points (0x800A5CA0 + 0x6C k), rows scaled K, l/100, K (game::misc)"
-0x80076180,func_80076180,ours,4,,recomp,,,
+0x80076180,func_80076180,ours,4,,rust_verified,unit_diff,high,the fire of a pod's two engines (guess); QUIRK both glows' matrices at p + 0xA50 (game::misc)
 0x80076B34,func_80076B34,ours,3,,rust_verified,unit_diff,high,"engine smoke slots and a flame marking nearby pods' parts (QUIRK j = 3), guess (game::misc)"
 0x80077054,func_80077054,ours,6,,recomp,,,
 0x80077C94,func_80077C94,ours,3,,rust_verified,unit_diff,high,"a pod's puff: a Toss element at a matrix, coloured by planet and surface flags, faded by speed, sound 69; QUIRK uninitialised [sp+0x30], d stored over the caller's slot, v0 left by func_8007B34C (game::misc)"
-0x800784F8,func_800784F8,ours,4,,recomp,,,
+0x800784F8,func_800784F8,ours,4,,rust_verified,unit_diff,high,"a pod's engines placed and lit: ties, burners, dust, cables (guess) (game::misc)"
 0x80079714,func_80079714,ours,1,,rust_verified,unit_diff,high,rate-limited control value (func_80073C58) (game::misc)
-0x80079824,func_80079824,ours,4,,recomp,,,
+0x80079824,func_80079824,ours,4,,rust_verified,unit_diff,high,a pod's flaps and spinning parts by its kind (guess); QUIRK sides from the sticks overwritten (game::misc)
 0x8007ACEC,func_8007ACEC,ours,7,,recomp,,,
 0x8007AFE0,func_8007AFE0,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
 0x8007AFE8,func_8007AFE8,ours,2,,rust_verified,unit_diff,high,"Toss element step: time -= frame time, or hide and free (game::misc)"

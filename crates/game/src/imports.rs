@@ -145,6 +145,7 @@ recomp_imports! {
     func_800175E0, // rotation about an axis
     func_80017824, // matrix rotated about an axis
     func_80017874, // 4x4 identity
+    func_800178C4, // b times rotation about an axis
     func_80017918, // 4x4 rows scaled
     func_800179EC, // triangle plane
     func_80017AC0, // plane from normal and point
@@ -205,6 +206,7 @@ recomp_imports! {
     func_800334F4, // ease toward a clamped ratio
     func_80033590, // a point on a node pair
     func_80033878, // place a node pair
+    func_80033B94, // object +0x114 or 0
     func_80033DD0, // ring of 256 x 32 bytes
     func_80033E08, // Mtx ring next
     func_80033E40, // keep the view (guess)
@@ -302,11 +304,15 @@ recomp_imports! {
     func_800735BC, // run object list
     func_80073640, // stop object list
     func_800736AC, // any object of a list stopped or finished
+    func_800738D4, // a part stretched between two points
     func_80073C58, // float clamp
     func_8007531C, // material collect (self)
     func_80075490, // material hand-out (self)
     func_800755FC, // share materials
     func_80075648, // a flash at a pod part
+    func_80075FC4, // a beam between two pods' points
+    func_80077C94, // a pod's puff of dust
+    func_80079714, // a value that follows a target
     func_8007B34C, // start a Toss element
     func_8007B430, // first textured material (self)
     func_8007B544, // set a tree's animations (self)
