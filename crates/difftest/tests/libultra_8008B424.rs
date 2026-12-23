@@ -1028,7 +1028,9 @@ proptest! {
     fn func_8008A420(c in whole(), status in status(), another in prop::bool::weighted(0.05), file in 0usize..16, sizes in prop::array::uniform16(0usize..24), onward: bool, asks in prop_oneof![8 => Just(0u8), 1 => 1u8..4], right in prop::array::uniform8(prop::bool::weighted(0.97)), end in prop_oneof![6 => Just(1u16), 1 => any::<u16>()], high: u16) {
         let (mut s, mut pack) = put_files(&c, status, another, [0; 2]);
         let mut rng = difftest::Rng::new(c.seed ^ 0xA420);
-        let (firsts, mut tables) = chains(&mut rng, c.banks, sizes.map(|n| n + 1), onward);
+        // (No more than there is room for: with a file of no pages the C goes from the table's own sum to
+        // wherever that says, and over its frame.)
+        let (firsts, mut tables) = chains(&mut rng, c.banks, sizes.map(|n| (n + 1).min(7 * c.banks)), onward);
         // Its last page may lead elsewhere (but not where giving back never ends, see `goes_round`).
         let own = chain(&tables, firsts[file]).0;
         let mut end = end;
@@ -1092,20 +1094,27 @@ proptest! {
 }
 
 proptest! {
-    // (Every page of every file looked for in every bank, block by block: a second for a case.)
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    // (Every page of every file looked for in every bank, block by block: slow.)
+    #![proptest_config(ProptestConfig::with_cases(256))]
 
     /// Whole chains stay; of others only what leads to an end, each page in one file only.
     #[test]
-    fn func_80091630(c in whole(), status: u32, another in prop::bool::weighted(0.1), gone in prop_oneof![1 => Just([0u16; 2]), 1 => any::<[u16; 2]>()], sizes in prop::array::uniform16(prop_oneof![3 => Just(0usize), 2 => 0usize..12]), wrong in prop::collection::vec((any::<u16>(), any::<u32>()), 0..4), empty: u16, right in prop::array::uniform8(prop::bool::weighted(0.95))) {
-        let (s, mut pack) = put_files(&c, status, another, gone);
+    fn func_80091630(c in whole(), status: u32, another in prop::bool::weighted(0.1), gone in prop_oneof![1 => Just([0u16; 2]), 1 => any::<[u16; 2]>()], sizes in prop::array::uniform16(prop_oneof![3 => Just(0usize), 2 => 0usize..12]), wrong in prop::collection::vec((any::<u16>(), any::<u32>()), 0..4), empty: u16, right in prop::array::uniform8(prop::bool::weighted(0.95)),
+                     (fine, mended) in (prop::bool::weighted(0.25), any::<bool>()), odd in prop::collection::vec((0usize..16, any::<bool>(), 0u16..6, any::<u16>()), 0..4)) {
+        // (Nothing to be done: each a whole chain or none at all.)
+        let gone = if fine { [empty & gone[0]; 2] } else { gone };
+        let wrong = if fine { vec![] } else { wrong };
+        let odd = if fine { vec![] } else { odd };
+        let (mut s, mut pack) = put_files(&c, status, another, gone);
+        let was = word(&s, PACK) & !2 | u32::from(mended) << 1;
+        wr(&mut s, PACK, was);
         if another {
             // (It becomes the pack: its banks are what its identity says.)
             banks_said(&mut pack, &c, c.good);
         }
         let mut rng = difftest::Rng::new(c.seed ^ 0x1630);
-        let sizes: [usize; 16] = std::array::from_fn(|k| if (gone[0] | gone[1]) >> k & 1 != 0 && empty >> k & 1 != 0 { 0 } else { sizes[k] });
-        let (firsts, mut tables) = chains(&mut rng, c.banks, sizes, true);
+        let sizes: [usize; 16] = std::array::from_fn(|k| if (gone[0] | gone[1]) >> k & 1 != 0 && empty >> k & 1 != 0 { 0 } else { sizes[k].max(usize::from(fine)) });
+        let (mut firsts, mut tables) = chains(&mut rng, c.banks, sizes, true);
         let mut right = right;
         let next = next_page(c.banks);
         let first = places(c.banks).0;
@@ -1113,6 +1122,26 @@ proptest! {
             let (b, p) = (usize::from(at >> 8) % c.banks, usize::from(at & 0x7F));
             if p >= if b == 0 { first } else { 1 } {
                 tables[b][p] = next(&mut rng);
+            }
+        }
+        // A page that is none: of no bank, a bank's table itself, after a bank's last, before the first; the end.
+        for &(k, begins, kind, x) in &odd {
+            let bank = x >> 8 & 0xFF;
+            let to = match kind {
+                0 => (c.banks as u16 + bank % 4) << 8 | (x & 0x7F).max(1),
+                1 => (1 + bank % 4) % c.banks as u16 * 0x100,
+                2 => (bank % c.banks as u16) << 8 | 0x80 | x & 0x7F,
+                3 => x % first as u16,
+                4 => 1,
+                _ => x,
+            };
+            if begins || firsts[k] == 0 {
+                firsts[k] = to;
+            } else {
+                let (at, _) = chain(&tables, firsts[k]);
+                if let Some(&at) = at.last() {
+                    tables[usize::from(at >> 8)][usize::from(at & 0xFF)] = to;
+                }
             }
         }
         // (With a bank whose table is lost, pages that go round are never found to be another's too: no end.)
@@ -1154,7 +1183,8 @@ proptest! {
             let (pages, end) = chain(&tables, firsts[k]);
             let others: Vec<u16> = (0..c.banks).flat_map(|b| tables[b].iter().copied().skip(if b == 0 { first } else { 1 }).collect::<Vec<_>>()).collect();
             let shared = pages.iter().any(|x| others.iter().filter(|y| *y == x).count() > usize::from(*x != firsts[k]));
-            if there(&was) != (true, true) || end != 1 || pages.is_empty() || shared {
+            // (One that begins with the end, of no pages, stays too.)
+            if there(&was) != (true, true) || end != 1 || shared {
                 prop_assert!(now.iter().all(|&b| b == 0), "{} {:?} {}", k, pages, end);
                 continue;
             }

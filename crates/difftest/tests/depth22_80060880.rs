@@ -272,6 +272,20 @@ fn any_track() -> BoxedStrategy<u32> {
     (0u32..25).boxed()
 }
 
+const PARTS_AT: u32 = 0x801B_5000;
+
+/// The parts at `offs` that the whole model lacks: a node without children for each.
+fn fill_parts(s: &mut State, whole: u32, offs: &[u32]) {
+    let _d = doubles();
+    for (k, &off) in (0..).zip(offs) {
+        if word(s, whole + off) == 0 {
+            let node = PARTS_AT + 0x60 * k;
+            on_c(s, imports::func_80018324, &[node, 0xD065]);
+            wr(s, whole + off, node);
+        }
+    }
+}
+
 // ---- func_80072AD0: a pod before the race ----
 
 const MATRIX: u32 = 0x801B_4000;
@@ -300,6 +314,13 @@ proptest! {
         let _d = doubles();
         let place = r.place.clamp(0, 9) as u32;
         on_c(&mut s, imports::func_8005F33C, &[race, MATRIX, place]);
+        // Parts that the game's models lack, or lacking ones that they have.
+        if m.whole != 0 && c.seed & 6 == 2 {
+            fill_parts(&mut s, m.whole, &[0x38, 0x3C, 0x40, 0xF4]);
+        }
+        if m.whole != 0 && c.seed & 6 == 4 {
+            wr(&mut s, m.whole + [0xF8, 8, 0x10, 0x38][(c.seed >> 8) as usize & 3], 0);
+        }
         let element = [0, 4].map(|off| word(&s, pod + off));
         s.randomise_memory(c.seed ^ 0x2AD0, pod, 0x1EE8);
         for (off, v) in [(0, element[0]), (4, element[1]), (0x1E70, seat(0))] {
@@ -342,8 +363,6 @@ proptest! {
 
 // ---- func_8005F4D8: a racer gets its pod ----
 
-const PARTS_AT: u32 = 0x801B_5000;
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
@@ -374,14 +393,7 @@ proptest! {
         }
         // Parts that the game's models lack: a node without children for each.
         if m.whole != 0 && c.seed & 4 != 0 {
-            let _d = doubles();
-            for (k, off) in (0..).zip([0xC, 0x10, 0x1C, 0x24, 0x104, 0x108, 0x11C, 0x120, 0x124]) {
-                if word(&s, m.whole + off) == 0 {
-                    let node = PARTS_AT + 0x60 * k;
-                    on_c(&mut s, imports::func_80018324, &[node, 0xD065]);
-                    wr(&mut s, m.whole + off, node);
-                }
-            }
+            fill_parts(&mut s, m.whole, &[0xC, 0x10, 0x1C, 0x24, 0x104, 0x108, 0x11C, 0x120, 0x124]);
         }
         for (a, v) in [(PLAYERS, players), (0x8011_AD24, mirrored), (GROUP + 0x14, hung)] {
             wr(&mut s, a, v);
@@ -496,10 +508,24 @@ proptest! {
 
 // ---- func_80060880: a race is loaded ----
 
+/// What the voices have said, the sounds that go on, the controllers' answers, the race's bits: words that a race's start and
+/// end write, other than what they write.
+fn unlike(s: &mut State, seed: u64, race: u32) {
+    for (a, long) in [(misc::FLAG_WORDS, 0x30), (0x8009_AEF0, 4), (0x8009_ADE8, 4), (0x800D_74C0, 0x20), (0x8014_9C70, 0x20), (race + 0x130, 4), (0x800A_6950, 0x14)] {
+        s.randomise_memory(seed ^ u64::from(a) << 8, a, long);
+    }
+    // (0x100: a free one.)
+    let number = word(s, race + 4) & 0xFFFF_0000;
+    for (a, v) in [(race + 4, number | seed as u32 & 0xFEFF), (0x8009_B8C8, 0.75f32.to_bits()), (0x8009_A324, 0x5A5A_5A5A), (0x8014_9CB0, 0x0104_0000)] {
+        wr(s, a, v);
+    }
+}
+
 /// The race's own record and the words that are set for it, random.
 fn put_loaded(c: &Race) -> (State, u32) {
     let c = Race { racers: c.racers.iter().enumerate().map(|(k, r)| Racer { place: k as i32 % 10, ..r.clone() }).collect(), ..c.clone() };
     let (mut s, race) = judged(&c);
+    unlike(&mut s, c.seed, race);
     for (a, long) in [(0x8011_B1BC, 0x74), (0x8011_C7E8, 0x18), (0x800A_52B8, 8), (0x800A_52D8, 4), (0x800A_6950, 0x14), (0x800A_5B5C, 4)] {
         s.randomise_memory(c.seed ^ u64::from(a), a, long);
     }
@@ -543,7 +569,7 @@ proptest! {
 
     /// The tracks with something of their own.
     #[test]
-    fn func_80060880_kinds(c in race(prop::sample::select(vec![1u32, 0, 12, 19, 20, 21, 6, 8, 11]).boxed(), 1..5), drawn: bool) {
+    fn func_80060880_kinds(c in race(prop::sample::select(vec![2u32, 2, 1, 0, 12, 19, 20, 21, 11, 11]).boxed(), 1..5), drawn: bool) {
         loads(&c, drawn)?;
     }
 }
@@ -557,12 +583,13 @@ proptest! {
     /// only counted) whenever the race is loaded again: the pilots' voices are given up then, for which the C waits five frames of
     /// sound; with the sound off it would wait for ever.
     #[test]
-    fn func_80052E44(c in race(any_track(), 1..7), what in prop_oneof![2 => Just(name(b"Fini")), 1 => Just(name(b"Abrt")), 1 => Just(name(b"RStr"))], again: bool, sound: bool, cut in prop_oneof![3 => Just(0u32), 1 => 1u32..12], gone in 0u32..8) {
+    fn func_80052E44(c in race(any_track(), 0..7), what in prop_oneof![2 => Just(name(b"Fini")), 1 => Just(name(b"Abrt")), 1 => Just(name(b"RStr"))], again: bool, sound: bool, cut in prop_oneof![3 => Just(0u32), 1 => 1u32..12], gone in 0u32..8) {
         let (mut s, race) = put_loaded(&c);
         {
             let _d = doubles();
             on_c(&mut s, imports::func_80060880, &[race, SEATS_AT]);
         }
+        unlike(&mut s, !c.seed, race);
         let many = word(&s, race + 0x1BC);
         for k in 0..many {
             let pod = word(&s, seat(k) + 0x84);

@@ -270,6 +270,8 @@ struct Now {
     said: bool,
     track: u32,
     hangar: Vec<i8>,
+    /// How the state may be unusual: [`put_now`].
+    odd: u32,
 }
 
 /// Times near those that something happens at.
@@ -286,9 +288,15 @@ fn now() -> BoxedStrategy<Now> {
         (any::<u64>(), 0u32..KINDS, prop_oneof![9 => 0u32..6, 1 => 6u32..16], prop_oneof![5 => Just(0u32), 1 => Just(0x20u32), 1 => Just(0x80u32), 1 => any::<u32>()]),
         (time(), time(), prop::array::uniform4(button()), prop::bool::weighted(0.2), any::<bool>(), prop::array::uniform2(prop::bool::weighted(0.6))),
         (prop_oneof![1 => 0.0f32..0.04, 1 => time()], prop::bool::weighted(0.3), 0u32..25, prop::collection::vec(prop_oneof![3 => 0i8..25, 1 => any::<i8>()], 0..9)),
+        prop_oneof![1 => Just(0u32), 1 => any::<u32>()],
     )
-        .prop_map(|((seed, kind, state, flags), (time, limit, buttons, credits, may_end, flown), (says, said, track, hangar))| Now { seed, kind, state, flags, time, limit, buttons, credits, may_end, flown, says, said, track, hangar })
+        .prop_map(|((seed, kind, state, flags), (time, limit, buttons, credits, may_end, flown), (says, said, track, hangar), odd)| Now { seed, kind, state, flags, time, limit, buttons, credits, may_end, flown, says, said, track, hangar, odd })
         .boxed()
+}
+
+/// `x` with `a * x == 1` in 32 bits, `a` odd.
+fn inverse(a: u32) -> u32 {
+    (0..5).fold(a, |x, _| x.wrapping_mul(2u32.wrapping_sub(a.wrapping_mul(x))))
 }
 
 fn put_now(c: &Now) -> (State, u32) {
@@ -299,7 +307,30 @@ fn put_now(c: &Now) -> (State, u32) {
     for (k, &b) in (0..).zip(&c.buttons) {
         wr(&mut s, BUTTONS + 4 * k, b);
     }
-    s.rdram.mem().write_f64(misc::FRAME_TIME, 1.0 / 30.0);
+    // No time passes, and it is exactly one that something happens at.
+    let still = c.odd & 1 != 0;
+    s.rdram.mem().write_f64(misc::FRAME_TIME, if still { 0.0 } else { 1.0 / 30.0 });
+    if still && c.odd & 2 != 0 {
+        let [least, most] = [0x800A_CE90, 0x800A_CE8C].map(|a| rf(&s, a));
+        wf(&mut s, race + 0xC, [0.0, 0.5, 3.0, least, most][(c.odd >> 8) as usize % 5]);
+    }
+    for k in 0..word(&s, race + 0x1BC) {
+        let pod = word(&s, seat(k) + 0x84);
+        if pod != 0 {
+            let bits = word(&s, pod + 0x64);
+            wr(&mut s, pod + 0x64, bits ^ (c.odd >> k & 0x10) << 7);
+        }
+        if c.odd & 0x4 != 0 && c.odd >> k & 0x1000 != 0 {
+            wr(&mut s, seat(k) + 0x84, 0);
+        }
+    }
+    if c.odd & 0x38 == 0x38 && c.state == 0 {
+        wr(&mut s, race + 0x1BC, 0);
+    }
+    if c.odd >> 24 & 7 == 7 {
+        // The next random number is half the most.
+        wr(&mut s, RANDOM, 0x4000_0000u32.wrapping_sub(0x3039).wrapping_mul(inverse(0x41C6_4E6D)));
+    }
     // The things that may fall: some on their way.
     for k in 0..8 {
         wf(&mut s, 0x800A_66E0 + 4 * k, if c.seed >> k & 1 != 0 { 0.79 + 0.02 * k as f32 } else { -1.0 });
@@ -310,7 +341,7 @@ fn put_now(c: &Now) -> (State, u32) {
             wr(&mut s, a, v);
         }
         let mut m = s.rdram.mem();
-        m.write_u8(HANGAR + 0x71, c.hangar.len() as u8);
+        m.write_u8(HANGAR + 0x71, if c.odd >> 27 & 7 == 7 { 0x80 | c.seed as u8 } else { c.hangar.len() as u8 });
         for (k, &x) in (0..).zip(&c.hangar) {
             m.write_u8(HANGAR + 0x72 + k, x as u8);
         }
@@ -327,15 +358,15 @@ fn frame(c: &Now) -> Result<(), TestCaseError> {
     let (s, race) = put_now(c);
     let after = run("func_8005337C", misc::func_8005337C, &s)?;
     let (was, is) = (word(&s, race + 8), word(&after, race + 8));
-    let (before, time) = (c.time, rf(&after, race + 0xC));
-    let step = 1.0 / 30.0;
+    let (before, time) = (rf(&s, race + 0xC), rf(&after, race + 0xC));
+    let step = if c.odd & 1 != 0 { 0.0 } else { 1.0 / 30.0 };
     let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
     match c.state {
         0 if before - step < -1e-6 => {
             prop_assert_eq!((is & 0xF, time), (1, 0.0));
             // Everybody goes.
             prop_assert!(pods(&after, race).iter().all(|&p| word(&after, p + 0x60) & 0xF == 2));
-            prop_assert!((0..word(&s, race + 0x1BC)).all(|k| word(&after, seat(k) + 8) & 1 == 1));
+            prop_assert!((0..word(&s, race + 0x1BC)).filter(|&k| word(&s, seat(k) + 0x84) != 0).all(|k| word(&after, seat(k) + 8) & 1 == 1));
         }
         0 if before - step > 1e-6 => {
             prop_assert!(is == was && near(time, before - step));
@@ -376,6 +407,55 @@ proptest! {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(384))]
+
+    /// No time passes, at the very times that something happens.
+    #[test]
+    fn func_8005337C_edges(c in now(), state in prop::sample::select(vec![0u32, 1, 3, 4, 5]), odd: u32) {
+        let odd = odd & !0x30 | 3;
+        // (The time that matters in the state.)
+        let at = match state {
+            0 => [0u32, 3, 4][(odd >> 16) as usize % 3],
+            3 => 2,
+            4 => 1,
+            _ => 0,
+        };
+        let (flags, limit, flown) = match state {
+            1 => (0x20, 0.0, c.flown),
+            4 => (0x80, c.limit, [true; 2]),
+            _ => (0, c.limit, c.flown),
+        };
+        frame(&Now { state, flags, limit, flown, buttons: [0; 4], odd: odd & 0xFFFF_00FF & !4 | at << 8, says: if state == 5 { 0.0 } else { c.says }, credits: false, ..c })?;
+    }
+
+    /// The race with a limit: a button of the first or the second player ends it, in the credits only when it may end.
+    #[test]
+    fn func_8005337C_race(c in now(), press in 0u32..5, credits: bool) {
+        let buttons = std::array::from_fn(|k| u32::from(k as u32 == press) * (c.seed as u32 | 1));
+        frame(&Now { state: 1, flags: c.flags | 0x20, limit: 5.0, buttons, credits, ..c })?;
+    }
+
+    /// The race begins, by the record without anybody, though the seats have pods.
+    #[test]
+    fn func_8005337C_nobody(c in now()) {
+        let (mut s, race) = put_now(&Now { state: 0, time: -0.05, odd: 0, ..c });
+        wr(&mut s, race + 0x1BC, 0);
+        let after = run("func_8005337C", misc::func_8005337C, &s)?;
+        prop_assert_eq!((word(&after, race + 8) & 0xF, word(&after, race + 0xC)), (1, 0));
+        prop_assert_eq!(word(&after, seat(0) + 8), word(&s, seat(0) + 8));
+    }
+
+    /// Something is said of a track that the hangar's list has: the random number is exactly a half, or any.
+    #[test]
+    fn func_8005337C_says(c in now(), half in prop::bool::weighted(0.7), last in 0u32..25) {
+        let hangar = vec![last as i8, c.track as i8];
+        let odd = if half { 7 << 24 } else { 0 };
+        let (s, _) = put_now(&Now { state: 5, says: 0.0, said: false, buttons: [0; 4], hangar, odd, ..c });
+        run("func_8005337C", misc::func_8005337C, &s)?;
+    }
+}
+
+proptest! {
     #![proptest_config(ProptestConfig::with_cases(96))]
 
     /// The race's end, or another half a second of it.
@@ -405,7 +485,7 @@ proptest! {
 
     /// All but "Begn".
     #[test]
-    fn func_8005CBD8(seed: u64, kind in 0u32..KINDS, what in prop_oneof![9 => prop::sample::select(vec![*b"JAsn", *b"Join", *b"Load", *b"Mstr", *b"Paws", *b"RSet", *b"Slep", *b"Wake"]), 1 => any::<[u8; 4]>()], own in 0u32..5, to_camera: bool, by in prop_oneof![1 => Just(0u32), 3 => Just(u32::MAX), 1 => any::<u32>()], how in 0u32..4, ended in prop::bool::weighted(0.2)) {
+    fn func_8005CBD8(seed: u64, kind in 0u32..KINDS, what in prop_oneof![9 => prop::sample::select(vec![*b"JAsn", *b"Join", *b"Load", *b"Mstr", *b"Paws", *b"RSet", *b"Slep", *b"Wake"]), 1 => any::<[u8; 4]>(), 1 => prop::sample::select(vec![*b"Msts", *b"Mstq", *b"Mstv"])], own in 0u32..5, to_camera: bool, by in prop_oneof![1 => Just(0u32), 3 => Just(u32::MAX), 1 => any::<u32>()], how in 0u32..4, ended in prop::bool::weighted(0.2)) {
         let (mut s, race) = judge(seed, kind);
         let camera = word(&s, JUDGE_POOL + 0x28 * 4 + 0x10);
         for (off, v) in [(0, name(&what)), (4, by), (8, how), (0xC, 0)] {
@@ -419,6 +499,12 @@ proptest! {
             for k in 0..12 {
                 wr(&mut s, seat(k) + 0x84, 0);
             }
+        }
+        // The other bits of what sleeps (0x100, a free one, would get no messages), and perhaps a race without racers.
+        let number = word(&s, race + 4) & 0xFFFF_0000;
+        wr(&mut s, race + 4, number | (seed >> 32) as u32 & 0xFEFF);
+        if &what == b"JAsn" && seed >> 48 & 3 == 0 {
+            wr(&mut s, race + 0x1BC, 0);
         }
         ready(&mut s, seed, &[race, MESSAGE, MESSAGE]);
         let after = run("func_8005CBD8", misc::func_8005CBD8, &s)?;
@@ -458,7 +544,7 @@ proptest! {
 
     /// A race begins: on any track, with or without a limit, in the credits or not.
     #[test]
-    fn func_8005CBD8_begins(seed: u64, track in prop_oneof![2 => 0u32..25, 1 => Just(12u32), 1 => Just(13u32)], racers in prop::collection::vec(racer(), 1..4), limit in prop_oneof![2 => Just(0u32), 1 => 1u32..100, 1 => Just(u32::MAX)], mirrored in 0u32..3, credits in 0u32..8, apart: bool) {
+    fn func_8005CBD8_begins(seed: u64, track in prop_oneof![2 => 0u32..25, 1 => 9u32..12, 1 => Just(10u32), 1 => Just(12u32), 1 => Just(13u32)], racers in prop::collection::vec(racer(), 1..4), limit in prop_oneof![2 => Just(0u32), 1 => 1u32..100, 1 => Just(1u32), 1 => Just(u32::MAX)], mirrored in 0u32..3, credits in 0u32..8, apart: bool) {
         let racers: Vec<Racer> = (0..).zip(racers).map(|(k, r)| Racer { place: k, ..r }).collect();
         let c = Race { seed, track, racers, flags: 0 };
         let (mut s, race) = judged(&c);
@@ -472,7 +558,7 @@ proptest! {
         for (off, v) in [(0x28, 61.5), (0x2C, 20.25), (0xA8, 71.5), (0xAC, 30.25)] {
             wf(&mut s, MESSAGE + off, v);
         }
-        for (a, v) in [(MESSAGE + 0x34, mirrored), (0x800D_697C, seed as u32), (CREDITS, u32::from(credits > 0)), (0x800A_599C, credits)] {
+        for (a, v) in [(MESSAGE + 0x34, mirrored), (0x800D_697C, seed as u32), (CREDITS, u32::from(credits > 0)), (0x800A_599C, credits), (0x800A_5340, seed as u32), (0x800A_59A4, (seed >> 32) as u32)] {
             wr(&mut s, a, v);
         }
         ready(&mut s, seed, &[race, MESSAGE, if apart { MESSAGE + 0x80 } else { MESSAGE }]);
@@ -512,6 +598,8 @@ struct Told {
     small: bool,
     last: u32,
     meters: [f32; 6],
+    /// One of the next random numbers is exactly a limit: which one, which limit.
+    aim: Option<(u32, usize)>,
 }
 
 fn told() -> BoxedStrategy<Told> {
@@ -519,8 +607,9 @@ fn told() -> BoxedStrategy<Told> {
         (any::<u64>(), 0u32..KINDS, 0usize..4),
         (prop_oneof![3 => Just(0x20u32), 2 => Just(0u32), 1 => Just(0x100), 1 => Just(0x40), 2 => any::<u32>()], prop::bool::weighted(0.2)),
         (prop_oneof![4 => -10i32..500, 2 => 490i32..510, 1 => any::<i32>()], 0.0f32..400.0, prop_oneof![5 => 0.0f32..16000.0, 1 => -100.0f32..1.0, 1 => Just(2000.0f32)], any::<bool>(), 0u32..8, prop::array::uniform6(0.0f32..1.2)),
+        prop::option::weighted(0.4, (1u32..9, 0usize..6)),
     )
-        .prop_map(|((seed, kind, which), (flags, much), (lately, fast, hard, small, last, meters))| Told { seed, kind, which, flags: flags | u32::from(much) << 30, lately, fast, hard, small, last, meters })
+        .prop_map(|((seed, kind, which), (flags, much), (lately, fast, hard, small, last, meters), aim)| Told { seed, kind, which, flags: flags | u32::from(much) << 30, lately, fast, hard, small, last, meters, aim })
         .boxed()
 }
 
@@ -541,6 +630,13 @@ fn put_told(c: &Told, words: &[u32]) -> (State, u32) {
     for (a, v) in [(pod + 0x60, c.flags), (pod + 0x64, 0), (pod + 0x1998, c.lately as u32), (pod + 0x1A0, c.fast.to_bits()), (LAST, c.last), (RANDOM, c.seed as u32), (0x8000_0318, if c.small { 0x40_0000 } else { 0x80_0000 })] {
         wr(&mut s, a, v);
     }
+    if let Some((steps, which)) = c.aim {
+        // (What is compared with 0.5 and 0.25, and how often the pilot says something.)
+        let limit = [0x800A_D8D4, 0x800A_D8EC, 0x800A_D8FC, 0x800A_D914].map(|a| rf(&s, a));
+        let limit = if which < 4 { limit[which] } else { 0.25 * (which - 3) as f32 };
+        let x = (0..steps).fold((limit * 2_147_483_648.0) as u32, |x, _| x.wrapping_sub(0x3039).wrapping_mul(inverse(0x41C6_4E6D)));
+        wr(&mut s, RANDOM, x);
+    }
     ready(&mut s, c.seed, &[pod, MESSAGE, MESSAGE + 0x80]);
     (s, pod)
 }
@@ -552,7 +648,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(1536))]
 
     #[test]
-    fn func_800718DC_hit(c in told(), (what, parts) in prop::sample::select(HITS.to_vec()), other in prop::option::weighted(0.05, any::<u32>()), nobody in prop::bool::weighted(0.05)) {
+    fn func_800718DC_hit(c in told(), (what, parts) in prop::sample::select(HITS.to_vec()), other in prop::option::weighted(0.08, prop_oneof![any::<u32>(), prop::sample::select(vec![*b"LtSe", *b"LtSg", *b"LtSc", *b"LtSk"]).prop_map(|x| name(&x))]), nobody in prop::bool::weighted(0.05)) {
         let (what, parts) = other.filter(|&x| !HITS.iter().any(|h| name(&h.0) == x)).map_or((name(&what), parts), |x| (x, &[]));
         let (mut s, pod) = put_told(&c, &[name(b"Hitt"), what]);
         for k in 0..6 {
@@ -560,6 +656,7 @@ proptest! {
             wr(&mut s, a, (c.seed as u32 >> k) & !1);
         }
         wf(&mut s, pod + 0x2C4, 0.0);
+        wr(&mut s, pod + 0x324, c.seed as u32);
         if nobody {
             wr(&mut s, pod + 0x1E70, 0);
         }
@@ -597,7 +694,7 @@ proptest! {
 
     /// The messages without more to them, those from another machine, and none.
     #[test]
-    fn func_800718DC(c in told(), what in prop_oneof![9 => prop::sample::select(vec![*b"Aloc", *b"Free", *b"Go!!", *b"Load", *b"RSet", *b"RmCn", *b"RmHi", *b"RmLc", *b"RmTh"]), 1 => any::<[u8; 4]>()], remote in prop::bool::weighted(0.8), from in prop_oneof![1 => Just(u32::MAX), 2 => 0u32..4], own in prop_oneof![1 => Just(u32::MAX), 2 => 0u32..4], gone: bool) {
+    fn func_800718DC(c in told(), what in prop_oneof![9 => prop::sample::select(vec![*b"Aloc", *b"Free", *b"Go!!", *b"Load", *b"RSet", *b"RmCn", *b"RmHi", *b"RmLc", *b"RmTh"]), 1 => any::<[u8; 4]>(), 1 => prop::sample::select(vec![*b"RSeu", *b"RSew", *b"RSes", *b"RSez"])], remote in prop::bool::weighted(0.8), from in prop_oneof![1 => Just(u32::MAX), 2 => 0u32..4], own in prop_oneof![1 => Just(u32::MAX), 2 => 0u32..4], gone: bool) {
         let c = Told { flags: if remote { c.flags | 0x40 } else { c.flags & !0x40 }, ..c };
         let (mut s, pod) = put_told(&c, &[name(&what), from]);
         wr(&mut s, pod + 0x1E74, own);
@@ -629,7 +726,7 @@ proptest! {
 
     /// Questions, each with its place for the answer.
     #[test]
-    fn func_800718DC_asked(c in told(), asked in prop::collection::vec(prop_oneof![9 => prop::sample::select(vec![*b"1st?", *b"2nd?", *b"3rd?", *b"CamP"]), 1 => Just(*b"4th?")], 0..5), place in 0i16..5) {
+    fn func_800718DC_asked(c in told(), asked in prop::collection::vec(prop_oneof![9 => prop::sample::select(vec![*b"1st?", *b"2nd?", *b"3rd?", *b"CamP"]), 1 => Just(*b"4th?")], 0..5), place in -1i16..5) {
         let mut words = vec![name(b"Qery")];
         for (k, what) in (0..).zip(&asked) {
             words.extend([name(what), ANSWERS + 0x10 * k]);

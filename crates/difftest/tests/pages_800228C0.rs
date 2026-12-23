@@ -662,8 +662,8 @@ proptest! {
                      next in prop_oneof![2 => Just(u32::MAX), 2 => Just(1u32), 2 => prop::sample::select(vec![2u32, 5, 9, 12, 13, 14, 3])],
                      (dark, frames) in (prop_oneof![4 => Just(255.0f32), 1 => 240.0f32..255.0, 1 => 0.0f32..255.0, 1 => 255.0f32..300.0], prop_oneof![4 => Just(1i16), 1 => -3i16..5, 1 => any::<i16>()]), figure in prop_oneof![4 => 0u32..60, 1 => 60u32..1 << 31]) {
         let _d = doubles(c.seed);
-        let mut s = put_choice(&c, (last, if next == u32::MAX { 5 } else { next }, loaded, 1, on));
-        wr(&mut s, MENU + 0x40, figure);
+        let mut s = put_choice(&c, (last, if next == u32::MAX { 5 } else { next }, loaded, c.flags >> 9 & 1, on));
+        (wr(&mut s, MENU + 0x40, figure), wr(&mut s, 0x800A_4BD0, c.flags >> 10 & 3));
         (wr(&mut s, PAGE_NEXT, next), wr(&mut s, PADS_READ, 1));
         (wr(&mut s, DARK, dark.to_bits()), wh(&mut s, DARK_FRAMES, frames as u16));
         let after = run("func_80028E78", misc::func_80028E78, &s)?;
@@ -673,7 +673,7 @@ proptest! {
         prop_assert_eq!(half(&after, DARK_FRAMES), if dark >= 255.0 { frames.wrapping_sub(1) } else if grown > 255.0 { 3 } else { frames });
         prop_assert_eq!((after.ctx.gpr[V0], word(&after, 0x800A_4BD8)), if now && next == u32::MAX { (1, 1) } else { (0, 0) });
         prop_assert_eq!(page_now(&after), if now && next != u32::MAX && on { next } else { last });
-        prop_assert_eq!(word(&after, KEEPS), if !now { 1 } else { u32::from(next != u32::MAX) });
+        prop_assert_eq!(word(&after, KEEPS), if !now { c.flags >> 9 & 1 } else { u32::from(next != u32::MAX) });
     }
 }
 
@@ -689,6 +689,8 @@ const DONE: u32 = 0x800A_2558;
 const PLACE_ONE: u32 = 0x800A_255C;
 const DRIVERS: u32 = 0x8014_4F00;
 const MOST: f32 = 3599.99;
+/// The time of this turn, to wait for (not a number of seconds).
+const TURN: f32 = -77.0;
 
 #[derive(Clone, Debug)]
 struct Results {
@@ -722,6 +724,26 @@ struct Results {
     won: i32,
     place: [i8; 2],
     bits: u32,
+    aim: Aim,
+}
+
+/// What seldom comes by itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Aim {
+    Nothing,
+    /// The first of a race of this track, whose driver is to be won.
+    Driver(u8),
+    /// The first of the only race that was missing: all the others were won (the fourth circuit's as well?).
+    AllFirst(bool),
+    /// That racer's time, or best lap, is the record; both players' laps are the same.
+    SameTime(u8),
+    SameLap(u8),
+    BothLaps,
+}
+
+/// The first lap, or a shorter one after it (up to one that isn't above 0).
+fn best(laps: &[f32]) -> f32 {
+    laps[1..].iter().map(|&x| taken(x)).take_while(|&x| x > 0.0).fold(taken(laps[0]), f32::min)
 }
 
 /// A lap's or a race's time: likely, not there, too long, not one.
@@ -741,9 +763,46 @@ fn results() -> BoxedStrategy<Results> {
         (places, first, races, prop::collection::vec(prop_oneof![3 => 0u32..23, 1 => 0u32..3], 12), [prop_oneof![3 => 100.0f32..350.0, 1 => Just(MOST)], prop_oneof![3 => 20.0f32..110.0, 1 => Just(MOST)]]),
         (prop_oneof![3 => Just(0u16), 4 => 0u16..16, 1 => any::<u16>()], prop::array::uniform2(prop_oneof![1 => Just(0u8), 2 => Just(1u8)]), 0u8..4, prop_oneof![2 => 0u8..7, 1 => Just(6u8)], prop::bool::weighted(0.05)),
         ((kept(), kept(), kept(), last), prop::array::uniform4(open()), prop::collection::vec(prop_oneof![4 => 0i16..5000, 1 => any::<i16>()], 16), any::<i32>(), prop_oneof![1 => Just(0u8), 1 => 7u8..20], any::<u32>()),
-        (prop_oneof![2 => Just(0.0f32), 3 => -210.0f32..0.0, 1 => 0.0f32..50.0], prop_oneof![1 => Just(0.0f32), 1 => -1.0f32..0.0, 2 => 0.0f32..0.05, 1 => 0.05f32..2.0], prop_oneof![1 => Just(0i32), 1 => 1i32..9000, 1 => any::<i32>()], [(1i8..13).boxed(), prop_oneof![1 => Just(-1i8), 1 => 1i8..13].boxed()], any::<u32>()),
+        (prop_oneof![2 => Just(0.0f32), 3 => -210.0f32..0.0, 1 => 0.0f32..50.0, 1 => (0u8..12).prop_map(|k| -31.9375 - 30.0 * f32::from(k))], prop_oneof![1 => Just(0.0f32), 1 => -1.0f32..0.0, 2 => 0.0f32..0.05, 1 => 0.05f32..2.0, 1 => Just(TURN)], prop_oneof![1 => Just(0i32), 1 => Just(1i32), 1 => 1i32..9000, 1 => any::<i32>()], [(1i8..13).boxed(), prop_oneof![1 => Just(-1i8), 1 => 1i8..13].boxed()], any::<u32>()),
+        prop_oneof![
+            8 => Just(Aim::Nothing),
+            2 => prop::sample::select(vec![0u8, 1, 16, 24]).prop_map(Aim::Driver),
+            2 => any::<bool>().prop_map(Aim::AllFirst),
+            1 => (0u8..2).prop_map(Aim::SameTime),
+            1 => (0u8..2).prop_map(Aim::SameLap),
+            1 => Just(Aim::BothLaps)
+        ],
     )
-        .prop_map(|((racers, players, laps, cup), (mut places, first, times, drivers, records), (done, named, circuit, race, elsewhere), ((a, b, c, d), open, prizes, money, droids, owns), (moved, wait, won, place, bits))| {
+        .prop_map(|((racers, players, laps, cup), (mut places, first, mut times, drivers, mut records), (done, named, circuit, race, elsewhere), ((a, b, c, d), open, prizes, money, droids, owns), (moved, wait, won, place, bits), aim)| {
+            let (mut racers, mut players, mut laps, mut cup, mut first, mut done, mut named, mut elsewhere) = (racers, players, laps, cup, first, done, named, elsewhere);
+            let mut kept = [a, b, c, d];
+            match aim {
+                Aim::Nothing => {}
+                Aim::Driver(_) | Aim::AllFirst(_) => {
+                    (racers, players, cup, first, named[0]) = (racers.max(4), 1, true, Some(1), 1);
+                    places = (1..13).collect();
+                    if let Aim::AllFirst(fourth) = aim {
+                        kept = [0x3FFF, 0x3FFF, 0x3FFF, if fourth { 0xFF } else { d }];
+                        kept[usize::from(circuit)] &= !(3 << (2 * (race % if circuit == 3 { 4 } else { 7 })));
+                        (done, elsewhere) = (done | 8, false);
+                    } else {
+                        (done, elsewhere) = (done & !8, true);
+                    }
+                }
+                Aim::SameTime(k) | Aim::SameLap(k) => {
+                    (players, laps, named, done) = (1 + k, 3, [k, 0], done & !3);
+                    let t = times[usize::from(k)];
+                    records = [MOST, 0.0];
+                    if aim == Aim::SameTime(k) { records[0] = taken(t[0]) } else { records = [0.0, best(&t[1..4])] }
+                }
+                Aim::BothLaps => {
+                    (players, laps, named, done) = (2, 3, [done as u8 & 1, 0], done & !3);
+                    let laps: [f32; 5] = times[0][1..].try_into().unwrap();
+                    times[1][1..].copy_from_slice(&laps);
+                    records = [0.0, MOST];
+                }
+            }
+            let [a, b, c, d] = kept;
             if let Some(p) = first {
                 // (The first player with a prize.)
                 if let Some(k) = places.iter().position(|&x| x == p) {
@@ -756,7 +815,7 @@ fn results() -> BoxedStrategy<Results> {
             // (The last race of the third circuit shows five tracks that are open: there must be so many.)
             let mut open = open;
             open[0] |= if circuit == 2 { 0x1F } else { 0 };
-            Results { racers, players, laps, cup, places, times, drivers, records, done, named, circuit, race, elsewhere, kept: [a, b, c, d], open, prizes, money, droids, owns, moved, wait, won, place, bits }
+            Results { racers, players, laps, cup, places, times, drivers, records, done, named, circuit, race, elsewhere, kept: [a, b, c, d], open, prizes, money, droids, owns, moved, wait, won, place, bits, aim }
         })
         .boxed()
 }
@@ -770,6 +829,9 @@ fn put_results(s: &mut State, r: &Results) {
     if !r.elsewhere {
         let track = word(s, 0x800A_22E8 + 28 * u32::from(r.circuit) + 4 * (u32::from(r.race) % races));
         wb(s, MENU + 0x5D, track as u8);
+    }
+    if let Aim::Driver(track) = r.aim {
+        wb(s, MENU + 0x5D, track);
     }
     wb(s, CIRCUIT_RACE, (u32::from(r.race) % races) as u8);
     let (track, way) = (u32::from(byte(s, MENU + 0x5D)), u32::from(byte(s, MENU + 0x6E)));
@@ -806,7 +868,7 @@ fn put_results(s: &mut State, r: &Results) {
     // (Without a droid nothing is mended, with seven everything is: the mending comes to an end.)
     wb(s, PROFILE + 0x1C, r.droids);
     wf(s, 0x8011_9010, (r.bits >> 8 & 0xFF) as f32 / 64.0);
-    (wh(s, DONE, r.done), wr(s, WON, r.won as u32), wf(s, MOVED, r.moved), wf(s, WAIT, r.wait));
+    (wh(s, DONE, r.done), wr(s, WON, r.won as u32), wf(s, MOVED, r.moved), wf(s, WAIT, if r.wait == TURN { rf(s, TIME + 8) } else { r.wait }));
     (wb(s, PLACE_ONE, r.place[0] as u8), wb(s, PLACE_ONE + 4, r.place[1] as u8));
     for (k, x) in (0..).zip([0u32, 1, 2, 3]) {
         wr(s, RESULTS + 4 * k, RACERS + 0x88 * x);
@@ -916,7 +978,9 @@ proptest! {
         let (_e, model) = hw::install_devices(&[(hw::SI_STATUS, vec![0])]);
         model.borrow_mut().has_eeprom(hw::Eeprom::new(vec![c.seed as u8; 0x800]));
         let shown = if show == 0 { shown } else { shown % 8 };
-        let mut s = put_choice(&c, (last, 3, 3, 1, on));
+        let mut s = put_choice(&c, (last, 3, 3, c.flags >> 9 & 1, on));
+        // (How many races the second circuit has: not as many as the third.)
+        wb(&mut s, 0x800A_21B5, 4 + c.seed as u8 % 4);
         put_hears(&mut s, c.seed, race);
         put_saves(&mut s);
         (wr(&mut s, MESSAGE, u32::from_be_bytes(what)), wr(&mut s, MENU + 0x64, mode));

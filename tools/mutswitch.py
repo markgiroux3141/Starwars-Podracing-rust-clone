@@ -133,6 +133,19 @@ def function(src, name):
     return m, src[m.end() + 1:end], m.start(), end
 
 
+def split_params(text):
+    """At the commas outside every bracket, `<..>` included (but not the arrow's)."""
+    out, depth, cur = [], 0, ''
+    for i, c in enumerate(text):
+        depth += (c in '([<') - (c in ')]>' and not (c == '>' and text[i - 1:i] == '-'))
+        if c == ',' and depth == 0:
+            out.append(cur)
+            cur = ''
+        else:
+            cur += c
+    return [x for x in out + [cur] if x.strip()]
+
+
 def generate(src, bad):
     mutants = []
     for name in spec['functions']:
@@ -147,7 +160,7 @@ def generate(src, bad):
         params, ret = m[4], m[5] or ''
         # Split at the commas outside brackets: a parameter may be a tuple pattern,
         # its type a list of lists.
-        args = ', '.join(p.split(':')[0].strip() for p in re.findall(r'(?:\([^()]*\)|\[(?:[^][]|\[[^][]*\])*\]|[^,()[\]])+', params))
+        args = ', '.join(p.split(':')[0].strip() for p in split_params(params))
         copies, arms = [], []
         for i, new, why in todo:
             k = len(mutants) + 1

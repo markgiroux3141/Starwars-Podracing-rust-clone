@@ -253,11 +253,30 @@ fn put(w: &World) -> State {
 type Written = Vec<(u32, u32)>;
 
 fn run(name: &str, port: RecompFn, w: &World, s: &State) -> Result<(State, Written), TestCaseError> {
+    run_with(name, port, w, s, false)
+}
+
+/// `late`: the RDP is only done (2, on an empty queue) by the time somebody looks at the clock,
+/// as an interrupt would bring it.
+fn run_with(name: &str, port: RecompFn, w: &World, s: &State, late: bool) -> Result<(State, Written), TestCaseError> {
     let _q = mq::install();
     let (_d, model) = hw::install_devices(&[(hw::SP_STATUS, w.status.clone()), (hw::AI_STATUS, w.ai_status.clone()), (hw::SI_STATUS, vec![0])]);
     model.borrow_mut().rsp_says(RSP_QUEUE, w.says.clone());
     let _l = hw::install_ai_length(w.ai_length.clone());
-    let _c = hw::install_count((0..12).map(|k| w.count + k * w.step).collect());
+    let (count, step) = (w.count, w.step);
+    let _c = if late {
+        doubles::install("func_8008C550", move |m, ctx| {
+            let k = (doubles::calls_in_run("func_8008C550") - 1) as u32 % 12;
+            ctx.gpr[V0] = sext(count + k * step);
+            if m.read_u32(RSP_QUEUE + 8) == 0 {
+                let [first, of, buffer] = [0xC, 0x10, 0x14].map(|off| m.read_u32(RSP_QUEUE + off));
+                m.write_u32(buffer + 4 * (first % of), 2);
+                m.write_u32(RSP_QUEUE + 8, 1);
+            }
+        })
+    } else {
+        hw::install_count((0..12).map(|k| count + k * step).collect())
+    };
     let (_i, _) = hw::install_int_mask(0x3F);
     let _any = doubles::install("func_800827C0", move |m, ctx| {
         let g = &ctx.gpr;
@@ -304,14 +323,16 @@ struct Everything {
     /// The first pool's first element is its own descriptor: the function makes it one more
     /// (its count is at `+0x14` of that), of the size `a1`.
     grows: bool,
+    /// It has as many elements as a word can count, so one more is a negative number of them.
+    most: bool,
 }
 
 fn everything() -> BoxedStrategy<Everything> {
     let flags = prop_oneof![3 => any::<u16>().prop_map(|x| x & !0x1100), 1 => any::<u16>(), 1 => prop::sample::select(vec![0x100u16, 0x1000, 0x1100, 0xEEFF, 0])];
     let kind = prop_oneof![2 => Just(0u32), 1 => 0u32..16, 1 => any::<u32>()];
     let pool = (prop::bool::weighted(0.75), kind, prop::collection::vec(flags, 0..5), (8u32..32).prop_map(|k| 4 * k)).prop_map(|(calls, kind, flags, size)| Pool { calls, kind, flags, size });
-    (prop::collection::vec(pool, 0..5), prop_oneof![1 => Just(0u16), 2 => 0u16..16, 1 => any::<u16>()], prop::bool::weighted(0.4), prop::bool::weighted(0.2))
-        .prop_map(|(pools, left_out, sound, grows)| Everything { grows: grows && pools.first().is_some_and(|p| !p.flags.is_empty()), pools, left_out, sound })
+    (prop::collection::vec(pool, 0..5), prop_oneof![1 => Just(0u16), 2 => 0u16..16, 1 => any::<u16>()], prop::bool::weighted(0.4), prop::bool::weighted(0.2), any::<bool>())
+        .prop_map(|(pools, left_out, sound, grows, most)| Everything { grows: grows && pools.first().is_some_and(|p| !p.flags.is_empty()), pools, left_out, sound, most })
         .boxed()
 }
 
@@ -337,7 +358,9 @@ fn put_pools(s: &mut State, seed: u64, e: &Everything, what: u32) {
         }
         if e.grows && k == 0 {
             // (Its flags are the list's halfword before it: this one, and there is only one.)
-            wr(s, d + 8, 1);
+            // (Only if it is called: that many would never end.)
+            let called = p.calls && p.flags[0] & 0x1100 == 0 && (what == 0x20 || p.kind & i32::from(e.left_out as i16) as u32 == 0);
+            wr(s, d + 8, if e.most && called { 0x7FFF_FFFF } else { 1 });
             wh(s, d - 0xC + 6, p.flags[0]);
             wr(s, d - 0xC + 0x600 + 4, 0);
             wr(s, d - 0xC + 0x600 + 0x14, 0);
@@ -444,15 +467,20 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
     #[test]
-    fn func_80084D44(w in world(), kind in prop_oneof![3 => Just(5u32), 1 => any::<u32>()], waits in prop_oneof![1 => Just(0u32), 1 => Just(1u32), 1 => any::<u32>()], many in 0u32..60, notes in prop::array::uniform4(prop::bool::weighted(0.3))) {
+    fn func_80084D44(w in world(), kind in prop_oneof![3 => Just(5u32), 1 => any::<u32>()], waits in prop_oneof![1 => Just(0u32), 1 => Just(1u32), 1 => any::<u32>()], many in 0u32..60, notes in prop::array::uniform4(prop::bool::weighted(0.3)), late: bool) {
         let mut w = w;
         answers(&mut w);
+        if late {
+            for x in w.says.iter_mut().chain([&mut w.messages]) {
+                x.retain(|&x| x != 2);
+            }
+        }
         // (One asked to give way before it was there would, and wait for a sound.)
         w.flags[2] &= waits == 0;
         let mut s = put(&w);
         put_list(&mut s, w.seed, many, notes);
         (s.ctx.gpr[A0], s.ctx.gpr[A1]) = (sext(kind), sext(waits));
-        let (after, _) = run("func_80084D44", misc::func_80084D44, &w, &s)?;
+        let (after, _) = run_with("func_80084D44", misc::func_80084D44, &w, &s, late)?;
         ended(&s, &after, many, notes)?;
         if waits != 0 {
             prop_assert_eq!([word(&after, FRAME_WAITS), word(&after, RDP_WAITS)], [1, 1]);
@@ -484,7 +512,7 @@ proptest! {
         s.randomise_memory(w.seed ^ 0x5D44, PICTURE, 0x800);
         (wr(&mut s, IMAGE, PICTURE), wr(&mut s, LOOKED_AT, PICTURE), wh(&mut s, SCREEN, size[0] as u16), wh(&mut s, SCREEN + 2, size[1] as u16));
         let more = w.seed as u32;
-        for (a, v) in [(KIND, kind), (DONE, done), (TESTS, more & !0x200 | if tests[0] { 0x200 } else { 0 }), (TESTED, if tests[1] { more >> 1 | 1 } else { more & 0x8000_0000 }), (HELD, more & !0x1100 | if tests[2] { held } else { 0 })] {
+        for (a, v) in [(KIND, kind), (DONE, done), (TESTS, more & !0x200 | if tests[0] { 0x200 } else { 0 }), (TESTED, if tests[1] { if ats[0] & 1 == 0 { 1 } else { more >> 1 | 1 } } else { more & 0x8000_0000 }), (HELD, more & !0x1100 | if tests[2] { held } else { 0 })] {
             wr(&mut s, a, v);
         }
         // What func_8000F5A0 needs: a small depth buffer, its lists empty.

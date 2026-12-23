@@ -23002,7 +23002,9 @@ unsafe fn hangar_droids(m: &mut Mem, ctx: &mut RecompContext) {
     g[FP] = pod;
     // Which parts the engines are, and their meshes; the cockpit's if one is missing.
     for ((part, mesh), (engine, off)) in [(1, 0x11), (2, 0x1F)].into_iter().zip(HANGAR_ENGINES.into_iter().zip([0xD0, 0xCC])) {
-        let there = lw(m, addu(pod, 4 * part), 0) != 0;
+        // Without droids the second engine's model is what $t4 is left with.
+        g[T4] = lw(m, addu(pod, 4 * part), 0);
+        let there = g[T4] != 0;
         sw(m, li(engine), 0, if there { part } else { 5 });
         sw(m, sp, off, if there { mesh } else { 0x2D });
     }

@@ -2267,7 +2267,8 @@ proptest! {
             let own = OWN_PARTS + 0x38 * slot;
             if x.asks {
                 prop_assert_eq!(word(&after, SHOP_ASKS), 0);
-                let bought = half(&s, DROID_CHOICE) == 0 && money(&after) != money(&s);
+                // (With a way pressed too the part beside it is the one bought.)
+                let bought = half(&s, DROID_CHOICE) == 0 && money(&after) != money(&s) && word(&after, PART_AT) == x.at;
                 if bought {
                     prop_assert_eq!([part_of(&after, r), part_of(&after, own)], [part_of(&s, own), part_of(&s, r)]);
                     if x.known {

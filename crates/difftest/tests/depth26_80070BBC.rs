@@ -618,6 +618,176 @@ fn put_over(s: &mut State) {
     wr(s, SP_AT + 0x10, POD + 0x2E4);
 }
 
+/// What seldom comes by itself, for func_8006FEE8: limits met exactly, another pod at the
+/// same place or just out of reach, the pod left out of the search, a frame that leans.
+fn put_limits(s: &mut State, r: &mut Rng) {
+    if r.is(0.3) {
+        let index = r.word() as u16;
+        wh(s, POD + 4, index);
+    }
+    if r.is(0.1) {
+        wh(s, POD + 6, 0x100);
+    }
+    wf(s, POD + 0x28, r.f(-0.3, 0.3));
+    let q = seat(0);
+    if r.is(0.4) {
+        // (A computer's of the kind that burns in a crowd.)
+        let a = word(s, FLAGS) & !0x7060 | 0x80;
+        (wr(s, FLAGS, a), wr(s, q + 0x40, 2), wr(s, q + 0x78, 2 + r.below(3)));
+        let speed = r.of(&[200.0f32, 200.5, 300.0, 300.0]);
+        wf(s, POD + 0x1A0, speed);
+        let away = r.of(&[0.0f32, 0.0, 98.0, 102.0, 104.0]);
+        let p = row(s, POD + 0x50);
+        put3(s, pod(1) + 0x50, [p[0], p[1] + away, p[2]]);
+    }
+    if r.is(0.1) {
+        wf(s, q + 0x74, 10.0);
+    }
+    if r.is(0.3) {
+        // (As fast as it can be, or three quarters of that.)
+        let speed = r.of(&[300.0f32, 400.0]);
+        (wf(s, POD + 0x7C, 400.0), wf(s, POD + 0x1A0, speed));
+        let a = word(s, FLAGS) & !0x7000 | 0x80_0000;
+        wr(s, FLAGS, a);
+    }
+}
+
+/// A computer's that races far away, just at a point of the track.
+fn put_far(s: &mut State, r: &mut Rng) {
+    if r.is(0.15) {
+        let (a, b) = (word(s, FLAGS) & !0x2F | 2, word(s, MORE) & !0x400_0000);
+        (wr(s, FLAGS, a), wr(s, MORE, b), wr(s, POD + 0x1998, 2000), wr(s, POD + 0xB4, 0));
+    }
+}
+
+/// None of the lower bits of the flags or of the second word of them, now and then.
+fn put_few(s: &mut State, r: &mut Rng) {
+    for (a, keep) in [(FLAGS, 0xF800_0000), (MORE, 0xF800_0000)] {
+        if r.is(0.15) {
+            let v = word(s, a) & (keep | if a == FLAGS { r.word() & 0xA0 } else { 0 });
+            wr(s, a, v);
+        }
+    }
+}
+
+/// What a mesh must have to be looked at: every bit of the first word, one of the second.
+const ALL_OF: u32 = 0x8009_A28C;
+const ONE_OF: u32 = 0x8009_A290;
+
+/// A group (a node of the type 0x5064) of the one track.
+const GROUP: u32 = 0x8071_0800;
+
+/// Those, and the track in a group that hasn't every bit itself (its words `+4` and `+8`):
+/// they are only asked of what is in a group.
+fn put_masks(s: &mut State, r: &mut Rng) {
+    let (all, one) = (r.word() & r.word() & !4, r.word() | 1);
+    (wr(s, ALL_OF, all), wr(s, ONE_OF, one));
+    let has = if r.is(0.4) { all } else { all | 4 };
+    let of = if r.is(0.4) { 1 << r.below(32) } else { u32::MAX };
+    (wr(s, PIECE + 4, has), wr(s, PIECE + 8, of));
+    for off in (0..0x40).step_by(4) {
+        let v = word(s, PIECE + off);
+        wr(s, GROUP + off, v);
+    }
+    for (off, v) in [(0, 0x5064), (4, u32::MAX), (8, u32::MAX), (0x14, 1), (0x18, GROUP + 0x80), (0x80, PIECE)] {
+        wr(s, GROUP + off, v);
+    }
+    wr(s, POD + 0x13C, GROUP);
+    if r.is(0.15) {
+        wf(s, POD + 0x1A0, r.of(&[150.0f32, 150.5]));
+    }
+}
+
+/// The throttle at the limit `at` of [`game::misc`]'s `not_starting`, either way, as it is
+/// looked at once the pod's flags allow it.
+fn put_throttle(s: &mut State, r: &mut Rng, at: u32) {
+    if r.is(0.15) {
+        let x = rf(s, at) * r.of(&[1.0f32, -1.0]);
+        wf(s, POD + 0x18C, x);
+        let a = word(s, FLAGS) & !0x5000 | 0x2000;
+        wr(s, FLAGS, a);
+    }
+}
+
+/// A pod that hardly moves, or a slope that pulls by exactly 1.0; two walls close together
+/// around where it is.
+fn put_slow(s: &mut State, r: &mut Rng) {
+    if r.is(0.3) {
+        // (Its speed is what [o + 0x240] adds, func_80068410; it goes up a little.)
+        let speed = r.of(&[1.0f32, 1.5, 0.0, 0.5, 3.0]);
+        for (off, x) in [(0x240, speed), (0x18C, 0.0), (0x1A4, 0.0), (0x1A8, 0.0), (0x1DC, 0.0), (0x1E0, 0.0), (0x1E4, 0.0), (0x2FC, 0.0)] {
+            wf(s, POD + off, x);
+        }
+        wf(s, POD + 0x38, r.f(-0.2, 0.9));
+        let a = word(s, FLAGS) & !0x0480_7200;
+        wr(s, FLAGS, a);
+        let q = word(s, seat(0) + 8) & !8;
+        wr(s, seat(0) + 8, q);
+    }
+    if r.is(0.2) {
+        let mut pull = [0.0; 3];
+        pull[r.below(3) as usize] = r.of(&[1.0f32, -1.0]);
+        put3(s, POD + 0x1C4, pull);
+        let a = word(s, FLAGS) & !0x7000;
+        wr(s, FLAGS, a);
+    }
+    if r.is(0.2) {
+        let y = rf(s, POD + 0x170).floor() as i16;
+        for (k, y) in [(0, y - r.below(3) as i16), (1, y + 1 + r.below(3) as i16)] {
+            let [p, q, u, v] = [[-200, y, -100], [700, y, -100], [700, y, 100], [-200, y, 100]];
+            put_mesh(s, WALLS + k, ground(7), 0, &[[p, q, u], [p, u, v], [u, q, p], [v, u, p]]);
+        }
+    }
+}
+
+/// The ground left as it was (both bits of the second word), the last normal's height at its
+/// limit, the pod just at the height 0.0 or 12.0.
+fn put_height(s: &mut State, r: &mut Rng, high: f32) {
+    if r.is(0.25) {
+        let b = word(s, MORE) | 0xC0_0400;
+        (wr(s, MORE, b), wr(s, POD + 0x1998, 200 + r.below(600)));
+        let a = word(s, FLAGS) & !0x200_0000 | 0x400_0000;
+        wr(s, FLAGS, a);
+        let least = rf(s, 0x800A_D5AC);
+        wf(s, POD + 0x168, if r.is(0.5) { least } else { 1.0 });
+        (wf(s, POD + 0x2D4, 8.0), wf(s, POD + 0x188, 8.0 - high));
+    }
+}
+
+/// How much it turns such that 0.5 of it is left, or -0.5 ([`game::math::func_80081700`]).
+fn put_bias(s: &mut State, r: &mut Rng) {
+    if r.is(0.2) {
+        let dt = s.rdram.mem().read_f64(TIME) as f32;
+        let mut t = s.clone();
+        (t.ctx.fpr[12].set_fl(1.5), t.ctx.fpr[14].set_fl(dt));
+        t.run(game::math::func_80081700);
+        let left = t.ctx.fpr[0].fl();
+        let x = (0.5 / left).to_bits();
+        if let Some(x) = (x - 4..x + 4).map(f32::from_bits).find(|x| x * left == 0.5) {
+            wf(s, POD + 0x1F4, x * r.of(&[1.0f32, -1.0]));
+        }
+    }
+}
+
+/// A step of exactly 200.0, 200.5, 0.5 or 0.0 a second, clocks that end in this frame, the
+/// speed the most it can be, nothing given.
+fn put_step(s: &mut State, r: &mut Rng) {
+    if r.is(0.4) {
+        let dt = 0.0625;
+        s.rdram.mem().write_f64(TIME, dt);
+        wf(s, TIME + 8, dt as f32);
+        let speed = r.of(&[200.0f32, 200.0, 200.5, 0.5, 0.0]);
+        let next = row(s, POD + 0x2CC).map(|x| (x * 8.0).round() / 8.0);
+        put3(s, POD + 0x2CC, next);
+        put3(s, POD + 0x16C, [next[0] - speed * dt as f32, next[1], next[2]]);
+        wf(s, POD + 0x7C, r.of(&[200.0f32, 200.0, 100.0, 400.0]));
+        wf(s, POD + 0x1A4, r.of(&[0.0f32, 0.5, 5.0]));
+        wf(s, POD + 0x310, r.of(&[0.0625f32, 0.0625, 3.0]));
+        let (a, b) = (word(s, FLAGS) & !0x5000 | 0x4_0000, word(s, MORE) | 0x4000);
+        (wr(s, FLAGS, a), wr(s, MORE, b));
+    }
+}
+
 /// The pod's flags, the second word of them.
 const FLAGS: u32 = POD + 0x60;
 const MORE: u32 = POD + 0x64;
@@ -679,7 +849,8 @@ proptest! {
     #[test]
     fn func_8007134C(seed: u64) {
         let _rom = install_rom_doubles();
-        let (s, _) = put_race(seed);
+        let (mut s, mut r) = put_race(seed);
+        put_few(&mut s, &mut r);
         let after = run("func_8007134C", misc::func_8007134C, &s)?;
         let computer = word(&s, FLAGS) & 0x80 != 0 && word(&s, MORE) & 0x400_0000 == 0;
         let (wait, most) = match (computer, word(&s, FLAGS) & 0x100 != 0) {
@@ -712,7 +883,9 @@ proptest! {
     #[test]
     fn func_8006FEE8(seed: u64) {
         let _rom = install_rom_doubles();
-        let (s, _) = put_race(seed);
+        let (mut s, mut r) = put_race(seed);
+        put_limits(&mut s, &mut r);
+        put_few(&mut s, &mut r);
         let after = run("func_8006FEE8", misc::func_8006FEE8, &s)?;
         // (Whatever was to be wrecked is.)
         prop_assert_eq!(word(&after, FLAGS) & 0x1000, 0);
@@ -724,7 +897,10 @@ proptest! {
     #[test]
     fn func_8006907C(seed: u64) {
         let _rom = install_rom_doubles();
-        let (mut s, _) = put_race(seed);
+        let (mut s, mut r) = put_race(seed);
+        put_slow(&mut s, &mut r);
+        put_throttle(&mut s, &mut r, 0x800A_D538);
+        put_few(&mut s, &mut r);
         (s.ctx.gpr[A1], s.ctx.gpr[A2], s.ctx.gpr[A3]) = (sext(POD + 0x16C), sext(HERE), sext(POD + 0x30));
         let after = run("func_8006907C", misc::func_8006907C, &s)?;
         if !stepped(&s) || word(&s, MORE) & 0x80_0000 != 0 {
@@ -735,7 +911,11 @@ proptest! {
     #[test]
     fn func_8006A49C(seed: u64) {
         let _rom = install_rom_doubles();
-        let (mut s, _) = put_race(seed);
+        let (mut s, mut r) = put_race(seed);
+        put_height(&mut s, &mut r, 0.0);
+        put_throttle(&mut s, &mut r, 0x800A_D5B0);
+        put_few(&mut s, &mut r);
+        put_far(&mut s, &mut r);
         put_over(&mut s);
         let after = run("func_8006A49C", misc::func_8006A49C, &s)?;
         prop_assert_eq!(word(&after, POD + 0x184), after.ctx.fpr[0].u32l());
@@ -748,7 +928,9 @@ proptest! {
     #[test]
     fn func_8006A9D4(seed: u64) {
         let _rom = install_rom_doubles();
-        let (mut s, _) = put_race(seed);
+        let (mut s, mut r) = put_race(seed);
+        put_few(&mut s, &mut r);
+        put_far(&mut s, &mut r);
         put_over(&mut s);
         let after = run("func_8006A9D4", misc::func_8006A9D4, &s)?;
         prop_assert_eq!(after.ctx.fpr[0].fl(), if stepped(&s) { 0.0 } else { 2.0 });
@@ -758,7 +940,10 @@ proptest! {
     #[test]
     fn func_8006B568(seed: u64) {
         let _rom = install_rom_doubles();
-        let (s, _) = put_race(seed);
+        let (mut s, mut r) = put_race(seed);
+        put_masks(&mut s, &mut r);
+        put_bias(&mut s, &mut r);
+        put_few(&mut s, &mut r);
         let after = run("func_8006B568", misc::func_8006B568, &s)?;
         prop_assert_eq!(row(&after, POD + 0x16C), row(&s, POD + 0x50));
         prop_assert_eq!(word(&after, 0x8011_C850), word(&s, POD + 0x1F8));
@@ -771,7 +956,11 @@ proptest! {
     #[test]
     fn func_8006C0D4(seed: u64) {
         let _rom = install_rom_doubles();
-        let (s, _) = put_race(seed);
+        let (mut s, mut r) = put_race(seed);
+        put_masks(&mut s, &mut r);
+        put_step(&mut s, &mut r);
+        put_height(&mut s, &mut r, 12.0);
+        put_few(&mut s, &mut r);
         let after = run("func_8006C0D4", misc::func_8006C0D4, &s)?;
         prop_assert_eq!(word(&after, POD + 0x1ED8), 0);
         let [was, now] = [&s, &after].map(|s| rf(s, POD + 0x308));
