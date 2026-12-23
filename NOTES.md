@@ -958,11 +958,11 @@ Findings from sp00nznet/racer we can use as facts (addresses, not code):
 **Done**
 - `verify-rom` passed. The game's **depth 3** is done, `0x80000E94..0x80085FB0` (Facts: "Depth 3, session 16"), in 15 commits with the leftover depth-2 functions: from 762 to **829/1374 verified**. No ready game function of depth 3 or less is left.
 - **Depth 4** is done too, `0x80001864..0x80086930`, with `func_8007C074` (Facts: "Depth 4, session 16"), in 3 commits: from 829 to **881/1374**.
-- **Depth 5** is begun: ten functions, **891/1374**.
+- **Depth 5** is well on: 31 functions so far, **912/1374**.
 - Session 15's leftovers: `s15-wtI` merged at the start; its missing final runs are covered by the ones below.
 - The last two worker branches, `s16-wtK` and `s16-wtL`, are cherry-picked into main (6a6bc2b, f835972).
 - **Tools**: `run_tests.py` and `mutswitch.py` (Facts: "Testing depth 3").
-- **Mutants**: 20699 over the session, 19737 caught, 959 argued equivalent (per group in the commit messages), 3 not reached: `func_80080498`'s time cleared again at an open spline's end needs a turn within one step, and two read a segment id of `func_8007F430`/`800807E0` unsigned (negative ids are outside the domain).
+- **Mutants**: 24747 over the session, 23640 caught, 1092 argued equivalent (per group in the commit messages), 15 not reached. Twelve of those are comparisons at a boundary no input hit exactly (batches of depth 5); the other three: `func_80080498`'s time cleared again at an open spline's end needs a turn within one step, and two read a segment id of `func_8007F430`/`800807E0` unsigned (negative ids are outside the domain).
 - **Tests**: both full runs passed with depth 4 and the first ten of depth 5: plain 1186 passed, 0 failed (181 binaries, 2073 s); the difftests against the translated drafts 1128 passed, 0 failed (169 binaries, 2013 s). Before, on 14531d1: plain 1053 passed, 0 failed (152 binaries, 1627 s); the difftests against the translated drafts 995 passed, 0 failed (140 binaries, 1500 s).
 
 **Surprises**
@@ -980,8 +980,8 @@ Findings from sp00nznet/racer we can use as facts (addresses, not code):
 - Branches `s16-wtK`, `s16-wtL`, `s16-wtM` and their worktree entries removed (contents compared with main first).
 
 **What is left, and the suggested order** (counted from the direct calls in `generated/`, below the OS range)
-- 307 of 1096 game functions are left, but **more than half of the game's code by size** (289 KB of 552 KB): the big ones come last.
-1. **94 functions (about 80 KB) need only what is verified now or gets verified on the way.** Depth 5 upward.
+- 286 of 1096 game functions are left, but **more than half of the game's code by size** (289 KB of 552 KB): the big ones come last.
+1. **73 functions (about 60 KB) need only what is verified now or gets verified on the way.** Depth 5 upward.
 2. **75 more (60 KB) wait only for OS functions.** 101 unported OS functions (28 KB) are reached from game code. Port the pure ones; contract doubles for hardware and threads, which the platform layer replaces (Facts: "The OS boundary").
 3. **138 (145 KB) sit in or behind three call loops**, where no function comes first: the audio service (`800073A4`, `8002E124`, `8002E548`, `8002E6E0`; it alone holds back 125 others), `80037C8C`/`80037E9C`/`80038388`, and `80006790`/`80006848`. Port each loop as one group, each function tested with the others as C. The user approved this exception to "no port before its callees are verified" on 2026-12-22, for these loops only.
 - Alongside from step 1: emulator RDRAM snapshots (SPEC Phase 4, option B). Every port so far is verified alone, none in a running game. The user will make them (title screen, race start, mid-race) when asked, and needs step-by-step instructions; they stay out of the repo.

@@ -14,8 +14,11 @@ recomp_imports! {
     func_80000B00, // nearest point of a triangle's edges
     func_80000D80, // line meets plane
     func_80000E94, // point against a triangle clipped to the slab
+    func_80001864, // the nearest point of a triangle kept
     func_80001D34, // ray_plane
     func_80001E80, // ray against triangle
+    func_80002BD4, // four points beyond a box
+    func_80002E2C, // three points beyond a box
     func_8000550C, // matrix stack reset
     func_800059A8, // matrix stack top
     func_80005B1C, // a setting by its number
@@ -44,9 +47,11 @@ recomp_imports! {
     func_80008760, // sound request
     func_80008B14, // sound request if audible
     func_80008B68, // sound request at least 1.0
+    func_80008BC4, // a sound at a point with its own range
     func_80008C58, // sound at a point
     func_80009744, // mode parameters
     func_80009FA0, // draw a sprite record
+    func_8000A330, // the listed sprites of a class drawn
     func_8000A44C, // record init
     func_8000A920, // record or global on/off
     func_8000AA04, // record +0/+2 halfwords
@@ -63,6 +68,7 @@ recomp_imports! {
     func_8000AF4C, // entry floats
     func_8000B02C, // entry +0xC/+0x10
     func_8000B1B0, // entry select
+    func_8000B254, // a node's transform as a matrix
     func_8000B98C, // nearer selected entry's matrix
     func_8000C5F0, // push current id
     func_8000C6C8, // float clamp-add
@@ -114,6 +120,7 @@ recomp_imports! {
     func_80014F54, // atan2 in degrees
     func_80015190, // vec2 multiply-add
     func_800151C0, // vec2 length
+    func_800151E0, // a plane vector normalised
     func_80015268, // vec3 set
     func_80015288, // vec3 copy
     func_800152CC, // vec3 equal
@@ -173,6 +180,7 @@ recomp_imports! {
     func_80017EF4, // [o]
     func_80017F20, // returns 4
     func_80017F28, // RECORDS_170 + 0x170 k
+    func_80017FD0, // a node's world matrix
     func_80018114, // [o + 0x168] = v
     func_8001811C, // field by selector
     func_800181BC, // node flags walk (self)
@@ -184,6 +192,8 @@ recomp_imports! {
     func_80028D60, // a camera turned to its target
     func_80029A3C, // profile record reset
     func_80029C24, // part prices and affordability
+    func_8002AFFC, // the menu's camera pointed at a place
+    func_8002B3C8, // the menu's camera aimed at a target
     func_8002D4C4, // menu sound by id
     func_8002D968, // three bytes equal (bit 14)
     func_8002D9D0, // 4 or 3
@@ -259,7 +269,9 @@ recomp_imports! {
     func_8003BAB0, // textured screen rectangle
     func_8003D110, // render state reset
     func_8003D370, // DL render state
+    func_8003D444, // the render state reset
     func_8003D488, // [0x800A48D4] = v & 0xFFFF
+    func_8003D49C, // a screen position as fractions
     func_8003D4F4, // draw a sprite
     func_8003E0A0, // texture scroll
     func_8003E1D0, // three words cleared
@@ -320,6 +332,7 @@ recomp_imports! {
     func_80075490, // material hand-out (self)
     func_800755FC, // share materials
     func_80075648, // a flash at a pod part
+    func_80075A3C, // a point pushed out of a slab between two planes
     func_80075FC4, // a beam between two pods' points
     func_80077C94, // a pod's puff of dust
     func_80079714, // a value that follows a target
@@ -330,6 +343,8 @@ recomp_imports! {
     func_8007B744, // object list: bit 28 cleared, restarted
     func_8007B7BC, // any object of list i stopped or at its end
     func_8007B828, // end an element by its kind
+    func_8007B9E4, // the active trigger of a kind ended
+    func_8007BA9C, // a place's record
     func_8007BB28, // transform node
     func_8007BBEC, // list i started at a box's centre, or a shake
     func_8007BDF4, // camera shake past a force
@@ -359,6 +374,7 @@ recomp_imports! {
     func_80081BE8, // side test of three cross products
     func_80081FB0, // closest point on a triangle
     func_80082440, // look-at matrix
+    func_80082624, // a pose at one point turned to another
     func_800827C0, // model_load's error path (not yet understood)
     func_800827E0, // quaternion slerp (self)
     func_800829F4, // quaternion to axis and angle
