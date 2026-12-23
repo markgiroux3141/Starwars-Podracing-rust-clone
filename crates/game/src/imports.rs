@@ -94,6 +94,7 @@ recomp_imports! {
     func_80014568, // a glyph with outline copies
     func_80014C98, // pipe sync
     func_80014CC0, // sin and cos in degrees
+    func_80014D20, // tangent in degrees
     func_80014D4C, // asin in degrees
     func_80014F2C, // acos in degrees
     func_80014F54, // atan2 in degrees
@@ -217,6 +218,7 @@ recomp_imports! {
     func_8003BAB0, // textured screen rectangle
     func_8003D110, // render state reset
     func_8003D488, // [0x800A48D4] = v & 0xFFFF
+    func_8003D4F4, // draw a sprite
     func_8003E0A0, // texture scroll
     func_8003F300, // pool elements init
     func_8003F714, // pool element by tag
@@ -265,6 +267,8 @@ recomp_imports! {
     func_8007B744, // object list: bit 28 cleared, restarted
     func_8007B7BC, // any object of list i stopped or at its end
     func_8007BB28, // transform node
+    func_8007C4C8, // Trig element of an object
+    func_8007D310, // transform node listed
     func_8007EE40, // getter [0x800A6700]
     func_8008035C, // spline walker value
     func_800811DC, // 64-bit tick count
@@ -275,6 +279,7 @@ recomp_imports! {
     func_80081948, // 4x4 compose
     func_800819A4, // projection onto a plane
     func_80081A2C, // closest point on a segment
+    func_80081BE8, // side test of three cross products
     func_80082440, // look-at matrix
     func_800827C0, // model_load's error path (not yet understood)
     func_800827E0, // quaternion slerp (self)

@@ -5149,6 +5149,304 @@ pub unsafe extern "C" fn func_80081BE8(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x78);
 }
 
+/// `func_80081FB0(p, a, b, c, R, out, n)` (closest point on a triangle,
+/// with `R`, `out`, `n` the stack arguments `sp + 0x10..0x18`): the point of
+/// the triangle `a b c` nearest to `p` in `out`, a unit normal on `p`'s side
+/// in `n`, and the squared distance in `f0`; or -1.0, with `out` the foot on
+/// the plane and `n` untouched, if `R > 0` and `R` is less than the squared
+/// distance to the plane (so `R` is a squared radius).
+///
+/// 1. The plane `N` of the triangle ([`func_800179EC`]); behind if `(p -
+///    a).z*N.z + ((p - a).x*N.x + (p - a).y*N.y) < 0`.
+/// 2. `out` = `p`'s foot on it ([`func_800819A4`]), `D = |p - out|^2`; the
+///    test of `R`.
+/// 3. The edges `u = b - a`, `v = c - b`, `w = a - c`; if the foot is
+///    outside ([`func_80081BE8`]`(out, a, b, c, u, v, w)` gives 0), `u`, `v`,
+///    `w` become the closest points of the three edges to the foot
+///    ([`func_80081A2C`]), and `out`, `D` the one nearest to `p` (the first
+///    of equals).
+/// 4. `n = N`, or `-N` if behind.
+///
+/// Squares are summed as `z^2 + (x^2 + y^2)`.
+///
+/// Frame (`sp - 0xB8`): `ra`, `s4`..`s0`, `f20` at `+0x44`..`+0x28`,
+/// restored; `u`, `v`, `w` at `+0xAC`, `+0xA0`, `+0x94`, `p - a` at `+0x88`,
+/// `N` at `+0x6C`, the behind flag at `+0x60`, `p` at `+0x54`..`+0x5C` (z
+/// first) and `(p - v).y` at `+0x48`; the last callee's three stack
+/// arguments at `+0x10`..`+0x18`. Meanwhile `s0 = out`, `s1`..`s4` = `a`,
+/// `p`, `b`, `c`, `f20 = D`. Leaves `v0 = n`, `t0` the flag and the callees'
+/// registers.
+///
+/// Domain: canonical pointers, apart from the frame; the callees' domains;
+/// no NaN operands.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80081FB0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0xB8i64) as u64);
+    sw(m, g[SP], 0x38, g[S2]);
+    g[S2] = g[A0];
+    sw(m, g[SP], 0x44, g[RA]);
+    sw(m, g[SP], 0x40, g[S4]);
+    sw(m, g[SP], 0x3C, g[S3]);
+    sw(m, g[SP], 0x34, g[S1]);
+    g[S1] = g[A1];
+    g[S3] = g[A2];
+    g[S4] = g[A3];
+    sw(m, g[SP], 0x30, g[S0]);
+    sd(m, g[SP], 0x28, f[20].u64);
+    g[A0] = addu(g[SP], 0x6C);
+    call(imports::func_800179EC, m, ctx);
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    f[4].set_u32l(lw(m, g[S2], 0) as u32);
+    f[6].set_u32l(lw(m, g[S1], 0) as u32);
+    g[T6] = 1;
+    g[A0] = addu(g[SP], 0x6C);
+    f[8].set_fl(f[4].fl() - f[6].fl());
+    sw(m, g[SP], 0x88, u64::from(f[8].u32l()));
+    f[4].set_u32l(lw(m, g[S1], 4) as u32);
+    f[10].set_u32l(lw(m, g[S2], 4) as u32);
+    f[6].set_fl(f[10].fl() - f[4].fl());
+    sw(m, g[SP], 0x8C, u64::from(f[6].u32l()));
+    f[10].set_u32l(lw(m, g[S1], 8) as u32);
+    f[8].set_u32l(lw(m, g[S2], 8) as u32);
+    f[6].set_u32l(lw(m, g[SP], 0x88) as u32);
+    f[4].set_fl(f[8].fl() - f[10].fl());
+    f[8].set_u32l(lw(m, g[SP], 0x6C) as u32);
+    f[10].set_fl(f[6].fl() * f[8].fl());
+    sw(m, g[SP], 0x90, u64::from(f[4].u32l()));
+    f[4].set_u32l(lw(m, g[SP], 0x8C) as u32);
+    f[6].set_u32l(lw(m, g[SP], 0x70) as u32);
+    f[8].set_fl(f[4].fl() * f[6].fl());
+    f[6].set_u32l(lw(m, g[SP], 0x74) as u32);
+    f[4].set_fl(f[10].fl() + f[8].fl());
+    f[10].set_u32l(lw(m, g[SP], 0x90) as u32);
+    f[8].set_fl(f[6].fl() * f[10].fl());
+    f[10].set_u32l(0);
+    f[6].set_fl(f[8].fl() + f[4].fl());
+    sw(m, g[SP], 0x60, if f[6].fl() < f[10].fl() { g[T6] } else { 0 });
+    'done: {
+        g[S0] = lw(m, g[SP], 0xCC);
+        g[A1] = g[S2];
+        g[A2] = g[S0];
+        call(imports::func_800819A4, m, ctx);
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        f[8].set_u32l(lw(m, g[S2], 8) as u32);
+        f[4].set_u32l(lw(m, g[S0], 8) as u32);
+        f[6].set_u32l(lw(m, g[S2], 0) as u32);
+        f[10].set_u32l(lw(m, g[S0], 0) as u32);
+        f[0].set_fl(f[8].fl() - f[4].fl());
+        f[4].set_u32l(lw(m, g[S0], 4) as u32);
+        f[8].set_u32l(lw(m, g[S2], 4) as u32);
+        f[2].set_fl(f[6].fl() - f[10].fl());
+        f[14].set_u32l(lw(m, g[SP], 0xC8) as u32);
+        f[12].set_fl(f[8].fl() - f[4].fl());
+        f[6].set_fl(f[2].fl() * f[2].fl());
+        f[10].set_fl(f[12].fl() * f[12].fl());
+        f[8].set_fl(f[6].fl() + f[10].fl());
+        f[6].set_u32l(0);
+        f[4].set_fl(f[0].fl() * f[0].fl());
+        let limited = f[6].fl() < f[14].fl();
+        f[20].set_fl(f[4].fl() + f[8].fl());
+        if !limited {
+            f[10].set_u32l(lw(m, g[S3], 0) as u32);
+        } else {
+            let past = f[14].fl() < f[20].fl();
+            g[AT] = li(0xBF80_0000);
+            if past {
+                f[0].set_u32l(g[AT] as u32);
+                g[RA] = lw(m, g[SP], 0x44);
+                break 'done;
+            }
+            f[10].set_u32l(lw(m, g[S3], 0) as u32);
+        }
+        f[4].set_u32l(lw(m, g[S1], 0) as u32);
+        g[T7] = addu(g[SP], 0xAC);
+        g[T8] = addu(g[SP], 0xA0);
+        f[8].set_fl(f[10].fl() - f[4].fl());
+        g[T9] = addu(g[SP], 0x94);
+        g[A0] = g[S0];
+        g[A1] = g[S1];
+        sw(m, g[SP], 0xAC, u64::from(f[8].u32l()));
+        f[10].set_u32l(lw(m, g[S1], 4) as u32);
+        f[6].set_u32l(lw(m, g[S3], 4) as u32);
+        g[A2] = g[S3];
+        g[A3] = g[S4];
+        f[4].set_fl(f[6].fl() - f[10].fl());
+        sw(m, g[SP], 0xB0, u64::from(f[4].u32l()));
+        f[6].set_u32l(lw(m, g[S1], 8) as u32);
+        f[8].set_u32l(lw(m, g[S3], 8) as u32);
+        f[10].set_fl(f[8].fl() - f[6].fl());
+        sw(m, g[SP], 0xB4, u64::from(f[10].u32l()));
+        f[4].set_u32l(lw(m, g[S4], 0) as u32);
+        f[8].set_u32l(lw(m, g[S3], 0) as u32);
+        f[6].set_fl(f[4].fl() - f[8].fl());
+        sw(m, g[SP], 0xA0, u64::from(f[6].u32l()));
+        f[10].set_u32l(lw(m, g[S4], 4) as u32);
+        f[4].set_u32l(lw(m, g[S3], 4) as u32);
+        f[8].set_fl(f[10].fl() - f[4].fl());
+        sw(m, g[SP], 0xA4, u64::from(f[8].u32l()));
+        f[6].set_u32l(lw(m, g[S4], 8) as u32);
+        f[10].set_u32l(lw(m, g[S3], 8) as u32);
+        f[4].set_fl(f[6].fl() - f[10].fl());
+        sw(m, g[SP], 0xA8, u64::from(f[4].u32l()));
+        f[6].set_u32l(lw(m, g[S4], 0) as u32);
+        f[8].set_u32l(lw(m, g[S1], 0) as u32);
+        f[10].set_fl(f[8].fl() - f[6].fl());
+        sw(m, g[SP], 0x94, u64::from(f[10].u32l()));
+        f[8].set_u32l(lw(m, g[S4], 4) as u32);
+        f[4].set_u32l(lw(m, g[S1], 4) as u32);
+        f[6].set_fl(f[4].fl() - f[8].fl());
+        sw(m, g[SP], 0x98, u64::from(f[6].u32l()));
+        f[4].set_u32l(lw(m, g[S4], 8) as u32);
+        f[10].set_u32l(lw(m, g[S1], 8) as u32);
+        sw(m, g[SP], 0x18, g[T9]);
+        sw(m, g[SP], 0x14, g[T8]);
+        f[8].set_fl(f[10].fl() - f[4].fl());
+        sw(m, g[SP], 0x10, g[T7]);
+        sw(m, g[SP], 0x9C, u64::from(f[8].u32l()));
+        call(imports::func_80081BE8, m, ctx);
+        let g = &mut ctx.gpr;
+        g[A0] = g[S0];
+        if g[V0] == 0 {
+            g[A1] = g[S1];
+            g[A2] = g[S3];
+            g[A3] = addu(g[SP], 0xAC);
+            call(imports::func_80081A2C, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A0] = g[S0];
+            g[A1] = g[S3];
+            g[A2] = g[S4];
+            g[A3] = addu(g[SP], 0xA0);
+            call(imports::func_80081A2C, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A0] = g[S0];
+            g[A1] = g[S4];
+            g[A2] = g[S1];
+            g[A3] = addu(g[SP], 0x94);
+            call(imports::func_80081A2C, m, ctx);
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            f[6].set_u32l(lw(m, g[S2], 8) as u32);
+            f[10].set_u32l(lw(m, g[SP], 0xB4) as u32);
+            f[4].set_u32l(lw(m, g[S2], 0) as u32);
+            f[8].set_u32l(lw(m, g[SP], 0xAC) as u32);
+            f[0].set_fl(f[6].fl() - f[10].fl());
+            f[10].set_u32l(lw(m, g[SP], 0xB0) as u32);
+            f[6].set_u32l(lw(m, g[S2], 4) as u32);
+            f[2].set_fl(f[4].fl() - f[8].fl());
+            sw(m, g[S0], 0, u64::from(f[8].u32l()));
+            f[12].set_fl(f[6].fl() - f[10].fl());
+            f[4].set_fl(f[2].fl() * f[2].fl());
+            f[6].set_fl(f[12].fl() * f[12].fl());
+            f[10].set_fl(f[4].fl() + f[6].fl());
+            f[4].set_fl(f[0].fl() * f[0].fl());
+            f[6].set_u32l(lw(m, g[SP], 0xB0) as u32);
+            sw(m, g[S0], 4, u64::from(f[6].u32l()));
+            f[20].set_fl(f[4].fl() + f[10].fl());
+            f[4].set_u32l(lw(m, g[SP], 0xB4) as u32);
+            sw(m, g[S0], 8, u64::from(f[4].u32l()));
+            f[10].set_u32l(lw(m, g[S2], 8) as u32);
+            f[6].set_u32l(lw(m, g[SP], 0xA8) as u32);
+            sw(m, g[SP], 0x54, u64::from(f[10].u32l()));
+            f[4].set_u32l(lw(m, g[S2], 0) as u32);
+            f[8].set_u32l(lw(m, g[SP], 0x54) as u32);
+            sw(m, g[SP], 0x5C, u64::from(f[4].u32l()));
+            f[16].set_fl(f[8].fl() - f[6].fl());
+            f[6].set_u32l(lw(m, g[S2], 4) as u32);
+            f[8].set_u32l(lw(m, g[SP], 0xA0) as u32);
+            f[10].set_u32l(lw(m, g[SP], 0x5C) as u32);
+            sw(m, g[SP], 0x58, u64::from(f[6].u32l()));
+            f[4].set_u32l(lw(m, g[SP], 0x58) as u32);
+            f[18].set_fl(f[10].fl() - f[8].fl());
+            f[10].set_u32l(lw(m, g[SP], 0xA4) as u32);
+            f[6].set_fl(f[4].fl() - f[10].fl());
+            f[4].set_fl(f[6].fl() * f[6].fl());
+            sw(m, g[SP], 0x48, u64::from(f[6].u32l()));
+            f[10].set_fl(f[18].fl() * f[18].fl());
+            f[6].set_fl(f[10].fl() + f[4].fl());
+            f[10].set_fl(f[16].fl() * f[16].fl());
+            f[14].set_fl(f[10].fl() + f[6].fl());
+            if f[14].fl() < f[20].fl() {
+                sw(m, g[S0], 0, u64::from(f[8].u32l()));
+                f[4].set_u32l(lw(m, g[SP], 0xA4) as u32);
+                f[20].set_u32l(f[14].u32l());
+                sw(m, g[S0], 4, u64::from(f[4].u32l()));
+                f[10].set_u32l(lw(m, g[SP], 0xA8) as u32);
+                sw(m, g[S0], 8, u64::from(f[10].u32l()));
+                f[6].set_u32l(lw(m, g[S2], 0) as u32);
+                sw(m, g[SP], 0x5C, u64::from(f[6].u32l()));
+                f[8].set_u32l(lw(m, g[S2], 4) as u32);
+                sw(m, g[SP], 0x58, u64::from(f[8].u32l()));
+                f[4].set_u32l(lw(m, g[S2], 8) as u32);
+                sw(m, g[SP], 0x54, u64::from(f[4].u32l()));
+            }
+            f[10].set_u32l(lw(m, g[SP], 0x54) as u32);
+            f[6].set_u32l(lw(m, g[SP], 0x9C) as u32);
+            f[8].set_u32l(lw(m, g[SP], 0x5C) as u32);
+            f[4].set_u32l(lw(m, g[SP], 0x94) as u32);
+            f[0].set_fl(f[10].fl() - f[6].fl());
+            f[6].set_u32l(lw(m, g[SP], 0x98) as u32);
+            f[10].set_u32l(lw(m, g[SP], 0x58) as u32);
+            f[2].set_fl(f[8].fl() - f[4].fl());
+            f[12].set_fl(f[10].fl() - f[6].fl());
+            f[8].set_fl(f[2].fl() * f[2].fl());
+            f[10].set_fl(f[12].fl() * f[12].fl());
+            f[6].set_fl(f[8].fl() + f[10].fl());
+            f[8].set_fl(f[0].fl() * f[0].fl());
+            f[14].set_fl(f[8].fl() + f[6].fl());
+            if f[14].fl() < f[20].fl() {
+                sw(m, g[S0], 0, u64::from(f[4].u32l()));
+                f[10].set_u32l(lw(m, g[SP], 0x98) as u32);
+                f[20].set_u32l(f[14].u32l());
+                sw(m, g[S0], 4, u64::from(f[10].u32l()));
+                f[8].set_u32l(lw(m, g[SP], 0x9C) as u32);
+                sw(m, g[S0], 8, u64::from(f[8].u32l()));
+            }
+        }
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        g[T0] = lw(m, g[SP], 0x60);
+        g[V0] = lw(m, g[SP], 0xD0);
+        f[10].set_u32l(lw(m, g[SP], 0x6C) as u32);
+        f[0].set_u32l(f[20].u32l());
+        if g[T0] == 0 {
+            sw(m, g[V0], 0, u64::from(f[10].u32l()));
+            f[8].set_u32l(lw(m, g[SP], 0x70) as u32);
+            sw(m, g[V0], 4, u64::from(f[8].u32l()));
+            f[6].set_u32l(lw(m, g[SP], 0x74) as u32);
+            sw(m, g[V0], 8, u64::from(f[6].u32l()));
+        } else {
+            f[6].set_u32l(lw(m, g[SP], 0x6C) as u32);
+            g[V0] = lw(m, g[SP], 0xD0);
+            f[4].set_fl(-f[6].fl());
+            sw(m, g[V0], 0, u64::from(f[4].u32l()));
+            f[10].set_u32l(lw(m, g[SP], 0x70) as u32);
+            f[8].set_fl(-f[10].fl());
+            sw(m, g[V0], 4, u64::from(f[8].u32l()));
+            f[6].set_u32l(lw(m, g[SP], 0x74) as u32);
+            f[4].set_fl(-f[6].fl());
+            sw(m, g[V0], 8, u64::from(f[4].u32l()));
+        }
+        g[RA] = lw(m, g[SP], 0x44);
+    }
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    f[20].u64 = ld(m, g[SP], 0x28);
+    g[S0] = lw(m, g[SP], 0x30);
+    g[S1] = lw(m, g[SP], 0x34);
+    g[S2] = lw(m, g[SP], 0x38);
+    g[S3] = lw(m, g[SP], 0x3C);
+    g[S4] = lw(m, g[SP], 0x40);
+    g[SP] = addu(g[SP], 0xB8);
+}
+
 /// `func_800823A4(n, p)`: the plane's value at `p`, `f0 = d - (n.z p.z +
 /// (p.x n.x + p.y n.y))` (`n.xyz`, then `d` at `+0xC`).
 ///

@@ -131,7 +131,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80009B8C,func_80009B8C,ours,1,,rust_verified,unit_diff,high,"parameter T[k%12] and a float, unless a Test pool and func_80051FF4() == 0 (game::misc)"
 0x80009C0C,func_80009C0C,ours,3,,rust_verified,unit_diff,high,ambient sounds along a track by position ranges; QUIRK uninitialised frame list for b = 3 (game::misc)
 0x80009F6C,func_80009F6C,ours,1,,rust_verified,unit_diff,high,"func_80007A44, [0x8009AEF0] = [0x8009ADE8] = -1 (game::misc)"
-0x80009FA0,func_80009FA0,ours,3,,recomp,,,
+0x80009FA0,func_80009FA0,ours,3,,rust_verified,unit_diff,high,"draw a sprite record through func_8003D4F4: position, size and centre scaled, flags remapped; without a sprite a plain rectangle (game::misc)"
 0x8000A330,func_8000A330,ours,4,,recomp,,,
 0x8000A418,func_8000A418,ours,0,,rust_verified,unit_diff,high,append to the 64-word list 0x800D3A90 (count 0x8009B774) (game::misc)
 0x8000A44C,func_8000A44C,ours,0,,rust_verified,unit_diff,high,"init record id (s16, < 200; negatives pass: QUIRK) at 0x800D2190, count [0x8009B770] raised to id+1 (game::misc)"
@@ -993,7 +993,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8007CC48,func_8007CC48,ours,3,,rust_verified,unit_diff,high,"restart list i at an element's node transform (material for list 0), or free the element (game::misc)"
 0x8007CD50,func_8007CD50,ours,21,,recomp,,,
 0x8007D310,func_8007D310,ours,2,,rust_verified,unit_diff,high,"transform node for n (func_8007BB28): one child 0x8011C930 + 4k, appended to the list 0x8011C970 (count 0x8011C964, unbounded), flags [t+4] = ([t+4] & 0xF) | (flags & ~0xF); returns it (game::misc)"
-0x8007D3CC,func_8007D3CC,ours,3,,recomp,,,
+0x8007D3CC,func_8007D3CC,ours,3,,rust_verified,unit_diff,high,"set up the track's trigger list by kind (guess): transform nodes, Trig elements, tree animations, node flag words; QUIRK a null Trig element is written through (game::misc)"
 0x8007DA20,func_8007DA20,ours,0,,rust_verified,unit_diff,high,grid setup for 8006B304; QUIRK: stale frame words for other modes (game::misc)
 0x8007DBA4,func_8007DBA4,ours,2,,rust_verified,unit_diff,high,"3 x 8 grid cell mask of a box node (y rows against T at 0x8011C868, x columns against U at GRID 0x8011C858; compares only) into [n+8] above its low byte; returns the mask (game::misc)"
 0x8007DED8,func_8007DED8,ours,4,,recomp,,,
@@ -1042,7 +1042,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800819A4,func_800819A4,ours,0,math,rust_verified,unit_diff,high,"projection onto a plane (out = n t, then += p) (game::math)"
 0x80081A2C,func_80081A2C,ours,0,math,rust_verified,unit_diff,high,closest point on a segment (game::math)
 0x80081BE8,func_80081BE8,ours,1,,rust_verified,unit_diff,high,side test of three cross products on the dominant axis (game::math)
-0x80081FB0,func_80081FB0,ours,3,,recomp,,,
+0x80081FB0,func_80081FB0,ours,3,,rust_verified,unit_diff,high,"closest point on a triangle with the normal on the point's side; returns the squared distance, or -1 past a squared radius (game::math)"
 0x800823A4,func_800823A4,ours,0,math,rust_verified,unit_diff,high,plane value d - n.p (game::math)
 0x800823DC,func_800823DC,ours,0,math,rust_verified,unit_diff,high,plane height over a point (game::math)
 0x8008241C,func_8008241C,ours,0,math,rust_verified,unit_diff,high,2D cross product (game::math)
@@ -1080,7 +1080,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80085E20,func_80085E20,ours,15,,recomp,,,
 0x80085EB0,func_80085EB0,ours,1,,rust_verified,unit_diff,high,distance to the nearest of [0x800A694C] points at 0x801489C8 (game::misc)
 0x80085F78,func_80085F78,ours,0,,rust_verified,unit_diff,high,[p + 0x154] scale (game::misc)
-0x80085FB0,func_80085FB0,ours,3,,recomp,,,
+0x80085FB0,func_80085FB0,ours,3,,rust_verified,unit_diff,high,"a camera's perspective matrix at +0xF0 (glFrustum; guess) from rect, angle, aspect, near and far (game::misc)"
 0x80086178,func_80086178,ours,0,render,rust_verified,unit_diff,high,"viewport from a rectangle, full-screen override (game::render)"
 0x800862D8,func_800862D8,ours,4,,recomp,,,
 0x8008635C,func_8008635C,ours,0,,rust_verified,unit_diff,high,"record i at 0x80120DF0 (0x170 bytes): bit 0 by v >= 0, +4 = v (game::misc)"
