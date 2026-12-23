@@ -130,6 +130,7 @@ recomp_imports! {
     func_800160BC, // matrix inverse
     func_80016260, // ludcmp (n = 3)
     func_800167E4, // lubksb (n = 3)
+    func_80016A20, // 4x4 inverse
     func_80016BF4, // vec3 x 3x3
     func_80016CAC, // point x 4x4
     func_80016D78, // vec4 set
@@ -175,6 +176,7 @@ recomp_imports! {
     func_8001F464, // bit 1 of [0x80113688]
     func_80029A3C, // profile record reset
     func_80029C24, // part prices and affordability
+    func_8002D4C4, // menu sound by id
     func_8002D968, // three bytes equal (bit 14)
     func_8002D9D0, // 4 or 3
     func_8002DAD0, // unlock bit
@@ -234,6 +236,7 @@ recomp_imports! {
     func_800390C0, // crc32_table_init
     func_80039178, // crc32
     func_80039CD8, // save or restore three words
+    func_8003A4A0, // a spline point's position
     func_8003A568, // spline walker point
     func_8003A5D0, // evaluate a spline segment
     func_8003ABA0, // spline walker step
@@ -284,6 +287,7 @@ recomp_imports! {
     func_80053220, // menu buttons pressed
     func_8005EEFC, // root
     func_80060C6C, // show or hide a node by flag bit 2
+    func_80064A88, // the row's way there stepped
     func_80064E90, // hide and free
     func_80065810, // start a Smok element
     func_80065C50, // set position
@@ -302,6 +306,7 @@ recomp_imports! {
     func_8007531C, // material collect (self)
     func_80075490, // material hand-out (self)
     func_800755FC, // share materials
+    func_80075648, // a flash at a pod part
     func_8007B34C, // start a Toss element
     func_8007B430, // first textured material (self)
     func_8007B544, // set a tree's animations (self)
@@ -310,12 +315,15 @@ recomp_imports! {
     func_8007B7BC, // any object of list i stopped or at its end
     func_8007B828, // end an element by its kind
     func_8007BB28, // transform node
+    func_8007BBEC, // list i started at a box's centre, or a shake
+    func_8007BDF4, // camera shake past a force
     func_8007C4C8, // Trig element of an object
     func_8007D310, // transform node listed
     func_8007D3CC, // set up the track's triggers by kind (guess)
     func_8007DBA4, // grid cell mask of a box
     func_8007DED8, // set up a node tree's triggers and grid masks (guess)
     func_8007EE40, // getter [0x800A6700]
+    func_8007EE4C, // a walker made on a spline
     func_8008035C, // spline walker value
     func_800811DC, // 64-bit tick count
     func_80081530, // n bytes equal
@@ -326,6 +334,7 @@ recomp_imports! {
     func_800819A4, // projection onto a plane
     func_80081A2C, // closest point on a segment
     func_80081BE8, // side test of three cross products
+    func_80081FB0, // closest point on a triangle
     func_80082440, // look-at matrix
     func_800827C0, // model_load's error path (not yet understood)
     func_800827E0, // quaternion slerp (self)

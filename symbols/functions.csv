@@ -860,11 +860,11 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80064A48,func_80064A48,ours,1,,rust_verified,unit_diff,high,child node position (translation row) (game::misc)
 0x80064A88,func_80064A88,ours,0,,rust_verified,unit_diff,high,"[0x8011A240] += x * dt, clamped to 0..1 (game::misc)"
 0x80064AF4,func_80064AF4,ours,0,,rust_verified,unit_diff,high,[0x8011A278] counted down by dt (game::misc)
-0x80064B44,func_80064B44,ours,4,,recomp,,,
+0x80064B44,func_80064B44,ours,4,,rust_verified,unit_diff,high,"a menu's sliding row stepped by its keys, the row's way there by func_80064A88 (guess) (game::misc)"
 0x80064E90,func_80064E90,ours,2,,rust_verified,unit_diff,high,"hide an object's nodes, clear its pointed word, free it (game::misc)"
 0x80064F1C,func_80064F1C,ours,3,,rust_verified,unit_diff,high,"object timer and fade, or hide and free (game::misc)"
 0x8006506C,func_8006506C,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
-0x80065074,func_80065074,ours,4,,recomp,,,
+0x80065074,func_80065074,ours,4,,rust_verified,unit_diff,high,"a stream of puffs along a line (guess): matrix, colour and fades by each one's phase (game::misc)"
 0x80065690,func_80065690,ours,2,,rust_verified,unit_diff,high,"element messages (Aloc: five nodes from the row [0x8011C840] + 20h, Free, Load/RSet free) (game::misc)"
 0x80065804,func_80065804,ours,0,,rust_verified,unit_diff,high,[0x8011C840] = v (game::misc)
 0x80065810,func_80065810,ours,2,,rust_verified,unit_diff,high,"start a Smok element (scale, position, velocity and fields by kind 2/3, 6, 8) (game::misc)"
@@ -886,7 +886,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80067C70,func_80067C70,ours,3,,rust_verified,unit_diff,high,"pod orientation turned by three angles, renormalised every 9th call (guess); depth3_80065E54.rs (game::misc)"
 0x80068410,func_80068410,ours,1,,rust_verified,unit_diff,high,pod speed limit (saturating rate curve) (game::misc)
 0x800689A0,func_800689A0,ours,1,,rust_verified,unit_diff,high,"boost charge (dt, decay through func_80081700) (game::misc)"
-0x80068AAC,func_80068AAC,ours,4,,recomp,,,
+0x80068AAC,func_80068AAC,ours,4,,rust_verified,unit_diff,high,"an engine's heat (guess): cooled or heated by dt, at 0 a random part catches fire (game::misc)"
 0x80068D04,func_80068D04,ours,2,,rust_verified,unit_diff,high,"steer a pod velocity: remove the into-surface part, blend toward n x, limit [o+0x24C] (game::misc)"
 0x8006907C,func_8006907C,ours,6,,recomp,,,
 0x800695D4,func_800695D4,ours,2,,rust_verified,unit_diff,high,"pod wall scrape: out = n x (n x h), w pushed by 400 e'^2, turn [o+0x1F8]; asin(e) to 0x8011C854 (game::misc)"
@@ -946,8 +946,8 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80073C58,func_80073C58,ours,0,,rust_verified,unit_diff,high,double clamp (game::misc)
 0x80073CD0,func_80073CD0,ours,5,,recomp,,,
 0x80074474,func_80074474,ours,6,,recomp,,,
-0x800745AC,func_800745AC,ours,4,,recomp,,,
-0x800747E4,func_800747E4,ours,4,,recomp,,,
+0x800745AC,func_800745AC,ours,4,,rust_verified,unit_diff,high,a pod's air brakes and flaps turned (guess) (game::misc)
+0x800747E4,func_800747E4,ours,4,,rust_verified,unit_diff,high,a pod's parts spinning out of control (guess) (game::misc)
 0x80074B08,func_80074B08,ours,2,,rust_verified,unit_diff,high,hide one of two sets of five parts by flag bits 15/16 (game::misc)
 0x80074CDC,func_80074CDC,ours,5,,recomp,,,
 0x8007531C,func_8007531C,ours,1,,rust_verified,unit_diff,high,collect a node tree's materials (self-recursive) (game::misc)
@@ -983,7 +983,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8007BB28,func_8007BB28,ours,1,,rust_verified,unit_diff,high,transform node from a pool of 50; QUIRK T[50] (game::misc)
 0x8007BBEC,func_8007BBEC,ours,3,,rust_verified,unit_diff,high,"start list i at the centre of a node tree's first box (QUIRK uninitialised frame box when none), or a camera shake and free (game::misc)"
 0x8007BDF4,func_8007BDF4,ours,2,,rust_verified,unit_diff,high,"Shak message to cMan when the force passes 4, then free (game::misc)"
-0x8007BE68,func_8007BE68,ours,4,,recomp,,,
+0x8007BE68,func_8007BE68,ours,4,,rust_verified,unit_diff,high,an active trigger's time step: its end by its kind (game::misc)
 0x8007C074,func_8007C074,ours,2,,rust_verified,unit_diff,high,"an active Trig element's time step (guess): by kind its node follows the object's, or a glow and a marker (game::misc)"
 0x8007C3BC,func_8007C3BC,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
 0x8007C3C4,func_8007C3C4,ours,2,,rust_verified,unit_diff,high,"Trig pool message handler: Aloc clears +8..+0x14, the vec3 +0x30 and +0x3C..+0x4C; Free the vec3, +0x3C..+0x4C and +0xC; Load/RSet free the element (func_8003FD7C); v0 = 1, or 0 for other messages (game::misc)"
@@ -1007,7 +1007,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8007F098,func_8007F098,ours,5,,recomp,,,
 0x8007F22C,func_8007F22C,ours,0,,rust_verified,unit_diff,high,"*out = 0, returns 0 (game::misc)"
 0x8007F23C,func_8007F23C,ours,0,,rust_verified,unit_diff,high,"*out = 0, returns 0 (game::misc)"
-0x8007F24C,func_8007F24C,ours,4,,recomp,,,
+0x8007F24C,func_8007F24C,ours,4,,rust_verified,unit_diff,high,a spline walker moved to where a point is across from it (game::misc)
 0x8007F430,func_8007F430,ours,5,,recomp,,,
 0x8007F560,func_8007F560,ours,15,,recomp,,,
 0x8007F914,func_8007F914,ours,5,,recomp,,,
@@ -1018,13 +1018,13 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80080350,func_80080350,ours,0,,rust_verified,unit_diff,high,0.0 and an a0 spill (game::misc)
 0x8008035C,func_8008035C,ours,1,,rust_verified,unit_diff,high,"spline walker value b * [w + 8] + a, capped at 1 (or [0x800ADC5C]) (game::misc)"
 0x80080408,func_80080408,ours,1,,rust_verified,unit_diff,high,table word at 0x8011DCF8 + 4 (trunc(10 [w + 8]) + 10 i) (game::misc)
-0x80080498,func_80080498,ours,4,,recomp,,,
+0x80080498,func_80080498,ours,4,,rust_verified,unit_diff,high,"a pod's walker moved along the spline to the pod, with the time since the line (guess) (game::misc)"
 0x800807E0,func_800807E0,ours,5,,recomp,,,
-0x800808E0,func_800808E0,ours,4,,recomp,,,
+0x800808E0,func_800808E0,ours,4,,rust_verified,unit_diff,high,a pod's way from its spline (game::misc)
 0x80080A1C,func_80080A1C,ours,2,,rust_verified,unit_diff,high,"lap progress step: progress, timer, wrap/backward tests on ROM thresholds, result (guess) (game::misc)"
 0x80080BEC,func_80080BEC,ours,6,,recomp,,,
 0x80080D08,func_80080D08,ours,0,,rust_verified,unit_diff,high,copy 16 words from 0x8011DCB8 if [0x800A6704] >= 0 (game::misc)
-0x80080DB4,func_80080DB4,ours,4,,recomp,,,
+0x80080DB4,func_80080DB4,ours,4,,rust_verified,unit_diff,high,"a spline's places near a point, relative to it (guess: the map) (game::misc)"
 0x800811C0,func_800811C0,ours,0,math,rust_verified,unit_diff,high,store the f12/f13 double at 0x800A6750 (game::math)
 0x800811CC,func_800811CC,ours,0,,rust_verified,unit_diff,high,[0x800A6758] = 1 (game::misc)
 0x800811DC,func_800811DC,ours,1,,rust_verified,unit_diff,high,64-bit tick count: osGetCount with a wrap-counting high word at 0x800A675C (via the osGetCount double) (game::misc)
@@ -1047,7 +1047,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800823DC,func_800823DC,ours,0,math,rust_verified,unit_diff,high,plane height over a point (game::math)
 0x8008241C,func_8008241C,ours,0,math,rust_verified,unit_diff,high,2D cross product (game::math)
 0x80082440,func_80082440,ours,2,,rust_verified,unit_diff,high,"look-at matrix: m[3] = d k + p, rows -d, up (or z when nearly parallel), crosses, normalised (game::math)"
-0x80082624,func_80082624,ours,4,,recomp,,,
+0x80082624,func_80082624,ours,4,,rust_verified,unit_diff,high,a pose and matrix from a point turned to another (game::misc)
 0x800827C0,model_error,ours,0,,recomp,,low,called by model_load on an unknown tag; not understood (test double returns)
 0x800827C8,func_800827C8,ours,0,,rust_verified,unit_diff,high,deliberate crash: unaligned store to address 1 (game::misc)
 0x800827E0,func_800827E0,ours,2,,rust_verified,unit_diff,high,quaternion slerp in degrees (negated a through the C when the dot is negative) (game::math)
@@ -1062,7 +1062,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800834DC,func_800834DC,ours,0,,rust_verified,unit_diff,high,"empty, spills a0..a3 (game::misc)"
 0x800834F0,func_800834F0,ours,2,,rust_verified,unit_diff,high,"tube geometry under a node tree: sine table once, groups recurse, 0x3064 nodes get thin or 27-vertex tube vertices and display list (game::render)"
 0x80083D80,func_80083D80,ours,1,,rust_verified,unit_diff,high,a tree's first box in world space (self; QUIRK: the global matrix keeps failed subtrees' transforms) (game::misc)
-0x80083EFC,func_80083EFC,ours,4,,recomp,,,
+0x80083EFC,func_80083EFC,ours,4,,rust_verified,unit_diff,high,the nearest point of a mesh triangle kept if nearer (game::misc)
 0x80084148,func_80084148,ours,5,,recomp,,,
 0x80084324,func_80084324,ours,6,,recomp,,,
 0x800844C8,func_800844C8,ours,1,,rust_verified,unit_diff,high,"the last key below 20 of a node's weights, -1 past the child count (game::misc)"
@@ -1084,7 +1084,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80086178,func_80086178,ours,0,render,rust_verified,unit_diff,high,"viewport from a rectangle, full-screen override (game::render)"
 0x800862D8,func_800862D8,ours,4,,rust_verified,unit_diff,high,"a camera's rectangle, viewport and perspective (guess) (game::misc)"
 0x8008635C,func_8008635C,ours,0,,rust_verified,unit_diff,high,"record i at 0x80120DF0 (0x170 bytes): bit 0 by v >= 0, +4 = v (game::misc)"
-0x800863C8,func_800863C8,ours,4,,recomp,,,
+0x800863C8,func_800863C8,ours,4,,rust_verified,unit_diff,high,a camera's defaults (game::misc)
 0x800865E8,func_800865E8,ours,5,,recomp,,,
 0x80086730,func_80086730,ours,1,,rust_verified,unit_diff,high,"set a camera record's parameters (positive ones), then +0x154 (game::misc)"
 0x8008681C,func_8008681C,ours,0,math,rust_verified,unit_diff,high,rigid transform inverse with y and z swapped (game::math)

@@ -145,8 +145,9 @@ def generate(src, bad):
                 sys.exit(f"{name}: no line {e['line']!r} (nth {e.get('nth', 0)})")
             todo.append((at[e.get('nth', 0)], e['new'], e.get('why', 'extra')))
         params, ret = m[4], m[5] or ''
-        # Split at the commas outside brackets: a parameter may be a tuple pattern.
-        args = ', '.join(p.split(':')[0].strip() for p in re.findall(r'(?:\([^()]*\)|\[[^][]*\]|[^,()[\]])+', params))
+        # Split at the commas outside brackets: a parameter may be a tuple pattern,
+        # its type a list of lists.
+        args = ', '.join(p.split(':')[0].strip() for p in re.findall(r'(?:\([^()]*\)|\[(?:[^][]|\[[^][]*\])*\]|[^,()[\]])+', params))
         copies, arms = [], []
         for i, new, why in todo:
             k = len(mutants) + 1
