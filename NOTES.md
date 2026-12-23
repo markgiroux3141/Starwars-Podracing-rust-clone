@@ -331,6 +331,35 @@ Fourteen groups, `0x80030B90..0x800834F0`, by test file (agentI's merged at the 
 - **A length tie that scales by exactly 1** (agentI): `|b| = |L|` with `out = (-1, 0, 0)`, `w = 0`, `dt = 0.5` (`L = sqrt(fl(100^2)) = 100`) leaves memory alone and shows the mutant only in `a2`; it caught 227 mutants that random cases left. A `0 = 0` cap (`k = L = 0`) catches `<` as `<=` reliably by aborting on `0 / 0`. A mutant reported caught in 1.4 s was missed when rerun alone (probably a file lock): rerun suspiciously fast catches. One dead branch (`87 < asin(e)` with `e = -|n x h|`) was argued equivalent by brute force (20 million near-parallel inputs, largest `e` 3.7e-15), not proven.
 - Equivalent mutants (all argued in the group notes): F2's backward-loop end-flag check (the callee sets `+0x24` only at an end, where it writes `t = 0`); `func_80060030`'s `-1` as `0xFFFFFFFF` (re-read sign-extended by the callee); `func_80062C80`'s state re-read; `func_80064E90`'s `slt`/`sltu` on a positive count; `anim_list_step`'s object re-read (a pointer with bit 28 set leaves RDRAM); `func_800829F4`'s `-L < K` (always true when `L < K`); the RNG's `x < 0` vs `<= 0` (`-0 = 0`); agentB: a mode `slt` bound, swapped temporaries, copy cursors, a dead `+2^32` add, `|v|` at `+-0`, a phase re-store, column 3 of a frame never read, `1 < r` (weight times 1.0); agentD: fused products by 256 and by `i % 2` (exact); agentG: two `lh`/`lhu` of halves used only low, a byte stored as 0 just before, a redundant advance zero, a reload of `t`; agentH: a node re-read (unaligned otherwise), two caps at 1.0, two `v1` reloads.
 
+### Depth 3, session 16 (`math`, `misc`, `render`, `spline`, `anim`)
+Every ready depth-3 game function, `0x80000E94..0x80085FB0`, plus the depth-2 ones left over (`func_80013DC0`, `8003D4F4`, `80084CC4`), by test file. Purposes marked **guess** come from shape only; the doc comments have the details.
+- `depth3_80000E94.rs`: `func_80000E94` a point against a triangle clipped to the collision query's slab (plane pair at `0x800AE948`; a jump table on the corners' class sum picks the clip); `func_800020D8`/`func_800026BC` a mesh face (indexed or inline s16 corners) rejected against the query box, else its plane against the query ray.
+- `depth3_8001745C.rs`: rotations from three angles (`func_8001745C`, `800174B8`), an axis rotation times a matrix on either side (`80017824`, `800178C4`), a node's packed 3x3 from angles (`80017B34`) and its world matrix back to angles (`80017F64`; latent QUIRK: unequal thresholds leave the third angle a stale frame word); `8002D4C4` a menu sound; `8002D6EC` fits the selected part record, trading in the old one.
+- `depth3_8000F0DC.rs`: a HUD target ring (**guess**), falling particles as streaks (**guess**: rain; QUIRK: a failed projection leaves `w` stale), and `func_80013DC0`, a whole string over every page of the selected font.
+- `depth3_8002DD7C.rs`: five random distinct tracks (QUIRKs: a random number within 64 of 2^31 rounds up to it and gives circuit 5), the graphics queue `0x800D7420` and its SP/DP events, pause sound, queue poll `0x800D9C70`, channel switches, render feature words (QUIRK: unchecked light slot).
+- `depth3_80036F98.rs`: `render::func_80036F98` a model's parts into the display list at `[0x800A3D30]` (material state, reflection slot, texture, part list); `spline::func_8003B02C` a walker's frame matrix; `render::func_8003D4F4` a tiled sprite (QUIRKs: the primitive colour overwrites its own pipe sync through the global head; uninitialised `t`, `Y0`, `Y1` for one tile shape).
+- `depth3_8003E59C.rs`: listed marks, the timer at `0x800A4AD4` with its warning sound at 6.0, a light blended toward `func_800408D0`'s slot, a view's field of view, fog and colour eased.
+- `depth3_80005F54.rs`: `anim::func_80005F54` a rotation track's value (axis-angle key, or a slerp of two); audio DMA buffers aged out (`__clearAudioDMA` by shape), a looping sound's request, a sound at a point (gain and pan), the music and ambience step, ambient sounds along a track (QUIRK: uninitialised list pointer for `b == 3`).
+- `depth3_80045004.rs`: a pod's start-up sounds, its 54 part paths, the race's racer slots at `0x80118F90`, a random line-up, a random sign.
+- `depth3_8005B810.rs`: the start lights (**guess**), a pool element's motion state reset, a pulse through the cosine ease, an object's countdown and fades.
+- `depth3_80065E54.rs`: a pod eased toward the ground, an engine flame matrix, orientation by three angles (renormalised every ninth call), a push by the nearest `"Smok"` element, random meter charges (all **guess**).
+- `depth3_8006DB1C.rs`: a pod's engine pitch by gear, a flash node, smoke and flame slots that set damage bits on near pods (**guess**; QUIRK: a random 1.0 gives part index 3).
+- `depth3_80077C94.rs`: a pod's exhaust puff from the `"Toss"` pool (QUIRKs: the uninitialised frame word `[sp + 0x30]`, `d` stored over the caller's argument slot), an element ended by its kind, list `i` started at a node tree's first box centre, a list restarted.
+- `depth3_8003E2B0.rs`: `func_8003E2B0` a timed message line that slides out at the bottom; `func_8003E870`/`8003E920` two queued string lists (64 slots) drawn and emptied; `func_80084CC4` the framebuffer to `osViSwapBuffer`, a 0..2 counter and a toggle, a pending save request.
+- `depth3_80081FB0.rs`: `math::func_80081FB0` the closest point on a triangle (returns the squared distance, or -1 past a squared radius); `misc::func_80085FB0` a camera's `glFrustum` at `p + 0xF0`, the angle fixed at 3 degrees under the ROM aspect limit `0x800ADD64`.
+- `depth3_80009FA0.rs`: a sprite record drawn through `func_8003D4F4` with its flags remapped.
+- `depth3_8007D3CC.rs`: a track's trigger list set up by kind (**guess**; QUIRK: a missing Trig element is written through, near address 0).
+
+### Testing depth 3 (session 16)
+- **`tools/mutswitch.py WORKDIR SPEC.json`**: every mutant of a port compiled into one test binary, picked per process by an environment variable. 461 mutants of `func_80081FB0` took 81 s to build and 90 s to run, against a rebuild per mutant before. It mutates a copy outside the repo, so an interruption can't leave a mutant in a module file (session 15's hazard).
+- **`tools/run_tests.py`**: builds the test binaries once and runs several side by side (`target/test_times.json` puts the slowest first).
+- **Test time is memory bandwidth**: each case makes and compares about four copies of the 8 MB RDRAM, so more processes stop helping early, and pooling the buffers gained only about 20% (not done). `same_memory` now returns at once for equal slices.
+- **Read the display list with the functions' own variables under it** (`depth3_8003E2B0.rs`): the global head pointing at words the function also reads shows the order of loads and stores.
+- **`out` over an input**: `func_80081FB0`'s tie between two edges can only happen that way. Without it a foot has one nearest point, and `<` as `<=` survives. With `out` over `p`, `func_800819A4` stores before it reads `p` again, so the foot is 0 for any `p`.
+- **Row and column arithmetic needs values outside the screen**: `y + 5` in the message line's prompt was only caught once `y` was negative and wrapping.
+- **Equivalent mutants seen again and again**: `ra` reloads (a call doesn't change it in the generated C), `lbu`/`lb` before a test against zero, `slt`/`sltu` on 0..255, argument registers the previous callee leaves alone, the order of a subtraction that is only squared and then overwritten.
+- **A `cherry-pick` conflict resolved by a script duplicated a function** and was committed, because the commit wasn't chained on the check. Rebuild the file from main plus the branch's exact new blocks, and compare the line delta with the branch's.
+
 ### Module layout (session 8)
 `game::misc` was split by subsystem (pure moves; `functions.csv` notes name each function's module): `pools` (the registry at `[0x800A2170]`), `render` (display-list writers, render modes, lights, `framebuffers_init`, the RSP task), `save` (save block copies, crc32 table, racer list, track selection), `spline` (walker and point helpers), `channels` (`0x800DB8A0`); `heap_level_of` went to `heap`, `model_load_stats` to `loader`. `misc` keeps what is still unknown, by address. New ports go in the subsystem's module (`register_ports.py MODULE`). Session 9 added `input` (controller pads). Session 10 added `collide` (the collision query at `0x800AE8B0..0x800AE974`, a **guess** at the subsystem; `misc::TRACKED` and `func_8000097C` stay in `misc`). The 3x4 matrix stack (`0x80112EA0`) is still in `misc`, beside its session-7 push/pop. Sessions 11 and 12 added no module; session 11's constants: `input::BUTTON_WORDS`, `channels::CURRENT`/`ENTRIES` (not `misc::ENTRIES`, a different array), `misc::MTX43_STACK`/`MTX43_DEPTH`, `render::DL2_HEAD`.
 
@@ -904,3 +933,32 @@ Findings from sp00nznet/racer we can use as facts (addresses, not code):
 - Final checks on main (both full runs), then ask before pushing.
 - Finish `s15-wtI`'s group; depth 3 (about 24 ready game functions); the callers of the queue functions that are now ready via the doubles (`next-function` shows them "via doubles").
 
+### 2026-10-27/28 and 2026-12-22 — Session 16
+
+**Done**
+- `verify-rom` passed. The game's **depth 3** is done, `0x80000E94..0x80085FB0` (Facts: "Depth 3, session 16"), in 15 commits with the leftover depth-2 functions: from 762 to **829/1374 verified**. No ready game function of depth 3 or less is left except `func_8007C074`.
+- Session 15's leftovers: `s15-wtI` merged at the start; its missing final runs are covered by the ones below.
+- The last two worker branches, `s16-wtK` and `s16-wtL`, are cherry-picked into main (6a6bc2b, f835972).
+- **Tools**: `run_tests.py` and `mutswitch.py` (Facts: "Testing depth 3").
+- **Mutants**: 10262 over the session, 9833 caught, 429 argued equivalent (per group in the commit messages). None is left open.
+- **Tests**: both full runs passed on 14531d1: plain 1053 passed, 0 failed (152 binaries, 1627 s); the difftests against the translated drafts 995 passed, 0 failed (140 binaries, 1500 s).
+
+**Surprises**
+- Three commits recorded no mutant results (654964b, bdae412, 6a6bc2b); they were run this time. They showed two real gaps in the tests, both closed, and no fault in the ports: the part-fitting swap landing on the selection word it re-reads, and an unseeded random draw leaving the tick count's high word in `a1`.
+- `func_80081FB0` with `out` over `p` always finds the foot 0: `func_800819A4` stores its result before it reads `p` again.
+- `func_8007D3CC` re-reads each object's kind after every match, so memory a callee writes can make it another kind. The flags halfword next to it is where a wrong offset hides: only flags equal to a later kind showed those mutants.
+- A test loop skipped cases it found no input for (`else { continue }`), so some kinds were never tried. The generator's first call seeds itself from the tick count, which gives any state directly.
+- The first draft of `func_80009FA0` merged branches that leave different `t`/`f` registers; dropped for the C's exact sequence.
+
+- `func_8007C074` was held back since session 15 for "a decision on FCR31 flags" that had been made in session 10: it is the plain unsigned-conversion idiom, and ten functions already port it with `fpu::to_unsigned_s`/`_d` (Facts: "FPU control register").
+
+**In progress / not done**
+- `func_8007C074`: not ported, not blocked.
+- Branches `s16-wtK`, `s16-wtL`, `s16-wtM` and their worktree entries removed (contents compared with main first).
+
+**What is left, and the suggested order** (counted from the direct calls in `generated/`, below the OS range)
+- 369 of 1096 game functions are left, but **60% of the game's code by size** (330 KB of 552 KB): the big ones come last.
+1. **156 functions (125 KB) need only what is verified now or gets verified on the way.** Depth 4 upward, `func_8007C074` first; the eight depth-4 ones without floats next (`8000D818`, `80017D18`, `800374C4`, `8003E9D0`, `80041058`, `8007B9E4`, `8007DED8`, `800862D8`).
+2. **75 more (60 KB) wait only for OS functions.** 101 unported OS functions (28 KB) are reached from game code. Port the pure ones; contract doubles for hardware and threads, which the platform layer replaces (Facts: "The OS boundary").
+3. **138 (145 KB) sit in or behind three call loops**, where no function comes first: the audio service (`800073A4`, `8002E124`, `8002E548`, `8002E6E0`; it alone holds back 125 others), `80037C8C`/`80037E9C`/`80038388`, and `80006790`/`80006848`. Port each loop as one group, each function tested with the others as C. The user approved this exception to "no port before its callees are verified" on 2026-12-22, for these loops only.
+- Alongside from step 1: emulator RDRAM snapshots (SPEC Phase 4, option B). Every port so far is verified alone, none in a running game. The user will make them (title screen, race start, mid-race) when asked, and needs step-by-step instructions; they stay out of the repo.
