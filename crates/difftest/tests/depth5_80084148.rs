@@ -1,0 +1,657 @@
+//! A view at the end of its swing (func_800419B4), a menu's camera
+//! (func_800441E0) and figure (func_8004A5B4), the cameras at a scene's
+//! start (func_800865E8), a camera's view begun (func_80087080) and the
+//! nearest point of a mesh (func_80084148), game::misc. Recompiled C vs Rust
+//! with the callees as C. The models replay the callees' C on a copy of the
+//! state in the same order with the same arguments (and the s registers the
+//! port holds), adding the functions' own loads and stores; whole RDRAM (and
+//! the registers `compare` checks) is compared.
+
+// Tests are named after the functions (func_80084148), capitals included.
+#![allow(non_snake_case)]
+
+use difftest::rom::baserom;
+use difftest::{compare, State};
+use game::imports;
+use game::misc;
+use game::recomp::{reg::*, RecompFn};
+use proptest::prelude::*;
+
+fn run(name: &str, port: RecompFn, s: &State) -> Result<State, TestCaseError> {
+    compare(name, port, s).map_err(|d| TestCaseError::fail(d.to_string()))
+}
+
+fn word(s: &State, a: u32) -> u32 {
+    s.rdram.as_words()[((a - 0x8000_0000) / 4) as usize]
+}
+
+fn sext(v: u32) -> u64 {
+    v as i32 as i64 as u64
+}
+
+const SP_AT: u32 = 0x803F_0000;
+
+fn state(seed: u64) -> State {
+    let mut s = State::new();
+    s.randomise_registers(seed);
+    s.ctx.gpr[SP] = sext(SP_AT);
+    if seed & 1 != 0 {
+        // A non-canonical `ra`: the frame's `sw`/`lw` gives back the
+        // sign-extended low word.
+        s.ctx.gpr[RA] ^= 0x5A5A_0000_0000_0000;
+    }
+    load_data(&mut s);
+    s
+}
+
+/// The game's data segment (`0x80098000..0x800AE8B0`) as the ROM image has
+/// it: the callees read constants and tables from there.
+fn load_data(s: &mut State) {
+    let rom = baserom();
+    let mut m = s.rdram.mem();
+    for va in (0x8009_8000u32..0x800A_E8B0).step_by(4) {
+        let o = (va - 0x8000_0400 + 0x1000) as usize;
+        m.write_u32(va, u32::from_be_bytes(rom[o..o + 4].try_into().unwrap()));
+    }
+}
+
+fn same_memory(after: &State, want: &State) -> Result<(), TestCaseError> {
+    let (a, w) = (after.rdram.as_words(), want.rdram.as_words());
+    if a == w {
+        return Ok(());
+    }
+    if let Some(i) = (0..a.len()).find(|&i| a[i] != w[i]) {
+        return Err(TestCaseError::fail(format!("word {:#010X}: {:#010X}, model {:#010X}", 0x8000_0000 + 4 * i as u32, a[i], w[i])));
+    }
+    Ok(())
+}
+
+fn wr(s: &mut State, a: u32, v: u32) {
+    s.rdram.mem().write_u32(a, v);
+}
+
+fn wf(s: &mut State, a: u32, v: f32) {
+    wr(s, a, v.to_bits());
+}
+
+fn rf(s: &State, a: u32) -> f32 {
+    f32::from_bits(word(s, a))
+}
+
+/// Runs a callee's C on `w` with `sp` at `SP_AT - frame` and `args` set.
+fn call_c(w: &mut State, frame: u32, args: &[(usize, u64)], f: RecompFn) {
+    for &(r, v) in args {
+        w.ctx.gpr[r] = v;
+    }
+    w.ctx.gpr[SP] = sext(SP_AT - frame);
+    w.run(f);
+}
+
+fn saves(w: &mut State, s: &State, frame: u32, regs: &[(u32, usize)]) {
+    for &(off, r) in regs {
+        wr(w, SP_AT - frame + off, s.ctx.gpr[r] as u32);
+    }
+}
+
+fn row(s: &State, a: u32) -> [f32; 3] {
+    [rf(s, a), rf(s, a + 4), rf(s, a + 8)]
+}
+
+fn put3(s: &mut State, a: u32, v: [f32; 3]) {
+    for (k, x) in v.into_iter().enumerate() {
+        wf(s, a + 4 * k as u32, x);
+    }
+}
+
+fn bits(x: f32) -> u64 {
+    sext(x.to_bits())
+}
+
+fn wh(s: &mut State, a: u32, v: u16) {
+    s.rdram.mem().write_u16(a, v);
+}
+
+// ---- camera records ----
+
+const CAMERAS: u32 = 0x8012_0DF0;
+const CURRENT: u32 = 0x800A_68B4;
+const SCREEN: u32 = 0x8011_4470;
+/// Not 0: every rectangle is the whole screen.
+const WHOLE: u32 = 0x8009_B7E8;
+
+fn camera(i: u32) -> u32 {
+    CAMERAS.wrapping_add(i.wrapping_mul(0x170))
+}
+
+#[derive(Clone, Debug)]
+struct Lens {
+    rect: [i32; 4],
+    fov: f32,
+    aspect: f32,
+    near: f32,
+    far: f32,
+    scale: f32,
+    mat: Vec<f32>,
+}
+
+fn lens() -> BoxedStrategy<Lens> {
+    let rect = (0i32..300, 0i32..220, 20i32..300, 20i32..200).prop_map(|(x, y, w, h)| [x, y, x + w, y + h]);
+    (rect, 10.0f32..150.0, 0.5f32..3.0, 0.5f32..100.0, 101.0f32..20000.0, prop_oneof![4 => 0.5f32..100.0, 1 => Just(0.0f32), 1 => Just(-1.0f32)], prop::collection::vec(-100.0f32..100.0, 16))
+        .prop_map(|(rect, fov, aspect, near, far, scale, mat)| Lens { rect, fov, aspect, near, far, scale, mat })
+        .boxed()
+}
+
+fn put_camera(s: &mut State, seed: u64, c: u32, l: &Lens) {
+    s.randomise_memory(seed ^ u64::from(c) << 20, c, 0x170);
+    for (k, v) in l.rect.into_iter().enumerate() {
+        wr(s, c + 0x20 + 4 * k as u32, v as u32);
+    }
+    for (off, v) in [(0x134, l.fov), (0x138, l.aspect), (0x13C, l.scale), (0x140, l.near), (0x144, l.far), (0x148, 2.0), (0x150, 0.5)] {
+        wf(s, c + off, v);
+    }
+    for (k, &x) in l.mat.iter().enumerate() {
+        wf(s, c + 0x70 + 4 * k as u32, x);
+    }
+    wh(s, SCREEN, 320);
+    wh(s, SCREEN + 2, 240);
+}
+
+fn frame_words(s: &mut State, seed: u64) {
+    s.randomise_memory(seed ^ 0x5717, SP_AT - 0x600, 0x640);
+}
+
+// ---- func_80087080: a camera's view begun ----
+
+const DL_HEAD: u32 = 0x8012_17B0;
+const DL: u32 = 0x8030_6000;
+
+fn begin_check(s: &State) -> Result<State, TestCaseError> {
+    let i = s.ctx.gpr[A0] as u32;
+    let mut w = s.clone();
+    saves(&mut w, s, 0x18, &[(0x14, RA), (0x18, A0)]);
+    wr(&mut w, CURRENT, camera(i));
+    call_c(&mut w, 0x18, &[(A0, s.ctx.gpr[A0])], imports::func_80086930);
+    call_c(&mut w, 0x18, &[(A0, sext(i))], imports::func_80086EB4);
+    let after = run("func_80087080", misc::func_80087080, s)?;
+    same_memory(&after, &w)?;
+    Ok(after)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// Cameras 0..5 (and the one before), any lens and matrix.
+    #[test]
+    fn func_80087080(seed: u64, i in -1i32..6, l in lens(), index in 0u32..3000) {
+        let mut s = state(seed);
+        frame_words(&mut s, seed);
+        put_camera(&mut s, seed, camera(i as u32), &l);
+        s.randomise_memory(seed ^ 0x87, DL, 0x40);
+        wr(&mut s, DL_HEAD, DL);
+        wr(&mut s, 0x800A_3CC4, index);
+        wr(&mut s, 0x800D_5710, seed as u32);
+        s.ctx.gpr[A0] = u64::from(i as u32) | seed << 32;
+        let after = begin_check(&s)?;
+        prop_assert_eq!(word(&after, CURRENT), camera(i as u32));
+        // The viewport's command first.
+        prop_assert_eq!([word(&after, DL), word(&after, DL + 4)], [0xDC08_0008, camera(i as u32) + 0x10]);
+    }
+}
+
+// ---- func_800441E0: the camera of a menu's picture ----
+
+const FAR: [u32; 2] = [0x800A_AD00, 0x800A_AD04];
+
+fn menu_check(s: &State) -> Result<State, TestCaseError> {
+    const F: u32 = 0x40;
+    let fr = SP_AT - F;
+    let mut w = s.clone();
+    saves(&mut w, s, F, &[(0x1C, RA), (0x40, A0)]);
+    call_c(&mut w, F, &[(A0, 1), (A1, 5)], imports::func_8008635C);
+    wr(&mut w, fr + 0x24, 192);
+    wr(&mut w, fr + 0x28, 48);
+    for i in [1, 0] {
+        wr(&mut w, fr + 0x10, 192);
+        call_c(&mut w, F, &[(A0, i), (A1, 8), (A2, 48), (A3, 312)], imports::func_800862D8);
+    }
+    let fourteen = s.ctx.gpr[A0] as u32 == 14;
+    let far = word(s, FAR[usize::from(!fourteen)]);
+    wr(&mut w, fr + 0x10, far);
+    wf(&mut w, fr + 0x14, 100.0);
+    call_c(&mut w, F, &[(A0, 1), (A1, bits(if fourteen { 75.0 } else { 45.0 })), (A2, bits(-1.0)), (A3, bits(5.0))], imports::func_80086730);
+    let after = run("func_800441E0", misc::func_800441E0, s)?;
+    same_memory(&after, &w)?;
+    Ok(after)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(384))]
+
+    /// Every kind, over any lenses; the ROM's far planes or others.
+    #[test]
+    fn func_800441E0(seed: u64, kind in prop_oneof![2 => Just(14u32), 2 => 0u32..20, 1 => any::<u32>()], l in prop::array::uniform2(lens()), far in prop_oneof![1 => Just(None), 1 => prop::array::uniform2(200.0f32..9000.0).prop_map(Some)], whole in prop_oneof![3 => Just(0u32), 1 => any::<u32>()]) {
+        let mut s = state(seed);
+        frame_words(&mut s, seed);
+        for (i, l) in l.iter().enumerate() {
+            put_camera(&mut s, seed, camera(i as u32), l);
+        }
+        if let Some(v) = far {
+            wf(&mut s, FAR[0], v[0]);
+            wf(&mut s, FAR[1], v[1]);
+        }
+        wr(&mut s, WHOLE, whole);
+        s.ctx.gpr[A0] = sext(kind);
+        let after = menu_check(&s)?;
+        let c = camera(1);
+        let far = rf(&s, FAR[usize::from(kind != 14)]);
+        prop_assert_eq!([0x134, 0x138, 0x13C, 0x140, 0x144].map(|o| rf(&after, c + o)), [if kind == 14 { 75.0 } else { 45.0 }, l[1].aspect, 100.0, 5.0, far]);
+        for i in 0..2 {
+            let want = if whole != 0 { [0, 0, 320, 240] } else { [8, 48, 312, 192] };
+            prop_assert_eq!([0x20, 0x24, 0x28, 0x2C].map(|o| word(&after, camera(i) + o)), want);
+        }
+    }
+}
+
+// ---- func_800865E8: the cameras at a scene's start ----
+
+const SWITCHES: u32 = 0x800D_697C;
+
+fn scene_check(s: &State) -> Result<State, TestCaseError> {
+    const F: u32 = 0x28;
+    let fr = SP_AT - F;
+    let mut w = s.clone();
+    saves(&mut w, s, F, &[(0x24, RA), (0x20, S1), (0x1C, S0)]);
+    for f in [imports::func_80011838 as RecompFn, imports::func_8000FE1C, imports::func_8000FE78, imports::func_8000FEF0, imports::func_80010040] {
+        call_c(&mut w, F, &[], f);
+    }
+    w.ctx.gpr[S1] = 4;
+    for i in 0..4 {
+        call_c(&mut w, F, &[(S0, i), (A0, i)], imports::func_800863C8);
+    }
+    w.ctx.gpr[S0] = 4;
+    let mode = |w: &mut State, i: u64, v: u64| call_c(w, F, &[(A0, i), (A1, v)], imports::func_8008635C);
+    let rect = |w: &mut State, i: u64, [x0, y0, x1, y1]: [u32; 4]| {
+        wr(w, fr + 0x10, y1);
+        call_c(w, F, &[(A0, i), (A1, sext(x0)), (A2, sext(y0)), (A3, sext(x1))], imports::func_800862D8);
+    };
+    mode(&mut w, 0, 1);
+    rect(&mut w, 0, [0, 0, 320, 240]);
+    rect(&mut w, 1, [8, 8, 312, 232]);
+    wr(&mut w, CURRENT, CAMERAS);
+    w.ctx.gpr[S0] = sext(CURRENT);
+    if word(&w, SWITCHES) >> 10 & 1 != 0 {
+        mode(&mut w, 1, 0);
+        rect(&mut w, 1, [8, 8, 312, 232]);
+    }
+    let v = word(&w, CAMERAS) & !1;
+    wr(&mut w, CAMERAS, v);
+    call_c(&mut w, F, &[], imports::func_8003E1D0);
+    wr(&mut w, 0x8014_88C0, 0x800A_6908);
+    wh(&mut w, 0x800D_9DB0, 0);
+    call_c(&mut w, F, &[(A0, 3), (A1, 2)], imports::func_80005B1C);
+    call_c(&mut w, F, &[(A0, 5), (A1, 0)], imports::func_80005B1C);
+    let after = run("func_800865E8", misc::func_800865E8, s)?;
+    same_memory(&after, &w)?;
+    Ok(after)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(192))]
+
+    /// Over any words, the switch on or off.
+    #[test]
+    fn func_800865E8(seed: u64, switches: u32, whole in prop_oneof![3 => Just(0u32), 1 => any::<u32>()]) {
+        let mut s = state(seed);
+        frame_words(&mut s, seed);
+        s.randomise_memory(seed ^ 1, CAMERAS, 0x5C0);
+        s.randomise_memory(seed ^ 2, 0x800D_5A00, 0x1000);
+        s.randomise_memory(seed ^ 3, 0x800A_4960, 0x40);
+        s.randomise_memory(seed ^ 4, 0x8009_B800, 0x80);
+        s.randomise_memory(seed ^ 5, 0x800D_9DA0, 0x20);
+        s.randomise_memory(seed ^ 6, 0x8014_88B0, 0x20);
+        s.randomise_memory(seed ^ 7, CURRENT, 4);
+        s.randomise_memory(seed ^ 8, 0x8009_A280, 0x20);
+        wh(&mut s, SCREEN, 320);
+        wh(&mut s, SCREEN + 2, 240);
+        wr(&mut s, WHOLE, whole);
+        wr(&mut s, SWITCHES, switches);
+        let after = scene_check(&s)?;
+        let rect = |i| [0x20, 0x24, 0x28, 0x2C].map(|o| word(&after, camera(i) + o));
+        prop_assert_eq!(word(&after, CURRENT), CAMERAS);
+        prop_assert_eq!(rect(0), [0, 0, 320, 240]);
+        prop_assert_eq!(rect(1), if whole != 0 { [0, 0, 320, 240] } else { [8, 8, 312, 232] });
+        prop_assert_eq!([word(&after, camera(0)) & 1, word(&after, camera(0) + 4)], [0, 1]);
+        prop_assert_eq!([word(&after, 0x8009_A290), word(&after, 0x8009_A28C)], [2, 0]);
+    }
+}
+
+// ---- func_800419B4: a view at the end of its swing ----
+
+const VIEW: u32 = 0x8036_0000;
+const POD: u32 = 0x8036_1000;
+const INFO: u32 = 0x8036_4000;
+const KIND: u32 = 0x8036_4100;
+
+fn swing_check(s: &State) -> Result<State, TestCaseError> {
+    const F: u32 = 0x18;
+    let o = s.ctx.gpr[A0] as u32;
+    let mut w = s.clone();
+    saves(&mut w, s, F, &[(0x14, RA), (0x18, A0)]);
+    wf(&mut w, o + 0x70, 8.0);
+    call_c(&mut w, F, &[(A0, sext(o))], imports::func_80041258);
+    call_c(&mut w, F, &[(A0, sext(o)), (A1, bits(1000.0))], imports::func_80040050);
+    let after = run("func_800419B4", misc::func_800419B4, s)?;
+    same_memory(&after, &w)?;
+    Ok(after)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(384))]
+
+    /// Every kind of pod or none, any timers.
+    #[test]
+    fn func_800419B4(seed: u64, pod in prop::bool::weighted(0.9), kind in 0u32..23, floats in prop::collection::vec(-60.0f32..60.0, 18), dt in 0.0f64..0.05, t in -2.0f32..2000.0, flags: u32) {
+        let mut s = state(seed);
+        frame_words(&mut s, seed);
+        s.randomise_memory(seed ^ 0x19B4, VIEW, 0x400);
+        for k in 0..16 {
+            wf(&mut s, POD + 0x20 + 4 * k, floats[k as usize]);
+        }
+        wf(&mut s, POD + 0x250, floats[16]);
+        wf(&mut s, POD + 0x19B4, floats[17]);
+        wr(&mut s, POD + 0x60, flags);
+        wr(&mut s, POD + 0x1E70, INFO);
+        wr(&mut s, INFO + 0x18, KIND);
+        wr(&mut s, KIND, kind);
+        s.rdram.mem().write_f64(misc::FRAME_TIME, dt);
+        wf(&mut s, 0x800A_4AD4, t);
+        wf(&mut s, 0x800A_6664, 1.0);
+        wr(&mut s, VIEW + 0xF4, if pod { POD } else { 0 });
+        s.ctx.gpr[A0] = sext(VIEW);
+        let after = swing_check(&s)?;
+        // At its end from the start, the pose kept.
+        prop_assert_eq!(rf(&after, VIEW + 0x70), if pod { (8.0 + dt) as f32 } else { 8.0 });
+    }
+}
+
+// ---- func_8004A5B4: a menu's figure under its camera ----
+
+const SLOT: u32 = 0x8011_A520;
+const SLOTS: u32 = 0x8030_2000;
+const FIGURE: u32 = 0x8030_2100;
+const CAMERA: u32 = 0x8011_8D60;
+const TARGET: u32 = 0x8011_8E50;
+/// About 10.08 (an ulp above the nearest float), in the code.
+const TILT: u32 = 0x4121_47B0;
+const SIZES: [u32; 2] = [0x800A_B0D4, 0x8011_A240];
+
+fn figure_check(s: &State) -> Result<State, TestCaseError> {
+    const F: u32 = 0x80;
+    let fr = SP_AT - F;
+    let at = |k: u32| sext(fr + k);
+    let mut w = s.clone();
+    saves(&mut w, s, F, &[(0x24, RA), (0x20, S0), (0x80, A0)]);
+    let n = word(s, word(s, SLOT));
+    if n != 0 {
+        w.ctx.gpr[S0] = sext(n);
+        let flags = |w: &mut State, v: i64, op: u32| {
+            wr(w, fr + 0x10, op);
+            call_c(w, F, &[(A0, sext(n)), (A1, 2), (A2, v as u64), (A3, 0x10)], imports::func_800181BC);
+        };
+        flags(&mut w, -4, 3);
+        call_c(&mut w, F, &[], imports::func_80028D60);
+        call_c(&mut w, F, &[(A0, at(0x38)), (A1, sext(TILT)), (A2, 0), (A3, bits(180.0))], imports::func_8001745C);
+        call_c(&mut w, F, &[(A0, at(0x2C)), (A1, sext(TARGET))], imports::func_80015288);
+        call_c(&mut w, F, &[(A0, at(0x68)), (A1, at(0x2C))], imports::func_80015288);
+        let size = bits(rf(&w, SIZES[0]) * rf(&w, SIZES[1]));
+        wr(&mut w, fr + 0x10, fr + 0x38);
+        call_c(&mut w, F, &[(A0, at(0x38)), (A1, size), (A2, size), (A3, size)], imports::func_80017918);
+        call_c(&mut w, F, &[(A0, sext(n)), (A1, at(0x38))], imports::func_80017BA8);
+        flags(&mut w, 3, 2);
+    }
+    let after = run("func_8004A5B4", misc::func_8004A5B4, s)?;
+    same_memory(&after, &w)?;
+    Ok(after)
+}
+
+fn put_figure(seed: u64, there: bool, eye: [f32; 3], target: [f32; 3], size: f32, by: Option<f32>) -> State {
+    let mut s = state(seed);
+    frame_words(&mut s, seed);
+    s.randomise_memory(seed ^ 0xA5B4, FIGURE, 0x100);
+    s.randomise_memory(seed ^ 0xA5B5, CAMERA, 0x40);
+    wr(&mut s, SLOT, SLOTS);
+    wr(&mut s, SLOTS, if there { FIGURE } else { 0 });
+    put3(&mut s, CAMERA + 0x30, eye);
+    put3(&mut s, TARGET, target);
+    wf(&mut s, SIZES[1], size);
+    if let Some(x) = by {
+        wf(&mut s, SIZES[0], x);
+    }
+    s
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(384))]
+
+    /// A figure or none, any camera, target and sizes.
+    #[test]
+    fn func_8004A5B4(seed: u64, there in prop::bool::weighted(0.9), eye in prop::array::uniform3(-100.0f32..100.0), target in prop::array::uniform3(-100.0f32..100.0), size in -10.0f32..10.0, by in prop_oneof![Just(None), (0.01f32..10.0).prop_map(Some)]) {
+        figure_check(&put_figure(seed, there, eye, target, size, by))?;
+    }
+}
+
+/// The matrix's size and place, and the flags.
+#[test]
+fn func_8004A5B4_known() {
+    let s = put_figure(4, true, [1.0, -20.0, 3.0], [5.0, 6.0, 7.0], 0.5, Some(6.0));
+    let after = figure_check(&s).unwrap();
+    let r = |k: u32| row(&after, FIGURE + 0x1C + 12 * k);
+    for k in 0..3 {
+        let l = r(k).into_iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!((l - 3.0).abs() < 1e-2, "{k}: {l}");
+    }
+    assert_eq!(r(3), [5.0, 6.0, 7.0]);
+    assert_eq!(word(&after, FIGURE + 4) & 3, 3);
+    assert_eq!(word(&figure_check(&put_figure(4, false, [1.0; 3], [2.0; 3], 0.5, None)).unwrap(), FIGURE + 4), word(&s, FIGURE + 4));
+}
+
+// ---- func_80084148: the nearest point of a mesh ----
+
+const LIST: u32 = 0x8030_0000;
+const VERTICES: [u32; 3] = [0x8030_1000, 0x8030_2000, 0x8030_3000];
+const MATRIX: u32 = 0x8030_4000;
+const BEST: u32 = 0x8030_4100;
+const POINT: u32 = 0x8030_4110;
+const NEAR: u32 = 0x8030_4120;
+const NORMAL: u32 = 0x8030_4130;
+const KEPT: u32 = 0x8030_4200;
+
+#[derive(Clone, Debug)]
+enum Command {
+    /// The vertices at one of the bases.
+    Vertices(usize),
+    /// One or two triangles: vertex numbers (twice them in the command).
+    One([u8; 3]),
+    Two([u8; 6]),
+    /// A cull command, or any other but those above and the end.
+    Cull(u32),
+    Other(u32, u32),
+}
+
+fn words(c: &Command, low: u32) -> [u32; 2] {
+    let b = |v: &[u8]| v.iter().fold(0u32, |a, &x| a << 8 | u32::from(x) * 2);
+    match c {
+        Command::Vertices(k) => [0x0100_0000 | low, VERTICES[*k]],
+        Command::One(v) => [0x0500_0000 | b(v), low],
+        Command::Two(v) => [0x0600_0000 | b(&v[..3]), b(&v[3..]) | low & 0xFF00_0000],
+        Command::Cull(v) => [0x0300_0000 | low, *v],
+        Command::Other(a, v) => [*a, *v],
+    }
+}
+
+fn command() -> BoxedStrategy<Command> {
+    let other = any::<(u32, u32)>().prop_map(|(a, v)| if matches!(a >> 24, 1 | 3 | 5 | 6 | 0xDF) { Command::Other(a & 0x00FF_FFFF | 0xE700_0000, v) } else { Command::Other(a, v) });
+    prop_oneof![
+        2 => (0usize..3).prop_map(Command::Vertices),
+        4 => prop::array::uniform3(0u8..32).prop_map(Command::One),
+        4 => prop::array::uniform6(0u8..32).prop_map(Command::Two),
+        1 => any::<u32>().prop_map(Command::Cull),
+        1 => other,
+    ]
+    .boxed()
+}
+
+/// The state after, and the triangles in order.
+fn mesh_model(s: &State) -> (State, Vec<[u32; 3]>) {
+    const F: u32 = 0xA0;
+    let fr = SP_AT - F;
+    let mut w = s.clone();
+    let mut seen = vec![];
+    saves(&mut w, s, F, &[(0x28, S0), (0x2C, S1), (0x30, S2), (0x34, S3), (0x38, S4), (0x3C, S5), (0x40, S6), (0x44, S7), (0x48, FP), (0x4C, RA), (0xA8, A2), (0xAC, A3)]);
+    wr(&mut w, fr + 0x80, 0);
+    let list = s.ctx.gpr[A0] as u32;
+    let mat = s.ctx.gpr[A1];
+    if list == 0 {
+        return (w, seen);
+    }
+    let args = [A2, A3].map(|r| s.ctx.gpr[r] as u32);
+    let outs = [0x10, 0x14].map(|k| word(s, SP_AT + k));
+    for (r, v) in [(S4, fr + 0x58), (S6, outs[0]), (S7, outs[1])] {
+        w.ctx.gpr[r] = sext(v);
+    }
+    w.ctx.gpr[FP] = mat;
+    let mut base = word(s, fr + 0x9C);
+    let mut at = list;
+    loop {
+        let [a, b] = [word(s, at), word(s, at + 4)];
+        wr(&mut w, fr + 0x58, a);
+        wr(&mut w, fr + 0x5C, b);
+        w.ctx.gpr[S3] = sext(base);
+        w.ctx.gpr[S5] = sext(at);
+        let three = |v: u32| [v >> 16 & 0xFF, v >> 8 & 0xFF, v & 0xFF];
+        let mut triangle = |w: &mut State, v: [u32; 3]| {
+            let v = v.map(|x| base + 8 * x);
+            for (k, x) in [args[0], args[1], outs[0], outs[1]].into_iter().enumerate() {
+                wr(w, fr + 0x10 + 4 * k as u32, x);
+            }
+            call_c(w, F, &[(A0, sext(v[0])), (A1, sext(v[1])), (A2, sext(v[2])), (A3, mat)], imports::func_80083EFC);
+            seen.push(v);
+        };
+        match a >> 24 {
+            1 => base = b,
+            5 => triangle(&mut w, three(a)),
+            6 => {
+                // (Held as the bytes times 4.)
+                for (r, v) in [S0, S1, S2].into_iter().zip(three(b)) {
+                    w.ctx.gpr[r] = u64::from(4 * v);
+                }
+                triangle(&mut w, three(a));
+                triangle(&mut w, three(b));
+            }
+            0xDF => break,
+            _ => {}
+        }
+        at += 8;
+    }
+    wr(&mut w, fr + 0x80, 1);
+    wr(&mut w, fr + 0x9C, base);
+    (w, seen)
+}
+
+fn mesh_check(s: &State) -> Result<(State, Vec<[u32; 3]>), TestCaseError> {
+    let (want, seen) = mesh_model(s);
+    let after = run("func_80084148", misc::func_80084148, s)?;
+    same_memory(&after, &want)?;
+    Ok((after, seen))
+}
+
+fn put_mesh(seed: u64, list: &[Command], mat: [f32; 12], p: [f32; 3], best: f32, count: i32, first: usize) -> State {
+    let mut s = state(seed);
+    frame_words(&mut s, seed);
+    for k in 0..16 {
+        // (The callee's inverse, should there be none.)
+        wf(&mut s, SP_AT - 0x180 + 0x38 + 4 * k, k as f32);
+    }
+    for (k, v) in VERTICES.into_iter().enumerate() {
+        s.randomise_memory(seed ^ k as u64, v, 0x200);
+        // Small coordinates, spread.
+        for i in 0..32 {
+            for j in 0..3 {
+                let x = (word(&s, v + 0x10 * i + 4 * (j / 2)) >> (16 * (j % 2))) as i16 / 128;
+                wh(&mut s, v + 0x10 * i + 2 * j, x as u16);
+            }
+        }
+    }
+    let mut at = LIST;
+    for (k, c) in list.iter().enumerate() {
+        for v in words(c, (seed as u32).rotate_left(k as u32) & 0x00FF_FFFF) {
+            wr(&mut s, at, v);
+            at += 4;
+        }
+    }
+    wr(&mut s, at, 0xDF00_0000 | seed as u32 & 0x00FF_FFFF);
+    wr(&mut s, at + 4, seed as u32);
+    for k in 0..4u32 {
+        put3(&mut s, MATRIX + 0x10 * k, [0, 1, 2].map(|j| mat[3 * k as usize + j]));
+        wf(&mut s, MATRIX + 0x10 * k + 0xC, if k == 3 { 1.0 } else { 0.0 });
+    }
+    put3(&mut s, POINT, p);
+    wf(&mut s, BEST, best);
+    wr(&mut s, 0x800A_6898, count as u32);
+    wr(&mut s, 0x8012_0D9C, KEPT);
+    s.randomise_memory(seed ^ 0x4148, 0x8012_0DA0, 0x20);
+    for (r, v) in [(A0, LIST), (A1, MATRIX), (A2, BEST), (A3, POINT)] {
+        s.ctx.gpr[r] = sext(v);
+    }
+    wr(&mut s, SP_AT + 0x10, NEAR);
+    wr(&mut s, SP_AT + 0x14, NORMAL);
+    // What the frame holds before the first vertices.
+    wr(&mut s, SP_AT - 0xA0 + 0x9C, VERTICES[first]);
+    s
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(768))]
+
+    /// Lists of up to 12 commands of every kind; none.
+    #[test]
+    fn func_80084148(seed: u64, list in prop::collection::vec(command(), 0..12), none in prop::bool::weighted(0.05), part in prop::array::uniform9(prop_oneof![4 => -1.0f32..1.0, 1 => Just(0.0f32), 1 => Just(1.0f32)]), move_ in prop::array::uniform3(-100.0f32..100.0),
+                     p in prop::array::uniform3(-200.0f32..200.0), best in prop_oneof![1 => 0.0f32..1.0e5, 2 => Just(1.0e30f32)], count in prop_oneof![3 => 0i32..8, 1 => Just(-1i32)], first in 0usize..3) {
+        let mat = std::array::from_fn(|k| if k < 9 { part[k] } else { move_[k - 9] });
+        let mut s = put_mesh(seed, &list, mat, p, best, count, first);
+        if none {
+            s.ctx.gpr[A0] = 0;
+        }
+        mesh_check(&s)?;
+    }
+}
+
+/// The triangles taken, by hand; the first ones from what the frame held.
+#[test]
+fn func_80084148_order() {
+    use Command::*;
+    let list = [One([0, 1, 2]), Vertices(1), Cull(7), Two([3, 4, 5, 6, 7, 8]), Other(0xFF00_0000, 1), Vertices(0), One([31, 0, 9])];
+    let s = put_mesh(3, &list, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [0.0; 3], 1.0e30, 0, 2);
+    let (after, seen) = mesh_check(&s).unwrap();
+    let at = |b: usize, v: [u32; 3]| v.map(|k| VERTICES[b] + 0x10 * k);
+    assert_eq!(seen, [at(2, [0, 1, 2]), at(1, [3, 4, 5]), at(1, [6, 7, 8]), at(0, [31, 0, 9])]);
+    assert!(rf(&after, BEST) < 1.0e30);
+}
+
+/// Vertex numbers from 64 on: bytes from 0x80 on are unsigned.
+#[test]
+fn func_80084148_high() {
+    use Command::*;
+    let at = |v: [u32; 3]| v.map(|k| VERTICES[1] + 0x10 * k);
+    for (command, want) in [(One([64, 65, 66]), vec![at([64, 65, 66])]), (Two([67, 68, 69, 70, 71, 72]), vec![at([67, 68, 69]), at([70, 71, 72])])] {
+        let list = [Vertices(1), command];
+        let mut s = put_mesh(5, &list, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [0.0; 3], 1.0e30, 0, 2);
+        for a in (0..0x100).step_by(4) {
+            let v = word(&s, VERTICES[1] + a);
+            wr(&mut s, VERTICES[1] + 0x400 + a, v);
+        }
+        let (after, seen) = mesh_check(&s).unwrap();
+        assert_eq!(seen, want);
+        assert!(rf(&after, BEST) < 1.0e30);
+    }
+}

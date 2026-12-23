@@ -680,7 +680,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8004110C,func_8004110C,ours,0,,rust_verified,unit_diff,high,"copy +0x20..+0x5C to +0x224.., +0x108..+0x144 to +0x264..; [o+0x7C] = a1 (game::misc)"
 0x80041214,func_80041214,ours,1,,rust_verified,unit_diff,high,"8004110C(o, v) for v = [o+0x80] in 1, 2, else [o+0x7C] = v (game::misc)"
 0x80041258,func_80041258,ours,4,,rust_verified,unit_diff,high,"the camera swinging round its pod (guess): five legs of a swing by time, headings mixed as plain numbers (game::misc)"
-0x800419B4,func_800419B4,ours,5,,recomp,,,
+0x800419B4,func_800419B4,ours,5,,rust_verified,unit_diff,high,a view at the end of its swing (guess) (game::misc)
 0x800419EC,func_800419EC,ours,4,,rust_verified,unit_diff,high,"the view camera's closing steps (guess): swing, ride and end, then its matrices (game::misc)"
 0x80041D14,func_80041D14,ours,4,,rust_verified,unit_diff,high,the cockpit's camera (guess): a place in the pod's own matrix by its kind and state (game::misc)
 0x80041F40,func_80041F40,ours,4,,rust_verified,unit_diff,high,a view's camera behind its pod (guess) (game::misc)
@@ -691,7 +691,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800438BC,func_800438BC,ours,8,,recomp,,,
 0x80043B6C,func_80043B6C,ours,9,,recomp,,,
 0x80043CD0,func_80043CD0,ours,6,,recomp,,,
-0x800441E0,func_800441E0,ours,5,,recomp,,,
+0x800441E0,func_800441E0,ours,5,,rust_verified,unit_diff,high,the camera of a menu's picture (guess) (game::misc)
 0x800442E4,func_800442E4,ours,5,,rust_verified,unit_diff,high,"the two cameras set up (guess): rectangles, field of view, sprites cleared (game::misc)"
 0x80044370,func_80044370,ours,17,,recomp,,,
 0x80044414,func_80044414,ours,18,,recomp,,,
@@ -730,7 +730,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800494D0,func_800494D0,ours,5,,recomp,,,
 0x80049C14,func_80049C14,ours,4,,rust_verified,unit_diff,high,a track's hologram (guess) (game::misc)
 0x8004A36C,func_8004A36C,ours,5,,recomp,,,
-0x8004A5B4,func_8004A5B4,ours,5,,recomp,,,
+0x8004A5B4,func_8004A5B4,ours,5,,rust_verified,unit_diff,high,a menu's figure under its camera (guess) (game::misc)
 0x8004A6A4,func_8004A6A4,ours,19,,recomp,,,
 0x8004A780,func_8004A780,ours,2,,rust_verified,unit_diff,high,clear bits 0-1 of every listed object's node flags (game::misc)
 0x8004A7F8,func_8004A7F8,ours,2,,rust_verified,unit_diff,high,"set bits 0-1 of o's two nodes' flags, camera mode 5 to 0 (game::misc)"
@@ -793,7 +793,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80053220,func_80053220,ours,1,,rust_verified,unit_diff,high,menu buttons pressed by the selected pad (game::misc)
 0x80053300,func_80053300,ours,2,,rust_verified,unit_diff,high,[o+0x124] cycles 0..4 or 4..7 on button 0x40 (game::misc)
 0x8005337C,func_8005337C,ours,25,,recomp,,,
-0x80053AD4,func_80053AD4,ours,5,,recomp,,,
+0x80053AD4,func_80053AD4,ours,5,,rust_verified,unit_diff,high,six markers ahead of a pod (guess) (game::misc)
 0x80053C08,func_80053C08,ours,20,,recomp,,,
 0x80054048,func_80054048,ours,21,,recomp,,,
 0x800547EC,func_800547EC,ours,8,,recomp,,,
@@ -830,7 +830,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8005F31C,func_8005F31C,ours,0,,rust_verified,unit_diff,high,"if p: [p+0x18] = v, [p+0x14]++ (game::misc)"
 0x8005F33C,func_8005F33C,ours,5,,recomp,,,
 0x8005F4D8,func_8005F4D8,ours,19,,recomp,,,
-0x8005F948,func_8005F948,ours,5,,recomp,,,
+0x8005F948,func_8005F948,ours,5,,rust_verified,unit_diff,high,a follower at its spline's start (guess) (game::misc)
 0x8005F9CC,func_8005F9CC,ours,19,,recomp,,,
 0x8005FA38,func_8005FA38,ours,5,,recomp,,,
 0x80060030,func_80060030,ours,2,,rust_verified,unit_diff,high,default light (game::render)
@@ -1008,7 +1008,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8007F22C,func_8007F22C,ours,0,,rust_verified,unit_diff,high,"*out = 0, returns 0 (game::misc)"
 0x8007F23C,func_8007F23C,ours,0,,rust_verified,unit_diff,high,"*out = 0, returns 0 (game::misc)"
 0x8007F24C,func_8007F24C,ours,4,,rust_verified,unit_diff,high,a spline walker moved to where a point is across from it (game::misc)
-0x8007F430,func_8007F430,ours,5,,recomp,,,
+0x8007F430,func_8007F430,ours,5,,rust_verified,unit_diff,high,a trackside place's distance (guess) (game::misc)
 0x8007F560,func_8007F560,ours,15,,recomp,,,
 0x8007F914,func_8007F914,ours,5,,recomp,,,
 0x8007FD98,func_8007FD98,ours,6,,recomp,,,
@@ -1019,7 +1019,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8008035C,func_8008035C,ours,1,,rust_verified,unit_diff,high,"spline walker value b * [w + 8] + a, capped at 1 (or [0x800ADC5C]) (game::misc)"
 0x80080408,func_80080408,ours,1,,rust_verified,unit_diff,high,table word at 0x8011DCF8 + 4 (trunc(10 [w + 8]) + 10 i) (game::misc)
 0x80080498,func_80080498,ours,4,,rust_verified,unit_diff,high,"a pod's walker moved along the spline to the pod, with the time since the line (guess) (game::misc)"
-0x800807E0,func_800807E0,ours,5,,recomp,,,
+0x800807E0,func_800807E0,ours,5,,rust_verified,unit_diff,high,a pod on a new part of the track (guess) (game::misc)
 0x800808E0,func_800808E0,ours,4,,rust_verified,unit_diff,high,a pod's way from its spline (game::misc)
 0x80080A1C,func_80080A1C,ours,2,,rust_verified,unit_diff,high,"lap progress step: progress, timer, wrap/backward tests on ROM thresholds, result (guess) (game::misc)"
 0x80080BEC,func_80080BEC,ours,6,,recomp,,,
@@ -1063,7 +1063,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800834F0,func_800834F0,ours,2,,rust_verified,unit_diff,high,"tube geometry under a node tree: sine table once, groups recurse, 0x3064 nodes get thin or 27-vertex tube vertices and display list (game::render)"
 0x80083D80,func_80083D80,ours,1,,rust_verified,unit_diff,high,a tree's first box in world space (self; QUIRK: the global matrix keeps failed subtrees' transforms) (game::misc)
 0x80083EFC,func_80083EFC,ours,4,,rust_verified,unit_diff,high,the nearest point of a mesh triangle kept if nearer (game::misc)
-0x80084148,func_80084148,ours,5,,recomp,,,
+0x80084148,func_80084148,ours,5,,rust_verified,unit_diff,high,the nearest point of a mesh (guess) (game::misc)
 0x80084324,func_80084324,ours,6,,recomp,,,
 0x800844C8,func_800844C8,ours,1,,rust_verified,unit_diff,high,"the last key below 20 of a node's weights, -1 past the child count (game::misc)"
 0x800845A0,func_800845A0,ours,7,,recomp,,,
@@ -1085,7 +1085,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800862D8,func_800862D8,ours,4,,rust_verified,unit_diff,high,"a camera's rectangle, viewport and perspective (guess) (game::misc)"
 0x8008635C,func_8008635C,ours,0,,rust_verified,unit_diff,high,"record i at 0x80120DF0 (0x170 bytes): bit 0 by v >= 0, +4 = v (game::misc)"
 0x800863C8,func_800863C8,ours,4,,rust_verified,unit_diff,high,a camera's defaults (game::misc)
-0x800865E8,func_800865E8,ours,5,,recomp,,,
+0x800865E8,func_800865E8,ours,5,,rust_verified,unit_diff,high,the cameras at a scene's start (guess) (game::misc)
 0x80086730,func_80086730,ours,1,,rust_verified,unit_diff,high,"set a camera record's parameters (positive ones), then +0x154 (game::misc)"
 0x8008681C,func_8008681C,ours,0,math,rust_verified,unit_diff,high,rigid transform inverse with y and z swapped (game::math)
 0x80086930,func_80086930,ours,4,,rust_verified,unit_diff,high,"a camera made the current view (guess): viewport, perspective, its matrix times the inverse, perspective norm (game::misc)"
@@ -1095,7 +1095,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80086CC8,func_80086CC8,ours,0,,rust_verified,unit_diff,high,three halfwords at 0x801488B8 (game::misc)
 0x80086CE0,func_80086CE0,ours,8,,recomp,,,
 0x80086EB4,func_80086EB4,ours,2,,rust_verified,unit_diff,high,"camera record viewport G_MOVEMEM, scissor scaled by screen size (doubles), PERSPNORM, projection (game::misc)"
-0x80087080,func_80087080,ours,5,,recomp,,,
+0x80087080,func_80087080,ours,5,,rust_verified,unit_diff,high,a camera's view begun (guess) (game::misc)
 0x800870D0,func_800870D0,ours,8,,recomp,,,
 0x80087198,func_80087198,ours,11,,recomp,,,
 0x80087754,func_80087754,ours,1,,rust_verified,unit_diff,high,[p + 0x168] = v for the four camera records (game::misc)

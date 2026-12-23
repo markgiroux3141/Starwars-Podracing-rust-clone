@@ -26,6 +26,8 @@ while args and args[0] in ('--jobs', '--log'):
     else:
         log = args[1]
     args = args[2:]
+if log:
+    os.makedirs(log, exist_ok=True)
 args = args or ['--workspace']
 
 t0 = time.time()

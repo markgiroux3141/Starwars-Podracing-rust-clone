@@ -360,6 +360,26 @@ Every ready depth-3 game function, `0x80000E94..0x80085FB0`, plus the depth-2 on
 - **Equivalent mutants seen again and again**: `ra` reloads (a call doesn't change it in the generated C), `lbu`/`lb` before a test against zero, `slt`/`sltu` on 0..255, argument registers the previous callee leaves alone, the order of a subtraction that is only squared and then overwritten.
 - **A `cherry-pick` conflict resolved by a script duplicated a function** and was committed, because the commit wasn't chained on the check. Rebuild the file from main plus the branch's exact new blocks, and compare the line delta with the branch's.
 
+### Depth 4, session 16 (`collide`, `misc`, `render`, `spline`)
+Every ready depth-4 game function and `func_8007C074`, `0x80001864..0x80086930`: 52 functions in 27 test files `depth4_*.rs`. Purposes marked **guess** come from shape only; the doc comments have the details.
+- **Cameras and views** (`depth4_80040CE8`, `80041258`, `800419EC`, `80041D14`, `80041F40`): a view's settings and timer, the camera swinging round its pod, the closing steps, the cockpit, and `func_80041F40`, the camera behind its pod (reach and height eased, looser while the pod is loose, rolled with it).
+- **Pods** (all **guess**): `func_80067AB4` the lean, `80068AAC` an engine's heat, `8006A3EC` a hit, `8006FA08` the pitch, `800745AC`/`800747E4` air brakes and spinning parts, `80076180` the fire of the two engines, `800784F8` the engines placed and lit (energy ties, burners, dust, cables), `80079824` the flaps and spinning parts of each of the 23 kinds (now a table, `FLAPS`).
+- **Splines**: `func_8007F24C` a walker moved to a point, `80080498` a pod's walker moved to the pod with the time since the line, `800808E0` the way from the line, `80080DB4` the places near a point.
+- **Triggers**: `func_8007B9E4`, `8007BE68` ended by kind, `8007C074` a time step, `8007DED8` set up from a node tree.
+- **Drawing and the rest**: `render::func_800374C4` a model's parts, `func_8000A330` a class of sprite records, `8000FA2C` the HUD's target markers, `80048A50` the hangar's lamps, `80049C14` a track's hologram, `80065074` a stream of puffs.
+- **Uninitialised words used** (QUIRK): `func_8000A330`, `8002AFFC`, `800419EC`, `8007DED8`.
+- **Other quirks**: `func_800374C4` assigns the second texture offset instead of comparing it. `func_80040CE8` tests bit 21 for nothing. The "random sign" of `8002AFFC` and `800511B0` is 3.0 for the highest random numbers. `80041258` mixes headings as plain numbers. `8000630C` converts its old time from an integer. `80065074`'s fade jumps at a phase edge. `80049C14`'s box for an empty node tree is inside out. `80076180` puts both glows' matrices at `p + 0xA50`. `80079824` works out the flaps' sides from the player's sticks and then overwrites them with the turn.
+- **Domains**: `func_80080DB4` takes point 1 to have one way whenever a track kind is set. The C checks `func_80079824`'s unused sticks for NaN, so they are in its domain.
+
+### Testing depth 4 (session 16)
+- **A register written on one path only is the usual first divergence**: `v1` after the last of four cables, a double's high word left by a comparison. `compare` names it in one run, so ports can be written compactly and corrected from there.
+- **Try ports in a copy of the workspace** when mutant batches are queued: `mutswitch.py` copies the repo's sources at each batch's start, so they must compile at that moment.
+- **Fused multiply-adds before a truncation do have separators**: `trunc(60 r + 170)` differs for some random numbers near an integer; the test finds them and runs the generator backwards for its state (`func_80049C14_fused`).
+- **Constants that are equal in the ROM hide each other** (`func_80048A50`'s two frame rates): tests that write their own values must make them differ.
+- `mutswitch.py` takes tuple parameters, return values and nested list types now. `stage_ports.py` doesn't stage the callees that only a port's helper functions name: add those by hand.
+- **A callee that finds nothing to do hides its arguments**: the dust of `func_800784F8` left no trace until the test had a pool with free "Toss" elements (bit 8 of the halfword `+6` set means free, and the pool needs a callback).
+- **Check that a spline's walk ends before calling the C on it**: a walker that moves by itself (speed times frame time) as much as a step a frame never gets there.
+
 ### Module layout (session 8)
 `game::misc` was split by subsystem (pure moves; `functions.csv` notes name each function's module): `pools` (the registry at `[0x800A2170]`), `render` (display-list writers, render modes, lights, `framebuffers_init`, the RSP task), `save` (save block copies, crc32 table, racer list, track selection), `spline` (walker and point helpers), `channels` (`0x800DB8A0`); `heap_level_of` went to `heap`, `model_load_stats` to `loader`. `misc` keeps what is still unknown, by address. New ports go in the subsystem's module (`register_ports.py MODULE`). Session 9 added `input` (controller pads). Session 10 added `collide` (the collision query at `0x800AE8B0..0x800AE974`, a **guess** at the subsystem; `misc::TRACKED` and `func_8000097C` stay in `misc`). The 3x4 matrix stack (`0x80112EA0`) is still in `misc`, beside its session-7 push/pop. Sessions 11 and 12 added no module; session 11's constants: `input::BUTTON_WORDS`, `channels::CURRENT`/`ENTRIES` (not `misc::ENTRIES`, a different array), `misc::MTX43_STACK`/`MTX43_DEPTH`, `render::DL2_HEAD`.
 
@@ -933,15 +953,17 @@ Findings from sp00nznet/racer we can use as facts (addresses, not code):
 - Final checks on main (both full runs), then ask before pushing.
 - Finish `s15-wtI`'s group; depth 3 (about 24 ready game functions); the callers of the queue functions that are now ready via the doubles (`next-function` shows them "via doubles").
 
-### 2026-10-27/28 and 2026-12-22 — Session 16
+### 2026-10-27/28 and 2026-12-22/23 — Session 16
 
 **Done**
-- `verify-rom` passed. The game's **depth 3** is done, `0x80000E94..0x80085FB0` (Facts: "Depth 3, session 16"), in 15 commits with the leftover depth-2 functions: from 762 to **829/1374 verified**. No ready game function of depth 3 or less is left except `func_8007C074`.
+- `verify-rom` passed. The game's **depth 3** is done, `0x80000E94..0x80085FB0` (Facts: "Depth 3, session 16"), in 15 commits with the leftover depth-2 functions: from 762 to **829/1374 verified**. No ready game function of depth 3 or less is left.
+- **Depth 4** is done too, `0x80001864..0x80086930`, with `func_8007C074` (Facts: "Depth 4, session 16"), in 3 commits: from 829 to **881/1374**.
+- **Depth 5** is begun: ten functions, **891/1374**.
 - Session 15's leftovers: `s15-wtI` merged at the start; its missing final runs are covered by the ones below.
 - The last two worker branches, `s16-wtK` and `s16-wtL`, are cherry-picked into main (6a6bc2b, f835972).
 - **Tools**: `run_tests.py` and `mutswitch.py` (Facts: "Testing depth 3").
-- **Mutants**: 10262 over the session, 9833 caught, 429 argued equivalent (per group in the commit messages). None is left open.
-- **Tests**: both full runs passed on 14531d1: plain 1053 passed, 0 failed (152 binaries, 1627 s); the difftests against the translated drafts 995 passed, 0 failed (140 binaries, 1500 s).
+- **Mutants**: 20699 over the session, 19737 caught, 959 argued equivalent (per group in the commit messages), 3 not reached: `func_80080498`'s time cleared again at an open spline's end needs a turn within one step, and two read a segment id of `func_8007F430`/`800807E0` unsigned (negative ids are outside the domain).
+- **Tests**: both full runs passed with depth 4 and the first ten of depth 5: plain 1186 passed, 0 failed (181 binaries, 2073 s); the difftests against the translated drafts 1128 passed, 0 failed (169 binaries, 2013 s). Before, on 14531d1: plain 1053 passed, 0 failed (152 binaries, 1627 s); the difftests against the translated drafts 995 passed, 0 failed (140 binaries, 1500 s).
 
 **Surprises**
 - Three commits recorded no mutant results (654964b, bdae412, 6a6bc2b); they were run this time. They showed two real gaps in the tests, both closed, and no fault in the ports: the part-fitting swap landing on the selection word it re-reads, and an unseeded random draw leaving the tick count's high word in `a1`.
@@ -953,12 +975,13 @@ Findings from sp00nznet/racer we can use as facts (addresses, not code):
 - `func_8007C074` was held back since session 15 for "a decision on FCR31 flags" that had been made in session 10: it is the plain unsigned-conversion idiom, and ten functions already port it with `fpu::to_unsigned_s`/`_d` (Facts: "FPU control register").
 
 **In progress / not done**
-- `func_8007C074`: not ported, not blocked.
+- Depth 5: the next groups are drafted, not yet in the repo.
+- main is ahead of origin/main (the depth-4 commits); push only when the user says so.
 - Branches `s16-wtK`, `s16-wtL`, `s16-wtM` and their worktree entries removed (contents compared with main first).
 
 **What is left, and the suggested order** (counted from the direct calls in `generated/`, below the OS range)
-- 369 of 1096 game functions are left, but **60% of the game's code by size** (330 KB of 552 KB): the big ones come last.
-1. **156 functions (125 KB) need only what is verified now or gets verified on the way.** Depth 4 upward, `func_8007C074` first; the eight depth-4 ones without floats next (`8000D818`, `80017D18`, `800374C4`, `8003E9D0`, `80041058`, `8007B9E4`, `8007DED8`, `800862D8`).
+- 307 of 1096 game functions are left, but **more than half of the game's code by size** (289 KB of 552 KB): the big ones come last.
+1. **94 functions (about 80 KB) need only what is verified now or gets verified on the way.** Depth 5 upward.
 2. **75 more (60 KB) wait only for OS functions.** 101 unported OS functions (28 KB) are reached from game code. Port the pure ones; contract doubles for hardware and threads, which the platform layer replaces (Facts: "The OS boundary").
 3. **138 (145 KB) sit in or behind three call loops**, where no function comes first: the audio service (`800073A4`, `8002E124`, `8002E548`, `8002E6E0`; it alone holds back 125 others), `80037C8C`/`80037E9C`/`80038388`, and `80006790`/`80006848`. Port each loop as one group, each function tested with the others as C. The user approved this exception to "no port before its callees are verified" on 2026-12-22, for these loops only.
 - Alongside from step 1: emulator RDRAM snapshots (SPEC Phase 4, option B). Every port so far is verified alone, none in a running game. The user will make them (title screen, race start, mid-race) when asked, and needs step-by-step instructions; they stay out of the repo.

@@ -18,6 +18,7 @@ recomp_imports! {
     func_80001E80, // ray against triangle
     func_8000550C, // matrix stack reset
     func_800059A8, // matrix stack top
+    func_80005B1C, // a setting by its number
     func_80005B80, // object table clear
     func_80005BB8, // object start
     func_80005CAC, // key fraction
@@ -81,10 +82,15 @@ recomp_imports! {
     func_8000F0DC, // HUD marker fading by counter and centre distance, eight satellites
     func_8000F5A0, // depth probes
     func_8000FD74, // 2x8 table entry
+    func_8000FE1C, // what is drawn reset
+    func_8000FE78, // what is drawn reset
     func_8000FEAC, // marker word and triple
+    func_8000FEF0, // what is drawn reset
     func_8000FF54, // light triple k
+    func_80010040, // what is drawn reset
     func_8001004C, // decode a handle
     func_800116E8, // listed records off
+    func_80011838, // what is drawn reset
     func_80011940, // comp_decompress
     func_80011CDC, // rom_read
     func_80011D60, // rom_read_small
@@ -175,6 +181,7 @@ recomp_imports! {
     func_800183A8, // [o + 4] (second)
     func_80018450, // empty (two arguments)
     func_8001F464, // bit 1 of [0x80113688]
+    func_80028D60, // a camera turned to its target
     func_80029A3C, // profile record reset
     func_80029C24, // part prices and affordability
     func_8002D4C4, // menu sound by id
@@ -244,6 +251,7 @@ recomp_imports! {
     func_8003ABA0, // spline walker step
     func_8003AE64, // advance a spline walker
     func_8003B02C, // a spline walker's frame as a matrix
+    func_8003B184, // the frame a little further along the spline
     func_8003B250, // start a spline walker
     func_8003B300, // four screen words
     func_8003B324, // rotated screen quad
@@ -254,6 +262,7 @@ recomp_imports! {
     func_8003D488, // [0x800A48D4] = v & 0xFFFF
     func_8003D4F4, // draw a sprite
     func_8003E0A0, // texture scroll
+    func_8003E1D0, // three words cleared
     func_8003E2B0, // message line (guess)
     func_8003E59C, // draw the listed marks
     func_8003E870, // draw the first queued string list
@@ -276,6 +285,7 @@ recomp_imports! {
     func_80040CE8, // view settings from the pod's surface (guess)
     func_8004110C, // save a pose
     func_80041214, // save a pose by [o+0x80]
+    func_80041258, // a view's swing round its pod
     func_8004E034, // cosine ease
     func_8004E488, // mask bits set/clear
     func_8004FE30, // choose slot
@@ -330,7 +340,14 @@ recomp_imports! {
     func_8007DED8, // set up a node tree's triggers and grid masks (guess)
     func_8007EE40, // getter [0x800A6700]
     func_8007EE4C, // a walker made on a spline
+    func_8007EE98, // a walker set to a segment
+    func_8007F22C, // a cleared output
+    func_8007F23C, // a cleared output
+    func_8007F24C, // a walker moved to a point
+    func_80080350, // zero
     func_8008035C, // spline walker value
+    func_80080408, // the track's part at a walker
+    func_80080498, // a pod's walker moved to the pod
     func_800811DC, // 64-bit tick count
     func_80081530, // n bytes equal
     func_80081700, // 1 - r / (r + a)
@@ -354,16 +371,20 @@ recomp_imports! {
     func_800833B4, // set a tree's weights (self)
     func_800834F0, // tube geometry under a node tree (self-recursive)
     func_80083D80, // first box in world space (self)
+    func_80083EFC, // the nearest point of a triangle
     func_80085F78, // camera record +0x154
     func_80085FB0, // perspective matrix (guess)
     func_80086178, // viewport from a rectangle
     func_800862D8, // camera rectangle, viewport, perspective (guess)
     func_8008635C, // camera mode (guess)
+    func_800863C8, // a camera's defaults
     func_80086730, // set a camera record's parameters
     func_8008681C, // rigid inverse
+    func_80086930, // a camera's matrices
     func_80086A20, // light from floats
     func_80086B8C, // a light's second light from floats
     func_80086CC8, // three halfwords at 0x801488B8
+    func_80086EB4, // a camera's commands
     func_80087814, // queue a screen rectangle
     func_80087E80, // osRecvMesg (difftest::mq double)
     func_80087FC0, // alHeapDBAlloc
