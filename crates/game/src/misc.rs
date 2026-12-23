@@ -1175,6 +1175,91 @@ pub unsafe extern "C" fn func_80007CE4(rdram: *mut u8, ctx: *mut RecompContext) 
     g[V0] = lw(&mem, g[V0], -0x5CD4);
 }
 
+/// `func_80007D44(k, i)` (**guess**: a bank of sounds loaded once): the bank
+/// `i` of the kinds 0 and 1 (one for each of 23, **guess** the racers' voices),
+/// or for another `k` the common bank `k`. With its slot `[S]` 0 its bytes, from
+/// `[P]` to `[P + 4]` of the ROM, are read to a block of the heap
+/// ([`func_8002FEE4`](crate::heap::func_8002FEE4); 16 more, for the next multiple
+/// of 16), made ready with its samples at `[T]`
+/// ([`func_80089384`](crate::libultra::func_80089384)), and its first bank,
+/// `[bytes + 4]`, goes to the slot. Nothing if the heap is full.
+///
+/// `P`, `T`, `S` are `0x8009A3A8 + 8i`, `0x8009A460 + 4i`, `0x8009A32C + 4i` for
+/// kind 0; `0x8009A4BC + 8i`, `0x8009A574 + 4i` and the same slot for kind 1;
+/// `0x8009A5D0 + 8k`, `0x8009A688 + 4k`, `0x8009A388 + 4k` for others.
+///
+/// QUIRK: the kinds 0 and 1 share their slots, so one hides the other.
+///
+/// Frame (`sp - 0x48`): `s0`, `ra` at `+0x18`, `+0x1C`, restored; the size, the
+/// block, the samples and the slot at `+0x24`, `+0x28`, `+0x2C`, `+0x38`. Leaves
+/// the scratch registers as the C does.
+///
+/// Domain: the callees'; indices within the tables.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80007D44(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x48i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x1C, g[RA]);
+    sw(m, sp, 0x18, g[S0]);
+    // The registers: the samples, 8 times the index, the pairs, the slots.
+    let (index, [samples, pairs, slots], [t, eight, p, s]) = match g[A0] {
+        0 => (g[A1], [0x8009_A460, 0x8009_A3A8, 0x8009_A32C], [T9, T7, T8, T6]),
+        1 => (g[A1], [0x8009_A574, 0x8009_A4BC, 0x8009_A32C], [T4, T2, T3, T1]),
+        k => (k, [0x8009_A688, 0x8009_A5D0, 0x8009_A388], [T8, T6, T7, T5]),
+    };
+    if g[A0] != 0 {
+        g[AT] = 1;
+    }
+    g[V0] = sll(index, 2);
+    g[t] = lw(m, addu(li(samples), g[V0]), 0);
+    g[eight] = sll(index, 3);
+    g[p] = li(pairs);
+    g[s] = li(slots);
+    g[V1] = addu(g[eight], g[p]);
+    g[T0] = addu(g[V0], g[s]);
+    g[S0] = lw(m, g[V1], 0);
+    g[A2] = lw(m, g[V1], 4);
+    sw(m, sp, 0x2C, g[t]);
+    let slot = g[T0];
+    g[T9] = lw(m, slot, 0);
+    g[V0] = subu(g[A2], g[S0]);
+    if g[T9] == 0 {
+        g[A0] = addu(g[V0], 0x10);
+        sw(m, sp, 0x24, g[V0]);
+        sw(m, sp, 0x38, slot);
+        call(imports::func_8002FEE4, m, ctx);
+        let g = &mut ctx.gpr;
+        g[T0] = slot;
+        if g[V0] != 0 {
+            g[A3] = addu(g[V0], 0xF);
+            g[AT] = (-0x10i64) as u64;
+            g[A1] = g[A3] & g[AT];
+            let block = g[A1];
+            sw(m, sp, 0x28, block);
+            g[A0] = g[S0];
+            g[A2] = lw(m, sp, 0x24);
+            call(imports::func_80011D60, m, ctx); // rom_read_small(start -> block)
+            let g = &mut ctx.gpr;
+            (g[A0], g[A1]) = (lw(m, sp, 0x28), lw(m, sp, 0x2C));
+            call(imports::func_80089384, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A3] = lw(m, sp, 0x28);
+            g[T0] = slot;
+            g[T2] = lw(m, g[A3], 4);
+            sw(m, slot, 0, g[T2]);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x1C);
+    g[S0] = lw(m, sp, 0x18);
+    g[SP] = addu(sp, 0x48);
+}
+
 /// `func_80007F5C(handle)` (a handle's length, **guess**: a sound's
 /// duration): with `o` = [`func_80007CE4`]`(handle)`, `f0 = 0.0` if `o` is
 /// 0, else `f0 = f32(n) * K` with `n = [[[[o + 0xC] + 4j + 0x10] + 8] +
@@ -2492,6 +2577,154 @@ pub unsafe extern "C" fn func_800092B0(rdram: *mut u8, ctx: *mut RecompContext) 
 /// [`func_8000955C`] (test, set, clear). How many there are isn't known.
 pub const FLAG_WORDS: u32 = 0x800D_2140;
 
+/// `func_800092EC(kind, i, index)` (**guess**: a voice says something): nothing
+/// if there are pods (elements in the pool `"Test"`,
+/// [`func_8003F7B8`](crate::pools::func_8003F7B8)) but no players
+/// ([`func_80051FF4`]). Else the voice's bank is loaded ([`func_80007D44`]`(kind, i)`)
+/// and, unless it is speaking ([`func_80009134`]), its sound `h`
+/// ([`func_80008F6C`]) if there is one and it isn't one of the last three
+/// ([`func_800092B0`]) becomes the latest ([`func_80009278`]), is played
+/// ([`func_80008B14`]`(h, 7, 0.25, 1.0, 0)`) and its time set
+/// ([`func_800091B0`]`(kind, i, h, index)`).
+///
+/// Frame (`sp - 0x28`): `ra` at `+0x1C`, restored; 0 at `+0x10`, `h` at `+0x24`; the
+/// arguments in their home slots. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800092EC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    let sp = g[SP];
+    for (off, r) in [(0x28, A0), (0x1C, RA), (0x2C, A1), (0x30, A2)] {
+        sw(m, sp, off, g[r]);
+    }
+    voice(m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x1C);
+    g[SP] = addu(sp, 0x28);
+}
+
+/// The body of [`func_800092EC`], its arguments in their home slots.
+unsafe fn voice(m: &mut Mem, ctx: &mut RecompContext) {
+    let sp = ctx.gpr[SP];
+    pod_call(m, ctx, imports::func_8003F7B8, &[li(0x5465_7374)]);
+    if (ctx.gpr[V0] as i64) > 0 {
+        call(imports::func_80051FF4, m, ctx);
+        if ctx.gpr[V0] == 0 {
+            return;
+        }
+    }
+    let [kind, i, index] = [0x28, 0x2C, 0x30].map(|off| lw(m, sp, off));
+    pod_call(m, ctx, imports::func_80007D44, &[kind, i]);
+    pod_call(m, ctx, imports::func_80009134, &[kind, i]);
+    ctx.gpr[A0] = kind;
+    if ctx.gpr[V0] != 0 {
+        return;
+    }
+    pod_call(m, ctx, imports::func_80008F6C, &[kind, i, index]);
+    let g = &mut ctx.gpr;
+    let h = g[V0];
+    (g[AT], g[A0]) = (u64::MAX, h);
+    if h == u64::MAX {
+        return;
+    }
+    sw(m, sp, 0x24, h);
+    call(imports::func_800092B0, m, ctx);
+    if ctx.gpr[V0] != 0 {
+        return;
+    }
+    let h = lw(m, sp, 0x24);
+    pod_call(m, ctx, imports::func_80009278, &[h]);
+    sw(m, sp, 0x10, 0);
+    pod_call(m, ctx, imports::func_80008B14, &[h, 7, li(0x3E80_0000), li(0x3F80_0000)]);
+    pod_call(m, ctx, imports::func_800091B0, &[kind, i, h, index]);
+}
+
+/// `func_800093B0(kind, i, x0, .., x4)` (**guess**: a voice says one of five things;
+/// `x2` to `x4` are stack arguments): of the indices there are sounds for
+/// ([`func_80008F6C`] isn't -1) one drawn at random is said ([`func_800092EC`]);
+/// nothing without any.
+///
+/// QUIRK: of `n` things the draw is one of `n + 1` (`(n + 1)` times a random part of 1,
+/// cut), then taken modulo `n`: the first comes up twice as often.
+///
+/// Frame (`sp - 0x68`): `s0`, `s1`, `ra` at `+0x14`..`+0x1C`, restored; the list at
+/// `+0x30`, five words; `kind`, `i` and `x1` in their home slots. Meanwhile `s1 = n`,
+/// `s0` = the list's next place. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800093B0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    const SAVED: [(i32, usize); 3] = [(0x1C, RA), (0x18, S1), (0x14, S0)];
+    g[SP] = addu(g[SP], (-0x68i64) as u64);
+    let sp = g[SP];
+    let list = addu(sp, 0x30);
+    for (off, r) in SAVED.into_iter().chain([(0x68, A0), (0x6C, A1), (0x74, A3)]) {
+        sw(m, sp, off, g[r]);
+    }
+    let (kind, i) = (lw(m, sp, 0x68), lw(m, sp, 0x6C));
+    g[S1] = 0;
+    sw(m, list, 0, g[A2]);
+    for k in 1..=5 {
+        call(imports::func_80008F6C, m, ctx);
+        let g = &mut ctx.gpr;
+        g[AT] = u64::MAX;
+        if g[V0] != g[AT] {
+            g[S1] = addu(g[S1], 1);
+        }
+        if k == 5 {
+            break;
+        }
+        // The next is written over one there is no sound for.
+        let at = sll(g[S1], 2);
+        g[S0] = addu(at, list);
+        if k == 1 {
+            (g[T6], g[T7]) = (at, list);
+        }
+        g[A2] = lw(m, sp, 0x70 + 4 * k);
+        sw(m, g[S0], 0, g[A2]);
+        (g[A0], g[A1]) = (kind, i);
+    }
+    if ctx.gpr[S1] != 0 {
+        call(imports::func_80082BE0, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        let n = g[S1];
+        f[4].set_u32l(g[V0] as u32);
+        f[8].set_fl(2_147_483_648.0);
+        f[6].set_fl(fpu::cvt_s_w(f[4].u32l(), fpu::NEAREST));
+        g[T8] = addu(n, 1);
+        f[16].set_u32l(g[T8] as u32);
+        f[18].set_fl(fpu::cvt_s_w(f[16].u32l(), fpu::NEAREST));
+        f[10].set_fl(f[6].fl() / f[8].fl());
+        f[4].set_fl(f[10].fl() * f[18].fl());
+        f[6].set_u32l(fpu::trunc_w_s(f[4].fl()));
+        g[V1] = s32(f[6].u32l());
+        // (The random number is never negative.)
+        let drawn = if (g[V1] as i64) < 0 { 0 } else { g[V1] };
+        g[AT] = li(0x8000_0000);
+        g[A3] = drawn % n;
+        g[T0] = sll(g[A3], 2);
+        g[A2] = lw(m, addu(list, g[T0]), 0);
+        (g[A0], g[A1]) = (kind, i);
+        call(imports::func_800092EC, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x68);
+}
+
 /// `func_80009524(k, bits)`: `FLAG_WORDS[k] & bits`. QUIRK: `k` is unbounded.
 ///
 /// Leaves `t6 = 4k` and `t7` = the word.
@@ -2550,6 +2783,118 @@ pub unsafe extern "C" fn func_8000955C(rdram: *mut u8, ctx: *mut RecompContext) 
     g[T9] = !g[A1];
     g[T0] = g[T8] & g[T9];
     sw(m, g[V0], 0, g[T0]);
+}
+
+/// `func_80009580()` (**guess**: the voices, each frame): with a positive float
+/// `[0x800D7740]` ([`func_8002F060`]) nothing is to be said next ([`SAID_NEXT`] =
+/// -1). The times the voices still speak, 8 floats from `0x8009AD10` and 23 from
+/// `0x8009AD30`, those not negative, go down by the frame's (the double
+/// `0x80120BF0`); at the first to come to 0 what is to be said next is said
+/// ([`func_800092EC`]) and forgotten.
+///
+/// QUIRK: a time of 0 goes on below it once.
+///
+/// Frame (`sp - 0x40`): `f20` at `+0x18`, `s0`..`s6`, `ra` at `+0x20`..`+0x3C`,
+/// restored. Meanwhile `s0` = the time's address, `s1`, `s4`, `s5` the three words of
+/// [`SAID_NEXT`], `s2 = -1`, `s3 = 0x80120BF0`, `s6` = the list's end, `f20 = 0`. Leaves
+/// the scratch registers as the C does.
+///
+/// Domain: the callees'; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80009580(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    const SAVED: [(i32, usize); 8] = [(0x3C, RA), (0x38, S6), (0x34, S5), (0x30, S4), (0x2C, S3), (0x28, S2), (0x24, S1), (0x20, S0)];
+    g[SP] = addu(g[SP], (-0x40i64) as u64);
+    let sp = g[SP];
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    sd(m, sp, 0x18, f[20].u64);
+    call(imports::func_8002F060, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[20].set_fl(0.0);
+    if f[0].fl() > 0.0 {
+        sw(m, li(SAID_NEXT), 0, u64::MAX);
+    }
+    (g[S1], g[S2], g[S3]) = (li(SAID_NEXT), u64::MAX, li(0x8012_0BF0));
+    (g[S4], g[S5]) = (li(SAID_NEXT + 4), li(SAID_NEXT + 8));
+    for (first, end, regs) in [(0x8009_AD10, 0x8009_AD30, [4, 6, 8, 10, 16]), (0x8009_AD30, 0x8009_AD8C, [18, 4, 6, 8, 10])] {
+        ctx.gpr[S6] = li(end);
+        for a in (first..end).step_by(4) {
+            ctx.gpr[S0] = li(a);
+            voice_time(m, ctx, regs);
+            if end == 0x8009_AD30 {
+                ctx.gpr[AT] = u64::from(a + 4 < end);
+            }
+        }
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[20].u64 = ld(m, sp, 0x18);
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x40);
+}
+
+/// One time of [`func_80009580`] goes down; `regs` hold it, the frame's, the rest, the
+/// rest as a float, that as read back.
+unsafe fn voice_time(m: &mut Mem, ctx: &mut RecompContext, regs: [usize; 5]) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let [time, step, rest, cut, read] = regs;
+    f[0].set_u32l(lw(m, g[S0], 0) as u32);
+    if f[0].fl() < f[20].fl() {
+        return;
+    }
+    f[step].u64 = ld(m, g[S3], 0);
+    f[time].set_d(f64::from(f[0].fl()));
+    f[rest].set_d(f[time].d() - f[step].d());
+    f[cut].set_fl(fpu::cvt_s_d(f[rest].d(), fpu::NEAREST));
+    sw(m, g[S0], 0, u64::from(f[cut].u32l()));
+    f[read].set_u32l(f[cut].u32l());
+    if f[read].fl() <= f[20].fl() {
+        g[A2] = lw(m, g[S1], 0);
+        if g[A2] != g[S2] {
+            (g[A0], g[A1]) = (lw(m, g[S4], 0), lw(m, g[S5], 0));
+            call(imports::func_800092EC, m, ctx);
+            sw(m, ctx.gpr[S1], 0, u64::MAX);
+        }
+    }
+}
+
+/// `func_80009704(kind, i, index, kind2, i2, index2)` (**guess**: a voice says
+/// something and another answers; the last two are stack arguments): the first at
+/// once ([`func_800092EC`]), the second kept in [`SAID_NEXT`] for
+/// [`func_80009580`], when a voice falls silent.
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`, restored; `kind2` in its home slot. Leaves
+/// `at = 0x800A0000`, `t6`..`t8` = the second's three words, and the callee's
+/// registers.
+///
+/// Domain: the callee's.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80009704(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x14, g[RA]);
+    sw(m, sp, 0x24, g[A3]);
+    call(imports::func_800092EC, m, ctx);
+    let g = &mut ctx.gpr;
+    for (r, from, to) in [(T6, 0x24, 4), (T7, 0x28, 8), (T8, 0x2C, 0)] {
+        g[r] = lw(m, sp, from);
+        sw(m, li(SAID_NEXT), to, g[r]);
+    }
+    g[AT] = li(0x800A_0000);
+    g[RA] = lw(m, sp, 0x14);
+    g[SP] = addu(sp, 0x18);
 }
 
 /// `func_80009744(mode, k)` (set a mode's parameters, **guess**): by
@@ -5344,9 +5689,9 @@ pub unsafe extern "C" fn func_8000B98C(rdram: *mut u8, ctx: *mut RecompContext) 
         // f14 = d_2, f8 = f16 = d_1: e_2 if 0 <= d_2 and not d_1 < d_2,
         // else e_1 if 0 <= d_1 (both paths test that last), else identity.
         if !(ctx.fpr[14].fl() < ctx.fpr[0].fl()) {
-            let nearer = ctx.fpr[8].fl() < ctx.fpr[14].fl();
+            let farther = ctx.fpr[8].fl() < ctx.fpr[14].fl();
             g[T7] = lw(m, g[SP], 0x30);
-            if !nearer {
+            if !farther {
                 let (lo, _) = multu(g[T7], g[A3]);
                 g[T6] = lw(m, g[A2], 0);
                 g[A0] = lw(m, g[SP], 0x40);
@@ -5454,6 +5799,329 @@ pub unsafe extern "C" fn func_8000BB78(rdram: *mut u8, ctx: *mut RecompContext) 
     g[S2] = lw(m, g[SP], 0x1C);
     g[S3] = lw(m, g[SP], 0x20);
     g[SP] = addu(g[SP], 0x28);
+}
+
+/// `func_8000BC10()` (**guess**: the cameras' places, each frame). Each of the 32
+/// entries of [`ENTRIES`] (0x7C bytes) loses bit 1 of its flags `[e]`; the
+/// entries `[r + 4]` (0 to 31) of the camera records in use (bit 0 of `[r]`,
+/// [`func_80017F28`]) get it. Then each entry in use (its kind, the halfword `[e +
+/// 4]`, not 0) with bit 0 or 1 is brought up to date ([`place_entry`]); and each
+/// camera record in use gets its entry's matrix ([`func_80017FD0`]), or with the
+/// entry -1 goes on with its travel ([`func_8000B318`]). The place and angles of
+/// the last record go to the vectors `0x800D6960`, `0x800D696C` ([`func_80017F64`]).
+/// The word `[0x8009B79C]` is 1 once a record got a matrix.
+///
+/// QUIRK: the code for no camera records (the selected entry for the current
+/// camera) can't run: [`func_80017F20`] is always 4.
+///
+/// Frame (`sp - 0x148`): `f20`, `f22`, `f24` at `+0x18`..`+0x28`, `s0`..`s7`, `ra` at
+/// `+0x34`..`+0x54`, restored; the target's matrix at `+0x78`, a turn or the
+/// matrix for a record at `+0xB8`, a pose at `+0xF8`, the target's place at
+/// `+0x11C`, the entry's turn and way at `+0x128`, `+0x134`. Leaves the scratch
+/// registers as the C does.
+///
+/// Domain: the callees'; the entries, what they point to and the records in
+/// RDRAM; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8000BC10(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    const SAVED: [(i32, usize); 9] = [(0x54, RA), (0x34, S0), (0x38, S1), (0x3C, S2), (0x40, S3), (0x44, S4), (0x48, S5), (0x4C, S6), (0x50, S7)];
+    g[SP] = addu(g[SP], (-0x148i64) as u64);
+    let sp = g[SP];
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    for (off, r) in [(0x18, 20), (0x20, 22), (0x28, 24)] {
+        sd(m, sp, off, f[r].u64);
+    }
+    (g[S5], g[S6], g[V1]) = (li(ENTRIES), 0x7C, (-3i64) as u64);
+    for i in 0..0x20 {
+        let e = camera_entry(m, i);
+        (g[T6], g[T7]) = (lw(m, li(ENTRIES), 0), i * 0x7C);
+        g[T8] = lw(m, e, 0);
+        g[T9] = g[T8] & !2;
+        sw(m, e, 0, g[T9]);
+    }
+    g[T0] = 0x20_0000;
+    (ctx.gpr[S2], ctx.gpr[S3]) = (0, 0);
+    call(imports::func_80017F20, m, ctx);
+    let mut k = 0;
+    while (k as i64) < ctx.gpr[V0] as i64 {
+        let of = record_entry(m, ctx, k, T2);
+        if let Some(i @ 0..=0x1F) = of.map(|i| i as i64) {
+            let g = &mut ctx.gpr;
+            let e = camera_entry(m, i as u64);
+            (g[T3], g[T4]) = (lw(m, li(ENTRIES), 0), i as u64 * 0x7C);
+            g[T5] = lw(m, e, 0);
+            g[T6] = g[T5] | 2;
+            sw(m, e, 0, g[T6]);
+        }
+        k += 1;
+        ctx.gpr[S2] = k;
+        ctx.gpr[T7] = sll(k, 16);
+        call(imports::func_80017F20, m, ctx);
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[24].set_d(40.0);
+    f[22].set_d(1.0);
+    f[20].set_fl(0.0);
+    (g[S7], g[S4]) = (addu(sp, 0xB8), 1);
+    for i in 0..0x20 {
+        let e = camera_entry(m, i);
+        let g = &mut ctx.gpr;
+        (g[S2], g[S0]) = (i, e);
+        (g[T0], g[T9]) = (lw(m, li(ENTRIES), 0), i * 0x7C);
+        g[T1] = lh(m, e, 4);
+        if g[T1] != 0 {
+            let v = lw(m, e, 0);
+            (g[T2], g[T3]) = (v & 1, v & 2);
+            if v & 3 != 0 {
+                place_entry(m, ctx);
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    (g[S2], g[T4]) = (0x20, 0x20_0000);
+    call(imports::func_80017F20, m, ctx);
+    if ctx.gpr[V0] != 0 {
+        (ctx.gpr[S0], ctx.gpr[S1]) = (li(0x800A_0000), 0);
+        call(imports::func_80017F20, m, ctx);
+        ctx.gpr[S2] = li(0x800A_0000);
+        let mut k = 0;
+        while (k as i64) < ctx.gpr[V0] as i64 {
+            ctx.gpr[S2] = li(0x8009_B79C);
+            if let Some(i) = record_entry(m, ctx, k, T9) {
+                record_placed(m, ctx, i);
+            }
+            k += 1;
+            ctx.gpr[S1] = k;
+            call(imports::func_80017F20, m, ctx);
+            ctx.gpr[AT] = u64::from((k as i64) < ctx.gpr[V0] as i64);
+        }
+    } else {
+        let i = lw(m, li(SELECTED), 0);
+        ctx.gpr[S3] = lw(m, li(0x800A_68B4), 0);
+        record_placed(m, ctx, i);
+    }
+    let g = &mut ctx.gpr;
+    g[A0] = g[S3];
+    if g[S3] != 0 {
+        (g[A1], g[A2]) = (li(0x800D_6960), li(0x800D_696C));
+        call(imports::func_80017F64, m, ctx);
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    for (off, r) in [(0x18, 20), (0x20, 22), (0x28, 24)] {
+        f[r].u64 = ld(m, sp, off);
+    }
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x148);
+}
+
+/// The entry `i` of [`ENTRIES`].
+fn camera_entry(m: &Mem, i: u64) -> u64 {
+    addu(lw(m, li(ENTRIES), 0), sll(subu(sll(i, 5), i), 2))
+}
+
+/// The camera record `k` in [`func_8000BC10`], in `s3`: its entry `[r + 4]` if it is
+/// in use (bit 0 of `[r]`, left in the register `used`).
+unsafe fn record_entry(m: &mut Mem, ctx: &mut RecompContext, k: u64, used: usize) -> Option<u64> {
+    ctx.gpr[A0] = k;
+    call(imports::func_80017F28, m, ctx);
+    let r = ctx.gpr[V0];
+    ctx.gpr[S3] = r;
+    if r == 0 {
+        return None;
+    }
+    ctx.gpr[A0] = r;
+    call(imports::func_80017EE4, m, ctx);
+    ctx.gpr[S0] = ctx.gpr[V0];
+    ctx.gpr[A0] = r;
+    call(imports::func_80017EF4, m, ctx);
+    let g = &mut ctx.gpr;
+    g[used] = g[V0] & 1;
+    (g[used] != 0).then_some(g[S0])
+}
+
+/// The registers the compiler takes in turn for a matrix' 16 words: going to
+/// the entry or the target, and coming from the entry.
+const TO_ENTRY: [usize; 6] = [4, 6, 8, 10, 16, 18];
+const FROM_ENTRY: [usize; 6] = [18, 6, 10, 4, 8, 16];
+
+/// `v` in `t0`..`t9`: the pointer the C loads again for each of a matrix' words.
+fn all_temporaries(ctx: &mut RecompContext, v: u64) {
+    for r in [T0, T1, T2, T3, T4, T5, T6, T7, T8, T9] {
+        ctx.gpr[r] = v;
+    }
+}
+
+/// The 16 words at `from` to `to`, each loaded just before its store, in the
+/// registers `turn` from its `first` on.
+unsafe fn sixteen(m: &mut Mem, ctx: &mut RecompContext, from: u64, to: u64, turn: [usize; 6], first: usize) {
+    for k in 0..16 {
+        let r = turn[(first + k) % 6];
+        ctx.fpr[r].set_u32l(lw(m, from, 4 * k as i32) as u32);
+        sw(m, to, 4 * k as i32, u64::from(ctx.fpr[r].u32l()));
+    }
+}
+
+/// The matrix of the entry `i` for the camera record `s3` of [`func_8000BC10`], or
+/// its travel for -1.
+unsafe fn record_placed(m: &mut Mem, ctx: &mut RecompContext, i: u64) {
+    let g = &mut ctx.gpr;
+    let (sp, record) = (g[SP], g[S3]);
+    g[AT] = u64::MAX;
+    if i == u64::MAX {
+        g[A0] = record;
+        call(imports::func_8000B318, m, ctx);
+        return;
+    }
+    let placed = li(0x8009_B79C);
+    g[T0] = lw(m, placed, 0);
+    if g[T0] == 0 {
+        sw(m, placed, 0, 1);
+    }
+    let e = camera_entry(m, i);
+    g[T1] = lw(m, li(ENTRIES), 0);
+    g[T2] = subu(e, g[T1]);
+    sixteen(m, ctx, addu(e, 0x14), addu(sp, 0xB8), FROM_ENTRY, 5);
+    if record != 0 {
+        (ctx.gpr[A0], ctx.gpr[A1]) = (record, addu(sp, 0xB8));
+        call(imports::func_80017FD0, m, ctx);
+    }
+}
+
+/// The entry `e` (in `s0`) of [`func_8000BC10`] brought up to date: its matrix `M =
+/// e + 0x14` from its place `p = [e + 8]` by the halfword `[e + 6]`: a matrix
+/// copied for 0, one of six floats (a place and angles) for 1
+/// ([`func_800174B8`](crate::math::func_800174B8)), else a node's
+/// ([`func_8000B254`]). It moves by the vector `e + 0x54` in its own axes
+/// ([`func_80016BF4`](crate::math::func_80016BF4)) and turns by the angles `e +
+/// 0x60` ([`func_80015C30`](crate::math::func_80015C30)), each unless all 0. For the
+/// kinds 2 to 4 it looks at its target ([`target_place`], [`func_80082624`] with its
+/// own roll); the kind 3 gives the angles or the matrix back to `p` (nothing if a
+/// node).
+unsafe fn place_entry(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    let (sp, e) = (g[SP], g[S0]);
+    let mat = addu(e, 0x14);
+    g[A0] = lh(m, e, 6);
+    let way = g[A0];
+    match way {
+        0 => {
+            g[V0] = lw(m, e, 8);
+            let from = g[V0];
+            sixteen(m, ctx, from, mat, TO_ENTRY, 0);
+        }
+        1 => {
+            (g[A0], g[A1], g[A2]) = (mat, lw(m, e, 8), mat);
+            call(imports::func_800174B8, m, ctx);
+        }
+        _ => {
+            (g[A1], g[A2]) = (lw(m, e, 8), mat);
+            call(imports::func_8000B254, m, ctx);
+        }
+    }
+    let float = |m: &Mem, a: u64, off: i32| f32::from_bits(lw(m, a, off) as u32);
+    let taken = |m: &mut Mem, off: i32, to: i32| {
+        for k in [0, 4, 8] {
+            let v = lw(m, e, off + k);
+            sw(m, sp, to + k, v);
+        }
+        [0, 4, 8].map(|k| float(m, sp, to + k))
+    };
+    if taken(m, 0x54, 0x134).iter().any(|&x| x != 0.0) {
+        let g = &mut ctx.gpr;
+        (g[A0], g[A1], g[A2]) = (addu(sp, 0x134), addu(sp, 0x134), mat);
+        call(imports::func_80016BF4, m, ctx);
+        for k in [0, 4, 8] {
+            let x = float(m, e, 0x44 + k) + float(m, sp, 0x134 + k);
+            sw(m, e, 0x44 + k, u64::from(x.to_bits()));
+        }
+    }
+    ctx.gpr[S1] = mat;
+    if taken(m, 0x60, 0x128).iter().any(|&x| x != 0.0) {
+        let g = &mut ctx.gpr;
+        (g[A0], g[A1], g[A2], g[A3]) = (addu(sp, 0xB8), lw(m, sp, 0x128), lw(m, sp, 0x12C), lw(m, sp, 0x130));
+        call(imports::func_8001745C, m, ctx);
+        (ctx.gpr[A0], ctx.gpr[A1]) = (mat, addu(sp, 0xB8));
+        call(imports::func_80015C30, m, ctx);
+    }
+    if !(2..=4).contains(&(lh(m, e, 4) as i64)) {
+        return;
+    }
+    (ctx.gpr[A0], ctx.gpr[A1]) = (mat, addu(sp, 0xF8));
+    call(imports::func_80016F0C, m, ctx);
+    target_place(m, ctx);
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1], g[A2], g[A3]) = (addu(e, 0x44), addu(sp, 0x11C), mat, addu(sp, 0xF8));
+    let roll = lw(m, sp, 0x10C);
+    sw(m, sp, 0x10, roll);
+    call(imports::func_80082624, m, ctx);
+    if lh(m, e, 4) == 3 {
+        let p = lw(m, e, 8);
+        match lh(m, e, 6) {
+            0 => {
+                all_temporaries(ctx, p);
+                sixteen(m, ctx, mat, p, FROM_ENTRY, 0);
+            }
+            1 => {
+                (ctx.gpr[T1], ctx.gpr[T2], ctx.gpr[T3]) = (p, p, p);
+                for k in [0, 4, 8] {
+                    let v = lw(m, sp, 0x104 + k);
+                    sw(m, p, 0xC + k, v);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Where the entry `e` (in `s0`) of [`func_8000BC10`] looks, at `sp + 0x11C`: the
+/// vector `e + 0x6C` from its target `t = [e + 0x10]`, by the halfword `[e + 0xC]`: a
+/// place for 1, else a matrix' place (`t` itself for 0, else a node's:
+/// [`func_8000B254`]), and for the kind 4 further along the matrix' second row
+/// `(x, y, z)` by `1 + 40 |z|` times it (in double).
+unsafe fn target_place(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    let (sp, e) = (g[SP], g[S0]);
+    let float = |m: &Mem, a: u64, off: i32| f32::from_bits(lw(m, a, off) as u32);
+    let (way, target) = (lh(m, e, 0xC), lw(m, e, 0x10));
+    g[A0] = way;
+    let from = match way {
+        1 => target,
+        0 => {
+            all_temporaries(ctx, target);
+            sixteen(m, ctx, target, addu(sp, 0x78), TO_ENTRY, 4);
+            addu(sp, 0xA8)
+        }
+        _ => {
+            (g[A1], g[A2]) = (target, addu(sp, 0x78));
+            call(imports::func_8000B254, m, ctx);
+            addu(sp, 0xA8)
+        }
+    };
+    if way == 1 {
+        (ctx.gpr[T5], ctx.gpr[T6]) = (target, target);
+    } else {
+        ctx.gpr[T3] = lh(m, e, 4);
+    }
+    let mut at = [0, 4, 8].map(|k| float(m, e, 0x6C + k) + float(m, from, k));
+    if way != 1 && lh(m, e, 4) == 4 {
+        let row = [0x88, 0x8C, 0x90].map(|off| float(m, sp, off));
+        let far = 1.0 + 40.0 * f64::from(if row[2] < 0.0 { -row[2] } else { row[2] });
+        for (x, d) in at.iter_mut().zip(row) {
+            *x = fpu::cvt_s_d(f64::from(d) * far + f64::from(*x), fpu::NEAREST);
+        }
+    }
+    for (k, x) in [0, 4, 8].into_iter().zip(at) {
+        sw(m, sp, 0x11C + k, u64::from(x.to_bits()));
+    }
 }
 
 /// `func_8000C530`: returns at once.
@@ -13171,6 +13839,1590 @@ pub unsafe extern "C" fn func_80018470(rdram: *mut u8, ctx: *mut RecompContext) 
     sw(&mut mem, g[AT], 0x21AC, g[T6]);
 }
 
+/// `func_80018480(l, a, sized, x, y, z, low, sway, left, right)` (**guess**: a
+/// pod shown whole outside the race: its engines, cockpit, shadows, fires and
+/// cables placed and shown): `l` is a pod's node list, `a` the matrix it stands
+/// at, `x`, `y`, `z` its size (floats), `low` the ground's height (a float),
+/// `sway` whether it hovers, `left`, `right` how strong its engines burn
+/// (floats). Nothing for a null `l`. With `k = [l + 0xF0]` the pod's kind and
+/// `R` the 0x6C bytes at `0x800A5CA0 + 0x6C k` (places in the model):
+/// 1. [`pod_waves`] with `sway`;
+/// 2. with `sized`, `x`, `y`, `z` times the kind's `[0x800A31FC + 0x34 k]`, 1
+///    unless that is within `[0x800A9AE8]..=5`;
+/// 3. the weights `0x800A2358` for the tree `l[0x14]`, `0x800A2368` for `l[4]`,
+///    `l[8]`, `l[0xC]`, `l[0x10]` ([`func_800833B4`]); bit 0 of the word `+0x10`
+///    set in `l[0xF8]`, `l[8]`, `l[0x10]`;
+/// 4. `A` (`sp + 0x1C8`) = `a` with its rows scaled by the size; the node `l[0]`
+///    set to its first form ([`func_80017D48`]) and shown;
+/// 5. with the test switches bit 7 of `[0x8009B7D8]` and bit 10 of
+///    `[0x800D76F4]`, [`pod_simple`] and nothing more;
+/// 6. [`pod_side`] for each engine, [`pod_middle`] for the cockpit;
+/// 7. the fires: [`func_80076180`]`(0, l, left, right)`; the nodes `l[0x18]` to
+///    `l[0x34]` hidden;
+/// 8. the counter `[0x800A21AC]`, if above 0, less one; [`pod_cable`] for
+///    `l[0x28]`..`l[0x34]`, and at 4 [`func_80029494`];
+/// 9. the node `l[0xEC]` hidden, but shown with the switches bit 7 of
+///    `[0x8009B7D8]` and bit 12 of `[0x800D76F4]`.
+///
+/// Frame (`sp - 0x250`): `ra` at `+0x24`, restored; the arguments in their home
+/// slots, the size anew; waves at `+0x164` and `+0x184`, `l[0]` at `+0x1A8`, the
+/// node at hand at `+0x1AC`, a place at `+0x1B0` and `+0x1BC`, `A`, the part's
+/// matrix `B` at `+0x208`, `k` at `+0x248`. Leaves the scratch registers as the
+/// C does.
+///
+/// Domain: the callees'; `l` canonical, its nodes 0 or in RDRAM, a cable's ends
+/// (`l[0x14]` and the engine) there; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80018480(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x250i64) as u64);
+    let sp = g[SP];
+    for (off, r) in [(0x24, RA), (0x250, A0), (0x254, A1), (0x258, A2), (0x25C, A3)] {
+        sw(m, sp, off, g[r]);
+    }
+    if g[A0] != 0 {
+        pod_shown(m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x24);
+    g[SP] = addu(sp, 0x250);
+}
+
+/// `f` with the integer arguments `args` for [`func_80018480`].
+unsafe fn pod_call(m: &mut Mem, ctx: &mut RecompContext, f: crate::recomp::RecompFn, args: &[u64]) {
+    for (r, v) in [A0, A1, A2, A3].into_iter().zip(args) {
+        ctx.gpr[r] = *v;
+    }
+    call(f, m, ctx);
+}
+
+/// The node `n` of [`func_80018480`], if there, shown or hidden, the C's `op`
+/// in the register `r`.
+unsafe fn pod_node(m: &mut Mem, ctx: &mut RecompContext, n: u64, on: bool, r: usize) {
+    ctx.gpr[A0] = n;
+    if n != 0 {
+        ctx.gpr[r] = if on { 2 } else { 3 };
+        node_shown(m, ctx, on);
+    } else {
+        ctx.gpr[A1] = 2;
+        ctx.gpr[A2] = if on { 3 } else { (-4i64) as u64 };
+        ctx.gpr[A3] = 0x10;
+    }
+}
+
+/// The matrix `sp + off` of [`func_80018480`] scaled in place
+/// ([`func_80017918`]).
+unsafe fn pod_scale(m: &mut Mem, ctx: &mut RecompContext, off: i32, [x, y, z]: [u64; 3]) {
+    let at = addu(ctx.gpr[SP], off as u64);
+    sw(m, ctx.gpr[SP], 0x10, at);
+    pod_call(m, ctx, imports::func_80017918, &[at, x, y, z]);
+}
+
+/// Steps 2 to 9 of [`func_80018480`].
+unsafe fn pod_shown(m: &mut Mem, ctx: &mut RecompContext) {
+    let sp = ctx.gpr[SP];
+    let at = |off: i32| addu(sp, off as u64);
+    let l = lw(m, sp, 0x250);
+    let kind = lw(m, l, 0xF0);
+    sw(m, sp, 0x248, kind);
+    if lw(m, sp, 0x26C) != 0 {
+        pod_waves(m, ctx);
+        ctx.gpr[AT] = 8;
+    }
+    if lw(m, sp, 0x258) != 0 {
+        let row = addu(li(0x800A_0000), s32((kind as u32).wrapping_mul(0x34)));
+        ctx.gpr[T1] = kind;
+        let f = &mut ctx.fpr;
+        f[16].set_u32l(lw(m, sp, 0x25C) as u32);
+        f[0].set_u32l(lw(m, row, 0x31FC) as u32);
+        f[10].u64 = ld(m, li(0x800A_9AE8), 0);
+        f[6].set_d(f64::from(f[0].fl()));
+        let small = f[6].d() < f[10].d();
+        if !small {
+            f[8].set_fl(5.0);
+        }
+        if small || f[8].fl() < f[0].fl() {
+            f[0].set_fl(1.0);
+        }
+        ctx.gpr[AT] = li(0x3F80_0000);
+        f[18].set_u32l(lw(m, sp, 0x260) as u32);
+        f[10].set_u32l(lw(m, sp, 0x264) as u32);
+        for (off, from, to) in [(0x25C, 16, 4), (0x260, 18, 6), (0x264, 10, 8)] {
+            f[to].set_fl(f[from].fl() * f[0].fl());
+            sw(m, sp, off, u64::from(f[to].u32l()));
+        }
+    }
+    for (n, w, r) in [(0x14, 0x800A_2358, T3), (4, 0x800A_2368, T4), (8, 0x800A_2368, T5), (0xC, 0x800A_2368, T6), (0x10, 0x800A_2368, T7)] {
+        let n = lw(m, l, n);
+        ctx.gpr[r] = l;
+        pod_call(m, ctx, imports::func_800833B4, &[n, li(w)]);
+    }
+    let g = &mut ctx.gpr;
+    g[V1] = l;
+    for (n, was, now) in [(0xF8, T8, T9), (8, T0, T1), (0x10, T2, T3)] {
+        g[V0] = lw(m, l, n);
+        if g[V0] != 0 {
+            g[was] = lw(m, g[V0], 0x10);
+            g[now] = g[was] | 1;
+            sw(m, g[V0], 0x10, g[now]);
+        }
+    }
+    let a = lw(m, sp, 0x254);
+    pod_call(m, ctx, imports::func_800156DC, &[at(0x1C8), a]);
+    let size = [0x25C, 0x260, 0x264].map(|off| lw(m, sp, off));
+    pod_scale(m, ctx, 0x1C8, size);
+    ctx.gpr[T4] = l;
+    pod_form(m, ctx, 0, T5);
+    let g = &mut ctx.gpr;
+    g[T6] = lw(m, li(0x8009_B7D8), 0);
+    g[T7] = g[T6] & 0x80;
+    g[T5] = l;
+    g[T8] = li(0x800D_0000);
+    if g[T7] != 0 {
+        g[T8] = lw(m, li(0x800D_76F4), 0);
+        g[T0] = l;
+        g[T9] = g[T8] & 0x400;
+        if g[T9] != 0 {
+            return pod_simple(m, ctx);
+        }
+    }
+    pod_side(m, ctx, false);
+    pod_side(m, ctx, true);
+    pod_middle(m, ctx);
+    let [left, right] = [0x270, 0x274].map(|off| lw(m, sp, off));
+    pod_call(m, ctx, imports::func_80076180, &[0, l, left, right]);
+    for (k, r) in [T3, T4, T5, T6, T7, T8, T9, T0].into_iter().enumerate() {
+        let n = lw(m, l, 0x18 + 4 * k as i32);
+        pod_node(m, ctx, n, false, r);
+    }
+    let g = &mut ctx.gpr;
+    g[V0] = lw(m, li(0x800A_21AC), 0);
+    g[T1] = addu(g[V0], u64::MAX);
+    if g[V0] as i64 > 0 {
+        sw(m, li(0x800A_21AC), 0, g[T1]);
+    }
+    for k in 0..4 {
+        pod_cable(m, ctx, k);
+    }
+    ctx.gpr[T5] = lw(m, li(0x800A_21AC), 0);
+    ctx.gpr[AT] = 4;
+    if ctx.gpr[T5] == 4 {
+        call(imports::func_80029494, m, ctx);
+    }
+    let n = lw(m, l, 0xEC);
+    pod_node(m, ctx, n, false, T6);
+    let g = &mut ctx.gpr;
+    g[V1] = l;
+    g[T7] = lw(m, li(0x8009_B7D8), 0);
+    g[T8] = g[T7] & 0x80;
+    g[T9] = li(0x800D_0000);
+    if g[T8] != 0 {
+        g[T9] = lw(m, li(0x800D_76F4), 0);
+        g[T0] = g[T9] & 0x1000;
+        if g[T0] != 0 {
+            let n = lw(m, l, 0xEC);
+            pod_node(m, ctx, n, true, T1);
+        }
+    }
+}
+
+/// The sines and cosines of [`func_80018480`]'s hover: for `i < 8`,
+/// [`func_80014CC0`]`(t (c + b i), sp + 0x184 + 4i, sp + 0x164 + 4i)` with `t`
+/// the time `[0x80120C00]` (a double, brought to a float) times `[0x800A9AD0]`,
+/// `b = [0x800A9AD8]`, `c = [0x800A9AE0]`.
+unsafe fn pod_waves(m: &mut Mem, ctx: &mut RecompContext) {
+    let sp = ctx.gpr[SP];
+    let double = |m: &Mem, a: u32| f64::from_bits(ld(m, li(a), 0));
+    for i in 0..8u64 {
+        let time = f64::from(fpu::cvt_s_d(double(m, 0x8012_0C00), fpu::NEAREST)) * double(m, 0x800A_9AD0);
+        let rate = double(m, 0x800A_9AE0) + double(m, 0x800A_9AD8) * i as f64;
+        ctx.fpr[12].set_fl(fpu::cvt_s_d(time * rate, fpu::NEAREST));
+        let [s, c] = [0x184, 0x164].map(|off| addu(sp, off + 4 * i));
+        for (off, v) in [(0x24C, i), (0x38, s), (0x34, c)] {
+            sw(m, sp, off, v);
+        }
+        (ctx.gpr[A1], ctx.gpr[A2]) = (s, c);
+        call(imports::func_80014CC0, m, ctx);
+    }
+}
+
+/// The node `l[0]` of [`func_80018480`], if there, set to the form `v` and
+/// shown.
+unsafe fn pod_form(m: &mut Mem, ctx: &mut RecompContext, v: u64, r: usize) {
+    let sp = ctx.gpr[SP];
+    let n = lw(m, lw(m, sp, 0x250), 0);
+    if n != 0 {
+        sw(m, sp, 0x1A8, n);
+        pod_call(m, ctx, imports::func_80017D48, &[n, v]);
+        pod_node(m, ctx, n, true, r);
+    }
+}
+
+/// The test's pod of [`func_80018480`]: `l[0]` in its second form, and the one
+/// model `l[0x128]`, if there, at `A` scaled by `[0x800A9AF0]`, bobbing with
+/// `sway` by the fourth sine times `[0x800A9AF4]`.
+unsafe fn pod_simple(m: &mut Mem, ctx: &mut RecompContext) {
+    let sp = ctx.gpr[SP];
+    let at = |off: i32| addu(sp, off as u64);
+    pod_form(m, ctx, 1, T1);
+    let g = &mut ctx.gpr;
+    g[T2] = lw(m, sp, 0x250);
+    (g[A0], g[A1]) = (at(0x208), at(0x1C8));
+    g[V0] = lw(m, g[T2], 0x128);
+    let n = g[V0];
+    if n == 0 {
+        return;
+    }
+    sw(m, sp, 0x1AC, n);
+    pod_call(m, ctx, imports::func_800156DC, &[at(0x208), at(0x1C8)]);
+    let by = lw(m, li(0x800A_9AF0), 0);
+    ctx.fpr[0].set_u32l(by as u32);
+    pod_scale(m, ctx, 0x208, [by; 3]);
+    ctx.gpr[T3] = lw(m, sp, 0x26C);
+    if ctx.gpr[T3] != 0 {
+        pod_bob(m, ctx, 0x190, 0x800A_9AF4);
+    }
+    pod_call(m, ctx, imports::func_80017BA8, &[n, at(0x208)]);
+    pod_node(m, ctx, n, true, T4);
+}
+
+/// The part's matrix `B` of [`func_80018480`] raised along its up row by the
+/// wave `sp + wave` times the float at `by`.
+unsafe fn pod_bob(m: &mut Mem, ctx: &mut RecompContext, wave: i32, by: u32) {
+    let sp = ctx.gpr[SP];
+    let up = f32::from_bits(lw(m, sp, wave) as u32) * f32::from_bits(lw(m, li(by), 0) as u32);
+    let place = addu(sp, 0x238);
+    pod_call(m, ctx, imports::func_800155EC, &[place, place, s32(up.to_bits()), addu(sp, 0x228)]);
+}
+
+/// `B` of [`func_80018480`] rolled about its own second row by the wave `sp +
+/// wave` times `by` degrees ([`func_80017824`]).
+unsafe fn pod_roll(m: &mut Mem, ctx: &mut RecompContext, wave: i32, by: f32) {
+    let sp = ctx.gpr[SP];
+    let [axis, mat] = [0x1BC, 0x208].map(|off| addu(sp, off));
+    pod_call(m, ctx, imports::func_80015288, &[axis, addu(sp, 0x218)]);
+    pod_call(m, ctx, imports::func_800154D0, &[axis]);
+    let angle = f32::from_bits(lw(m, sp, wave) as u32) * by;
+    let [x, y, z] = [0, 4, 8].map(|k| lw(m, axis, k));
+    sw(m, sp, 0x14, mat);
+    sw(m, sp, 0x10, z);
+    pod_call(m, ctx, imports::func_80017824, &[mat, s32(angle.to_bits()), x, y]);
+}
+
+/// The place `v` in the model (its x negated on the second side) turned by the
+/// matrix `sp + by` ([`func_80016BF4`]) and added to the position of `B`.
+unsafe fn pod_place(m: &mut Mem, ctx: &mut RecompContext, v: u64, second: bool, by: u64) {
+    let sp = ctx.gpr[SP];
+    let [from, to, place] = [0x1B0, 0x1BC, 0x238].map(|off| addu(sp, off));
+    pod_call(m, ctx, imports::func_80015288, &[from, v]);
+    if second {
+        let x = -f32::from_bits(lw(m, from, 0) as u32);
+        sw(m, from, 0, u64::from(x.to_bits()));
+    }
+    pod_call(m, ctx, imports::func_80016BF4, &[to, from, addu(sp, by)]);
+    pod_call(m, ctx, imports::func_80015328, &[place, place, to]);
+}
+
+/// `B` given to the node `n` of [`func_80018480`], shown.
+unsafe fn pod_given(m: &mut Mem, ctx: &mut RecompContext, n: u64, r: usize) {
+    pod_call(m, ctx, imports::func_80017BA8, &[n, addu(ctx.gpr[SP], 0x208)]);
+    pod_node(m, ctx, n, true, r);
+}
+
+/// The shadow `n` of [`func_80018480`] under the part at `B`: upright, of the
+/// pod's size times the float at `by` (0.004 without), at the ground's height.
+unsafe fn pod_shadow(m: &mut Mem, ctx: &mut RecompContext, n: u64, by: Option<u32>, r: usize) {
+    let sp = ctx.gpr[SP];
+    let [kept, mat, place] = [0x1BC, 0x208, 0x238].map(|off| addu(sp, off));
+    sw(m, sp, 0x1AC, n);
+    pod_call(m, ctx, imports::func_80015288, &[kept, place]);
+    let [x, y, z] = [0x25C, 0x260, 0x264].map(|off| lw(m, sp, off));
+    pod_call(m, ctx, imports::func_80017520, &[mat, x, y, z]);
+    pod_call(m, ctx, imports::func_80015288, &[place, kept]);
+    let low = lw(m, sp, 0x268);
+    sw(m, sp, 0x240, low);
+    let by = by.map_or(li(0x3B83_126F), |by| {
+        let by = lw(m, li(by), 0);
+        ctx.fpr[0].set_u32l(by as u32);
+        by
+    });
+    pod_scale(m, ctx, 0x208, [by; 3]);
+    pod_given(m, ctx, n, r);
+}
+
+/// An engine of [`func_80018480`], nothing without its node (`l[4]`, the second
+/// side's `l[8]`):
+/// - `B = A`, placed at `R + 0xC`; with `sway` it bobs and rolls (by 5 degrees);
+/// - the part behind it (`l[0xC]`, `l[0x10]`), if there, placed from there at
+///   `0x800A6654` by `A`, bobbing and rolling more;
+/// - the shadow (`l[0xF8]`, `l[0xFC]`), if there ([`pod_shadow`]).
+unsafe fn pod_side(m: &mut Mem, ctx: &mut RecompContext, second: bool) {
+    let sp = ctx.gpr[SP];
+    let l = lw(m, sp, 0x250);
+    let kind = lw(m, sp, 0x248);
+    // The nodes, the waves (up and roll) and their sizes, the registers.
+    let (nodes, waves, sizes, by, regs) = if second {
+        ([8, 0x10, 0xFC], [(0x194, 0x18C), (0x18C, 0x184)], [0x800A_9B04, 0x800A_9B08], 0x800A_9B0C, [T4, T8, T2])
+    } else {
+        ([4, 0xC, 0xF8], [(0x190, 0x188), (0x190, 0x188)], [0x800A_9AF8, 0x800A_9AFC], 0x800A_9B00, [T1, T4, T6])
+    };
+    let sway = lw(m, sp, 0x26C) != 0;
+    let n = lw(m, l, nodes[0]);
+    if n == 0 {
+        return;
+    }
+    let at = addu(li(0x800A_5CAC), s32((kind as u32).wrapping_mul(0x6C)));
+    if second {
+        sw(m, sp, 0x38, at);
+    }
+    sw(m, sp, 0x1AC, n);
+    pod_call(m, ctx, imports::func_800156DC, &[addu(sp, 0x208), addu(sp, 0x1C8)]);
+    pod_place(m, ctx, at, second, 0x208);
+    if sway {
+        pod_bob(m, ctx, waves[0].0, sizes[0]);
+        pod_roll(m, ctx, waves[0].1, 5.0);
+    }
+    pod_given(m, ctx, n, regs[0]);
+    let n = lw(m, l, nodes[1]);
+    if n != 0 {
+        sw(m, sp, 0x1AC, n);
+        pod_place(m, ctx, li(0x800A_6654), second, 0x1C8);
+        if sway {
+            pod_bob(m, ctx, waves[1].0, sizes[1]);
+            pod_roll(m, ctx, waves[1].1, 5.0);
+        }
+        pod_given(m, ctx, n, regs[1]);
+    }
+    let n = lw(m, l, nodes[2]);
+    if n != 0 {
+        pod_shadow(m, ctx, n, Some(by), regs[2]);
+    }
+}
+
+/// The cockpit of [`func_80018480`], nothing without its node `l[0x14]`: `B =
+/// A`, placed at `R`. With `sway` its height is `(low + 1.5 z) + 10 h`, `h` the
+/// byte `[0x800A3204 + 0x34 k]`, then it bobs and rolls (by 10 degrees). For a
+/// model in one piece (the place's y 0) the engines `l[4]`, `l[8]` get the same
+/// matrix. Then its shadow `l[0x100]` ([`pod_shadow`], 0.004).
+unsafe fn pod_middle(m: &mut Mem, ctx: &mut RecompContext) {
+    let sp = ctx.gpr[SP];
+    let l = lw(m, sp, 0x250);
+    let kind = lw(m, sp, 0x248);
+    let n = lw(m, l, 0x14);
+    if n == 0 {
+        return;
+    }
+    let at = addu(li(0x800A_5CA0), s32((kind as u32).wrapping_mul(0x6C)));
+    sw(m, sp, 0x38, at);
+    sw(m, sp, 0x1AC, n);
+    pod_call(m, ctx, imports::func_800156DC, &[addu(sp, 0x208), addu(sp, 0x1C8)]);
+    pod_place(m, ctx, at, false, 0x208);
+    if lw(m, sp, 0x26C) != 0 {
+        let float = |m: &Mem, off: i32| f32::from_bits(lw(m, sp, off) as u32);
+        let h = lbu(m, addu(li(0x800A_0000), s32((kind as u32).wrapping_mul(0x34))), 0x3204);
+        let up = fpu::cvt_s_w(10 * h as u32, fpu::NEAREST) + (float(m, 0x268) + 1.5 * float(m, 0x264));
+        sw(m, sp, 0x240, u64::from(up.to_bits()));
+        pod_bob(m, ctx, 0x198, 0x800A_9B10);
+        pod_roll(m, ctx, 0x188, 10.0);
+    }
+    pod_given(m, ctx, n, T6);
+    if f32::from_bits(lw(m, sp, 0x1B4) as u32) == 0.0 {
+        for off in [4, 8] {
+            let n = lw(m, l, off);
+            if n != 0 {
+                pod_call(m, ctx, imports::func_80017BA8, &[n, addu(sp, 0x208)]);
+            }
+        }
+    }
+    let n = lw(m, l, 0x100);
+    if n != 0 {
+        pod_shadow(m, ctx, n, None, T2);
+    }
+}
+
+/// The cable `k` of [`func_80018480`], nothing without its node `n = l[0x28 +
+/// 4k]`: from `c` (`sp + 0x154`), the cockpit's place (`l[0x14]`) plus `R +
+/// 0x24` turned with it, to `e` (`sp + 0x148`), the engine's (`l[4 + 4k]`) plus
+/// `R + 0x30`; the x of both negated for the second and the fourth. Its matrix
+/// `C` (`sp + 0xCC`) has the way `(c - e) / d` for its second row, `d` the
+/// length, two across it for the others, scaled by `p x`, `d / 100`, `q z`
+/// (constants `p`, `q`). While the counter `[0x800A21AC]` is above 0 its shape
+/// is made as well ([`func_800834F0`], of the width 0.5, with `sway` a
+/// constant). Shown.
+unsafe fn pod_cable(m: &mut Mem, ctx: &mut RecompContext, k: u32) {
+    let sp = ctx.gpr[SP];
+    let at = |off: i32| addu(sp, off as u64);
+    let l = lw(m, sp, 0x250);
+    let kind = lw(m, sp, 0x248);
+    let node = addu(l, 0x28 + 4 * u64::from(k));
+    // The registers of the C: the node, the kind, 8 times it; the table's row,
+    // the table, the row's places (the first's the row), the list; the counter,
+    // `sway`, the node's place twice; the `op`.
+    let [n, kinds, eight, row, base, from, to, list, left, swaying, slot, again, op] = [
+        [T2, T3, T4, T4, T5, T6, T6, T7, T8, T9, T0, T1, T2],
+        [T3, T4, T5, T5, T6, T7, T8, T9, T0, T1, T2, T3, T4],
+        [T5, T6, T7, T7, T8, T9, T0, T1, T3, T4, T5, T6, T7],
+        [T8, T9, T0, T0, T1, T2, T3, T4, T0, T1, T2, T3, T4],
+    ][k as usize];
+    let g = &mut ctx.gpr;
+    if k == 0 {
+        g[T5] = li(0x800A_0000);
+    }
+    g[n] = lw(m, node, 0);
+    g[kinds] = kind;
+    g[eight] = sll(kind, 3);
+    if g[n] == 0 {
+        return;
+    }
+    let second = k & 1 != 0;
+    let table = addu(li(0x800A_5CA0), s32((kind as u32).wrapping_mul(0x6C)));
+    let float = |m: &Mem, a: u32| f32::from_bits(lw(m, li(a), 0) as u32);
+    // The first one's two sizes are the same constant.
+    let [across, along, wide] = [[0x800A_9B14, 0x800A_9B14, 0x800A_9B18], [0x800A_9B1C, 0x800A_9B20, 0x800A_9B24], [0x800A_9B28, 0x800A_9B2C, 0x800A_9B30], [0x800A_9B34, 0x800A_9B38, 0x800A_9B3C]][k as usize];
+    let sizes = |m: &Mem| [(across, 0x25C), (along, 0x264)].map(|(a, off)| (float(m, a) * f32::from_bits(lw(m, sp, off) as u32)).to_bits());
+    let ends = [0x24, 0x30].map(|off| addu(table, off));
+    let g = &mut ctx.gpr;
+    g[row] = s32((kind as u32).wrapping_mul(0x6C));
+    g[base] = li(0x800A_5CA0);
+    [g[from], g[to]] = if k == 0 { [table; 2] } else { ends };
+    g[list] = l;
+    if k == 0 {
+        sw(m, sp, 0x38, table);
+    } else {
+        let [x, z] = sizes(m);
+        for (off, v) in [(0x30, ends[1]), (0x34, ends[0]), (0x28, u64::from(z)), (0x2C, u64::from(x))] {
+            sw(m, sp, off, v);
+        }
+    }
+    for (n, mat, to) in [(0x14, 0x8C, 0x154), (4 + 4 * k as i32, 0x4C, 0x148)] {
+        let n = lw(m, l, n);
+        pod_call(m, ctx, imports::func_80017C18, &[n, at(mat)]);
+        pod_call(m, ctx, imports::func_80015288, &[at(to), at(mat + 0x30)]);
+    }
+    for (end, mat, place, v) in [(ends[0], 0x8C, 0x154, 0x118), (ends[1], 0x4C, 0x148, 0x10C)] {
+        pod_call(m, ctx, imports::func_80015288, &[at(v), end]);
+        if second {
+            let x = -f32::from_bits(lw(m, sp, v) as u32);
+            sw(m, sp, v, u64::from(x.to_bits()));
+        }
+        pod_call(m, ctx, imports::func_80016BF4, &[at(v), at(v), at(mat)]);
+        pod_call(m, ctx, imports::func_80015328, &[at(place), at(v), at(place)]);
+    }
+    pod_call(m, ctx, imports::func_8001535C, &[at(0x13C), at(0x154), at(0x148)]);
+    pod_call(m, ctx, imports::func_800153C0, &[at(0x13C)]);
+    let long = ctx.fpr[0].fl();
+    sw(m, sp, 0x40, u64::from(long.to_bits()));
+    pod_call(m, ctx, imports::func_800154D0, &[at(0x13C)]);
+    let [x, y, z] = [0x154, 0x158, 0x15C].map(|off| lw(m, sp, off));
+    pod_call(m, ctx, imports::func_80017580, &[at(0xCC), x, y, z]);
+    pod_call(m, ctx, imports::func_80015288, &[at(0xDC), at(0x13C)]);
+    if k < 3 {
+        ctx.fpr[0].set_fl(0.0);
+    }
+    pod_call(m, ctx, imports::func_80015268, &[at(0xEC), 0, 0, li(1.0f32.to_bits())]);
+    pod_call(m, ctx, imports::func_80015538, &[at(0xCC), at(0xDC), at(0xEC)]);
+    pod_call(m, ctx, imports::func_80015538, &[at(0xEC), at(0xCC), at(0xDC)]);
+    let [x, z] = sizes(m);
+    if k == 0 {
+        ctx.fpr[0].set_fl(float(m, across));
+    }
+    pod_scale(m, ctx, 0xCC, [s32(x), s32((long / 100.0).to_bits()), s32(z)]);
+    sw(m, sp, 0x38, node);
+    let n = lw(m, node, 0);
+    pod_call(m, ctx, imports::func_80017BA8, &[n, at(0xCC)]);
+    ctx.gpr[left] = lw(m, li(0x800A_21AC), 0);
+    if ctx.gpr[left] as i64 > 0 {
+        ctx.gpr[swaying] = lw(m, sp, 0x26C);
+        ctx.gpr[slot] = node;
+        for off in [0x130, 0x124] {
+            pod_call(m, ctx, imports::func_80015268, &[at(off), 0, 0, 0]);
+        }
+        let wide = if lw(m, sp, 0x26C) == 0 { 0.5 } else { float(m, wide) };
+        for (off, v) in [(0x1C, 0.0f32), (0x10, 1.0), (0x18, 50.0), (0x14, 0.0)] {
+            sw(m, sp, off, u64::from(v.to_bits()));
+        }
+        ctx.fpr[0].set_fl(wide);
+        pod_call(m, ctx, imports::func_800834F0, &[n, at(0x130), at(0x124), s32(wide.to_bits())]);
+    }
+    ctx.gpr[again] = node;
+    pod_node(m, ctx, n, true, op);
+}
+
+/// `func_8001F48C(o)` (**guess**: a menu's keeper speaks up): with the bits 0x10
+/// (speech on, **guess**) and 0x20 (asked for) of the first flag word
+/// ([`func_80009524`]) the second is cleared, and the voice (2, 0) says by the menu's
+/// `[o + 0x10]` (0 or not) the first time (bit 1 or 3) the thing 1 or 15
+/// ([`func_800092EC`]), later one of five ([`func_800093B0`]).
+///
+/// Frame (`sp - 0x28`): `ra` at `+0x24`, restored; the callee's arguments at `+0x10`;
+/// `o` in its home slot. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8001F48C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x24, g[RA]);
+    sw(m, sp, 0x28, g[A0]);
+    if flagged(m, ctx, 0x10) && flagged(m, ctx, 0x20) {
+        pod_call(m, ctx, imports::func_8000955C, &[0, 0x20]);
+        let g = &mut ctx.gpr;
+        g[T6] = lw(m, sp, 0x28);
+        g[T7] = lw(m, g[T6], 0x10);
+        let (bit, first, later, regs) = if g[T7] == 0 {
+            (2, 1, [0x16, 0x17, 0x1E, 0x1F, 0x38], [T8, T9, T0])
+        } else {
+            (8, 0xF, [0x29, 0x2E, 0x2F, 0x30, 0xC], [T1, T2, T3])
+        };
+        if flagged(m, ctx, bit) {
+            one_of(m, ctx, 2, 0, later, regs);
+        } else {
+            pod_call(m, ctx, imports::func_8000953C, &[0, bit]);
+            pod_call(m, ctx, imports::func_800092EC, &[2, 0, first]);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x24);
+    g[SP] = addu(sp, 0x28);
+}
+
+/// Whether one of the `bits` of the first flag word is on ([`func_80009524`]); `a0` is
+/// 0 after.
+unsafe fn flagged(m: &mut Mem, ctx: &mut RecompContext, bits: u64) -> bool {
+    pod_call(m, ctx, imports::func_80009524, &[0, bits]);
+    ctx.gpr[A0] = 0;
+    ctx.gpr[V0] != 0
+}
+
+/// The voice `(kind, i)` says one of the five things `x` ([`func_800093B0`]), the last
+/// three in `regs` too.
+unsafe fn one_of(m: &mut Mem, ctx: &mut RecompContext, kind: u64, i: u64, x: [u64; 5], regs: [usize; 3]) {
+    let g = &mut ctx.gpr;
+    for (k, (r, x)) in (0..).zip(regs.into_iter().zip(&x[2..])) {
+        g[r] = *x;
+        sw(m, g[SP], 0x10 + 4 * k, *x);
+    }
+    pod_call(m, ctx, imports::func_800093B0, &[kind, i, x[0], x[1]]);
+}
+
+/// `func_80027150(o)` (**guess**: the winners on the podium, each frame). At first
+/// (`[0x800A4BBC]`, then 0) 37 seconds ([`PODIUM_TIME`]), the three pilots `[o + 0x72 +
+/// k]` with their turning speeds (from the 0x34-byte entries at `0x800A31E0`, `+0x20`)
+/// at random angles, the camera looking from (300, 0, -100) at (0, 0, -100), and the
+/// announcer says the track's name (`[o + 0x5E]`, the table `0x800A25E4`), then the
+/// winner's (the byte `[o + 0xCC]`, the table `0x800A52DC`; [`func_80009704`]). Then each
+/// frame:
+/// - the crowd ([`func_80008B14`]`(5, 6, 0.25, _, 1)`), at 0.75 of its loudness while the
+///   voice 3 or 5 speaks ([`func_80009134`]); once they are done the winner says
+///   the thing 15 (once: the bit 24 of the first flag word);
+/// - the camera's next shot when it is time ([`podium_shot`]);
+/// - the time runs; at its end `[0x800A4BDC] = -1` and, unless `[0x800A5998]`, `[0x800A2198]
+///   = 12` (the next screen);
+/// - the podium (the scene 0x4C) and each pilot's two models (0x4D + k, 0x50 + k),
+///   if there, are put in place and shown ([`podium_model`]), the pilots' figures
+///   (elements 0x1C + k of the pool `"Elmo"`, [`func_80033878`]) swaying in height with
+///   their angle;
+/// - a button (bits 0, 1 of `[0x800A4BA4]`) ends it, but only with `[0x8009B7D0]` above
+///   0 and a name of three letters ([`func_8002D968`]).
+///
+/// QUIRK: the pool's element isn't checked: without one the words at `0x30` and `0x4C`
+/// are used.
+///
+/// Frame (`sp - 0xD0`): `f20` at `+0x20`, `s0`..`s7`, `fp`, `ra` at `+0x28`..`+0x4C`,
+/// restored; the callees' arguments at `+0x10`, `+0x14`; the cosine and sine at
+/// `+0x64`, `+0x68`, a matrix at `+0x74`, a place at `+0xA4`, one at `+0xB8` with its angles
+/// at `+0xC4`. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'; nothing NaN; the pilots' numbers in the table.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80027150(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    const SAVED: [(i32, usize); 10] = [(0x34, S3), (0x4C, RA), (0x48, FP), (0x44, S7), (0x40, S6), (0x3C, S5), (0x38, S4), (0x30, S2), (0x2C, S1), (0x28, S0)];
+    g[SP] = addu(g[SP], (-0xD0i64) as u64);
+    let sp = g[SP];
+    g[V0] = li(0x800A_4BBC);
+    g[T6] = lw(m, g[V0], 0);
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    sd(m, sp, 0x20, f[20].u64);
+    g[S3] = g[A0];
+    if g[T6] != 0 {
+        podium_begun(m, ctx);
+    }
+    let winner = addu(ctx.gpr[S3], 0xCC);
+    let g = &mut ctx.gpr;
+    (g[S0], g[S1], g[S2]) = (li(PODIUM_FROM), li(PODIUM_AT), li(0x100_0000));
+    let mut loud = 0.75f32;
+    pod_call(m, ctx, imports::func_80009134, &[3, 0]);
+    if ctx.gpr[V0] == 0 {
+        pod_call(m, ctx, imports::func_80009134, &[5, 0]);
+        if ctx.gpr[V0] == 0 {
+            loud = 1.0;
+            ctx.fpr[20].set_fl(1.0);
+            pod_call(m, ctx, imports::func_80009524, &[0, li(0x100_0000)]);
+            if ctx.gpr[V0] == 0 {
+                let pilot = lbu(m, winner, 0);
+                pod_call(m, ctx, imports::func_800092EC, &[1, pilot, 0xF]);
+                pod_call(m, ctx, imports::func_8000953C, &[0, li(0x100_0000)]);
+            }
+        }
+    }
+    ctx.fpr[20].set_fl(loud);
+    ctx.gpr[T9] = 1;
+    sw(m, sp, 0x10, 1);
+    pod_call(m, ctx, imports::func_80008B14, &[5, 6, li(0.25f32.to_bits()), li(loud.to_bits())]);
+    pod_call(m, ctx, imports::func_80015268, &[addu(sp, 0xB8), 0, 0, 0]);
+    let angles = addu(sp, 0xC4);
+    ctx.gpr[S2] = angles;
+    pod_call(m, ctx, imports::func_80015268, &[angles, 0, 0, 0]);
+    podium_shot(m, ctx);
+    podium_time(m, ctx);
+    let g = &mut ctx.gpr;
+    g[T2] = lw(m, li(0x8011_A638), 0);
+    g[S0] = lw(m, g[T2], 0);
+    g[S3] = addu(sp, 0x74);
+    if g[S0] != 0 {
+        g[T3] = 3;
+        podium_model(m, ctx, lw(m, li(0x800A_9DB8), 0), None, T4);
+    }
+    pod_call(m, ctx, imports::func_80015268, &[angles, li((-75.0f32).to_bits()), 0, 0]);
+    let g = &mut ctx.gpr;
+    ctx.fpr[20].set_u32l(lw(m, li(0x800A_9DBC), 0) as u32);
+    (g[S6], g[FP], g[S7]) = (0, addu(sp, 0xA4), 3);
+    for k in 0..3 {
+        podium_pilot(m, ctx, k);
+    }
+    let g = &mut ctx.gpr;
+    g[V0] = lw(m, li(0x800A_4BA4), 0);
+    (g[T7], g[T8], g[T9]) = (g[V0] & 1, g[V0] & 2, li(0x800A_0000));
+    if g[T7] != 0 || g[T8] != 0 {
+        g[T9] = lw(m, li(0x8009_B7D0), 0);
+        (g[A0], g[A1]) = (li(0x8011_3E60), li(0x800B_0000));
+        if (g[T9] as i64) > 0 {
+            g[A1] = li(0x800A_9698);
+            call(imports::func_8002D968, m, ctx);
+            let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+            if g[V0] != 0 {
+                f[4].set_fl(0.0);
+                g[AT] = li(0x800D_0000);
+                sw(m, li(PODIUM_TIME), 0, 0);
+            }
+        }
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[20].u64 = ld(m, sp, 0x20);
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0xD0);
+}
+
+/// The first frame of [`func_80027150`] (`s3 = o`).
+unsafe fn podium_begun(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let (sp, o) = (g[SP], g[S3]);
+    f[4].set_fl(37.0);
+    sw(m, li(0x800A_4BBC), 0, 0);
+    sw(m, li(PODIUM_TIME), 0, u64::from(f[4].u32l()));
+    sb(m, li(PODIUM_SHOT), 0, 0);
+    f[20].set_fl(2_147_483_648.0);
+    (g[S1], g[S4], g[S2]) = (li(0x800A_31E0), li(PODIUM_ANGLES), 0x34);
+    for k in 0..3 {
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        (g[S6], g[S0]) = (k, 4 * k);
+        g[T7] = addu(o, k);
+        g[T8] = lb(m, g[T7], 0x72);
+        g[T9] = s32((g[T8] as u32).wrapping_mul(0x34));
+        g[T0] = addu(g[S1], g[T9]);
+        f[6].set_u32l(lw(m, g[T0], 0x20) as u32);
+        sw(m, addu(li(PODIUM_SPEEDS), g[S0]), 0, u64::from(f[6].u32l()));
+        call(imports::func_80082BE0, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[8].set_u32l(g[V0] as u32);
+        f[18].set_fl(360.0);
+        f[10].set_fl(fpu::cvt_s_w(f[8].u32l(), fpu::NEAREST));
+        f[16].set_fl(f[10].fl() / f[20].fl());
+        f[4].set_fl(f[16].fl() * f[18].fl());
+        g[T1] = addu(g[S4], 4 * k);
+        sw(m, g[T1], 0, u64::from(f[4].u32l()));
+        (g[S6], g[T2]) = (k + 1, sll(k + 1, 16));
+    }
+    ctx.fpr[20].set_fl(-100.0);
+    let far = li((-100.0f32).to_bits());
+    let (at, from) = (li(0x8011_8E50), li(0x8011_8D90));
+    ctx.gpr[S0] = at;
+    pod_call(m, ctx, imports::func_80015268, &[at, 0, 0, far]);
+    ctx.gpr[S2] = from;
+    pod_call(m, ctx, imports::func_80015268, &[from, li(300.0f32.to_bits()), 0, far]);
+    ctx.gpr[S1] = li(0x8012_0000);
+    pod_call(m, ctx, imports::func_80015288, &[li(PODIUM_AT), at]);
+    ctx.gpr[S0] = li(0x8012_0000);
+    pod_call(m, ctx, imports::func_80015288, &[li(PODIUM_FROM), from]);
+    pod_call(m, ctx, imports::func_8000955C, &[0, li(0x100_0000)]);
+    let g = &mut ctx.gpr;
+    g[T4] = lb(m, o, 0x5E);
+    g[T5] = sll(g[T4], 2);
+    let track = lw(m, addu(li(0x800A_25E4), g[T5]), 0);
+    g[T6] = lbu(m, o, 0xCC);
+    g[T7] = sll(g[T6], 1);
+    g[T8] = lh(m, addu(li(0x800A_52DC), g[T7]), 0);
+    sw(m, sp, 0x10, 0);
+    sw(m, sp, 0x14, g[T8]);
+    pod_call(m, ctx, imports::func_80009704, &[3, 0, track, 5]);
+}
+
+/// The next of [`func_80027150`]'s shots, if it is time ([`func_8005058C`]; `s0`, `s1` =
+/// [`PODIUM_FROM`], [`PODIUM_AT`]). The first, at 36 seconds: the places wanted for the
+/// camera and what it looks at 125 and 150 further along z. The others:
+/// [`PODIUM_SHOTS`].
+unsafe fn podium_shot(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let (sp, from, at, shot) = (g[SP], g[S0], g[S1], li(PODIUM_SHOT));
+    let n = lbu(m, shot, 0);
+    g[AT] = sltu(n, 6);
+    g[T0] = sll(n, 2);
+    if n >= 6 {
+        return;
+    }
+    // (The jump table's address, as N64Recomp emits its `lw`.)
+    g[T0] = addu(li(0x800A_9DA0), g[T0]);
+    let (until, to, place, [left, limit], [number, next, one]) = if n == 0 { (36.0, None, [0.0; 3], [6, 8], [T1, T2, T3]) } else { PODIUM_SHOTS[n as usize - 1] };
+    f[left].set_u32l(lw(m, li(PODIUM_TIME), 0) as u32);
+    f[limit].set_fl(until);
+    let (ahead, wanted) = (li(0x8011_8DE0), li(0x8011_8EA0));
+    if n == 0 {
+        (g[V0], g[V1]) = (wanted, ahead);
+    }
+    g[AT] = li(0x800D_0000);
+    g[number] = li(0x800D_0000);
+    if !(f[left].fl() < f[limit].fl()) {
+        return;
+    }
+    g[number] = n;
+    g[next] = n + 1;
+    sb(m, shot, 0, g[next]);
+    if n == 0 {
+        f[16].set_fl(125.0);
+        f[10].set_u32l(lw(m, wanted, 0x38) as u32);
+        f[6].set_fl(150.0);
+        f[4].set_u32l(lw(m, ahead, 0x38) as u32);
+        f[18].set_fl(f[10].fl() + f[16].fl());
+        f[8].set_fl(f[4].fl() + f[6].fl());
+        sw(m, wanted, 0x38, u64::from(f[18].u32l()));
+        sw(m, ahead, 0x38, u64::from(f[8].u32l()));
+    } else {
+        for (to, v) in [(at, to), (from, Some(place))] {
+            if let Some(v) = v {
+                let [x, y, z] = v.map(|x| li(x.to_bits()));
+                pod_call(m, ctx, imports::func_80015268, &[to, x, y, z]);
+            }
+        }
+    }
+    ctx.gpr[one] = 1;
+    sw(m, sp, 0x10, 1);
+    pod_call(m, ctx, imports::func_8005058C, &[from, at, 1, 0]);
+}
+
+/// The time of [`func_80027150`] goes on, unless it is below 0.
+unsafe fn podium_time(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[6].set_u32l(lw(m, li(PODIUM_TIME), 0) as u32);
+    f[8].set_fl(0.0);
+    if f[8].fl() <= f[6].fl() {
+        f[10].set_u32l(lw(m, li(0x8012_0BF8), 0) as u32);
+        f[18].set_fl(0.0);
+        f[16].set_fl(f[6].fl() - f[10].fl());
+        sw(m, li(PODIUM_TIME), 0, u64::from(f[16].u32l()));
+        if f[16].fl() <= f[18].fl() {
+            sw(m, li(0x800A_4BDC), 0, u64::MAX);
+            g[T0] = lw(m, li(0x800A_5998), 0);
+            if g[T0] == 0 {
+                sw(m, li(0x800A_2198), 0, 0xC);
+            }
+        }
+    }
+}
+
+/// The node `s0` hidden ([`func_800181BC`]), put at the place and angles `sp + 0xB8`
+/// with the `scale` ([`func_800174B8`], [`func_80017918`], [`func_80017BA8`]; the
+/// matrix at `s3`) and shown; `copy`, a place copied meanwhile to `fp` for nothing. The
+/// C's last 2 is in `r`.
+unsafe fn podium_model(m: &mut Mem, ctx: &mut RecompContext, scale: u64, copy: Option<u64>, r: usize) {
+    let (sp, n, mat) = (ctx.gpr[SP], ctx.gpr[S0], ctx.gpr[S3]);
+    sw(m, sp, 0x10, 3);
+    pod_call(m, ctx, imports::func_800181BC, &[n, 2, (-4i64) as u64, 0x10]);
+    pod_call(m, ctx, imports::func_800174B8, &[mat, addu(sp, 0xB8)]);
+    sw(m, sp, 0x10, mat);
+    let scale = s32(scale as u32);
+    pod_call(m, ctx, imports::func_80017918, &[mat, scale, scale, scale]);
+    if let Some(place) = copy {
+        let to = ctx.gpr[FP];
+        pod_call(m, ctx, imports::func_80015288, &[to, place]);
+    }
+    pod_call(m, ctx, imports::func_80017BA8, &[n, mat]);
+    ctx.gpr[r] = 2;
+    sw(m, sp, 0x10, 2);
+    pod_call(m, ctx, imports::func_800181BC, &[n, 2, 3, 0x10]);
+}
+
+/// The pilot `k` of [`func_80027150`] turned on and drawn.
+unsafe fn podium_pilot(m: &mut Mem, ctx: &mut RecompContext, k: u64) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let sp = g[SP];
+    g[S0] = 4 * k;
+    let angle = addu(li(PODIUM_ANGLES), 4 * k);
+    f[0].set_fl(360.0);
+    f[4].set_u32l(lw(m, addu(li(PODIUM_SPEEDS), 4 * k), 0) as u32);
+    f[8].set_u32l(lw(m, li(0x8012_0BF8), 0) as u32);
+    f[10].set_fl(0.5);
+    f[6].set_fl(f[4].fl() * f[8].fl());
+    f[16].set_u32l(lw(m, angle, 0) as u32);
+    f[18].set_fl(f[6].fl() * f[10].fl());
+    f[4].set_fl(f[16].fl() + f[18].fl());
+    f[12].set_u32l(f[4].u32l());
+    if f[0].fl() < f[12].fl() {
+        f[8].set_fl(f[12].fl() - f[0].fl());
+        f[12].set_u32l(f[8].u32l());
+    }
+    sw(m, angle, 0, u64::from(f[12].u32l()));
+    let (cos, sin) = (addu(sp, 0x64), addu(sp, 0x68));
+    let first = g[A0];
+    pod_call(m, ctx, imports::func_80014CC0, &[first, sin, cos]);
+    pod_call(m, ctx, imports::func_8003F800, &[li(0x456C_6D6F), k + 0x1C]);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let e = g[V0];
+    g[S4] = e;
+    f[6].set_u32l(k as u32);
+    f[16].set_fl(-50.0);
+    f[10].set_fl(fpu::cvt_s_w(f[6].u32l(), fpu::NEAREST));
+    f[8].set_fl(150.0);
+    f[4].set_u32l(lw(m, sin, 0) as u32);
+    f[18].set_fl(f[10].fl() * f[16].fl());
+    f[6].set_fl(f[4].fl() * f[8].fl());
+    f[10].set_fl(f[6].fl() * f[20].fl());
+    f[16].set_fl(f[18].fl() + f[10].fl());
+    let pair = lw(m, e, 0x30);
+    sw(m, e, 0x4C, u64::from(f[16].u32l()));
+    pod_call(m, ctx, imports::func_80033878, &[pair, addu(e, 0x44)]);
+    ctx.gpr[T7] = li(0x8011_A508);
+    ctx.gpr[T6] = 4 * k;
+    ctx.gpr[S5] = addu(4 * k, li(0x8011_A508));
+    for j in 0..2 {
+        let g = &mut ctx.gpr;
+        g[S1] = j;
+        (g[T8], g[T9]) = (3 * j, 12 * j);
+        g[T0] = addu(g[S5], g[T9]);
+        g[T1] = lw(m, g[T0], 0x134);
+        g[S0] = lw(m, g[T1], 0);
+        if g[S0] != 0 {
+            g[S2] = addu(e, 0x44);
+            let scale = u64::from(ctx.fpr[20].u32l());
+            podium_model(m, ctx, scale, Some(addu(e, 0x44)), T2);
+        }
+        let g = &mut ctx.gpr;
+        (g[S1], g[T3]) = (j + 1, sll(j + 1, 16));
+    }
+    let g = &mut ctx.gpr;
+    (g[S6], g[T5]) = (k + 1, sll(k + 1, 16));
+    g[AT] = u64::from(k < 2);
+}
+
+/// `func_80027A0C(_, _)` (**guess**: the scene of the menu where a pod flies
+/// past the camera): the pod is at `P = 0x800D7150`, turned by the next three
+/// floats, the time left is `t = [0x800D7148]`. The menu's camera has its place
+/// at `0x80118D90` and looks to `0x80118E50`; the ones after these are where it
+/// goes from and to (**guess**).
+/// - At the start (`[0x800A4BBC]`, cleared): `t = 12.0`, `P = (0, 1200, 50)`, not
+///   turned, `[0x800D714C] = 0`; the camera looks to the menu's figure
+///   ([`func_80033590`]`([0x8011A5D8], ..)`) but with a z of -97.0, from 500 further
+///   along y; the sound 0x99 ([`func_80008B14`]).
+/// - Once `t` is at most 10.0 (`[0x800D714C]`, set): the camera's poses for a turn
+///   ([`func_80015288`](crate::math::func_80015288)), 500 along x, and the
+///   halfword `[0x800A4BC0] = 1`.
+/// - The pod's y falls by 100 a second (`[0x80120BF8]`); with its nodes `l =
+///   [0x8011A544]` it is shown there ([`func_80018480`]: 70 each way, the ground at
+///   -157) and the node `[l + 0xEC]` too ([`func_800181BC`]).
+/// - Unless `[0x800A4BDC]` is -1: `t` (unless negative) falls by the frame time.
+///   At 0, or with bit 0 or 1 of `[0x800A4BA4]` (the buttons, **guess**; `t` is
+///   then 0), it is -1 and the menu's next state `[0x800A2198]` is 5.
+///
+/// Frame (`sp - 0x78`): `ra` at `+0x2C`; `a0` in its home slot; the pod's matrix at
+/// `+0x34`; stack arguments at `+0x10`..`+0x24`. Leaves the scratch registers as
+/// the C does.
+///
+/// Domain: the callees'; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80027A0C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    const TIME_LEFT: u32 = 0x800D_7148;
+    g[V0] = li(0x800A_4BBC);
+    g[T6] = lw(m, g[V0], 0);
+    g[SP] = addu(g[SP], (-0x78i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x2C, g[RA]);
+    sw(m, sp, 0x78, g[A0]);
+    if g[T6] != 0 {
+        sw(m, g[V0], 0, 0);
+        fly_past_start(m, ctx);
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[4].set_d(10.0);
+    f[6].set_u32l(lw(m, li(TIME_LEFT), 0) as u32);
+    f[8].set_d(f64::from(f[6].fl()));
+    g[T7] = li(0x800D_0000);
+    if f[8].d() <= f[4].d() {
+        g[T7] = lw(m, li(0x800D_714C), 0);
+        g[T8] = 1;
+        g[A0] = li(0x8012_0000);
+        if g[T7] == 0 {
+            sw(m, li(0x800D_714C), 0, 1);
+            fly_past_turn(m, ctx);
+        }
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[6].set_fl(100.0);
+    g[AT] = li(0x8012_0000);
+    f[4].set_u32l(lw(m, li(0x8012_0BF8), 0) as u32);
+    g[A1] = li(0x800D_7150);
+    f[8].set_fl(f[6].fl() * f[4].fl());
+    f[10].set_u32l(lw(m, g[A1], 4) as u32);
+    f[16].set_fl(f[10].fl() - f[8].fl());
+    sw(m, g[A1], 4, u64::from(f[16].u32l()));
+    let nodes = li(0x8011_A544);
+    g[T0] = lw(m, nodes, 0);
+    if g[T0] != 0 {
+        g[A0] = addu(sp, 0x34);
+        call(imports::func_800174B8, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[0].set_fl(70.0);
+        f[2].set_fl(0.0);
+        f[18].set_fl(-157.0);
+        g[T1] = 1;
+        (g[A0], g[A1], g[A2], g[A3]) = (lw(m, nodes, 0), addu(sp, 0x34), 0, s32(f[0].u32l()));
+        for (off, r) in [(0x10, 0), (0x14, 0), (0x20, 2), (0x24, 2), (0x18, 18)] {
+            sw(m, sp, off, u64::from(f[r].u32l()));
+        }
+        sw(m, sp, 0x1C, 1);
+        call(imports::func_80018480, m, ctx);
+        let g = &mut ctx.gpr;
+        g[T2] = lw(m, nodes, 0);
+        (g[A0], g[A1], g[A2], g[A3]) = (lw(m, g[T2], 0xEC), 2, 3, 0x10);
+        g[T3] = 2;
+        if g[A0] != 0 {
+            sw(m, sp, 0x10, 2);
+            call(imports::func_800181BC, m, ctx);
+        }
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[A0] = li(0x800A_4BDC);
+    g[T4] = lw(m, g[A0], 0);
+    g[V1] = u64::MAX;
+    g[AT] = li(0x800D_0000);
+    if g[T4] != u64::MAX {
+        f[6].set_u32l(lw(m, li(TIME_LEFT), 0) as u32);
+        f[4].set_fl(0.0);
+        g[AT] = li(0x8012_0000);
+        g[V0] = li(0x800A_0000);
+        let mut over = false;
+        if 0.0 <= f[6].fl() {
+            f[10].set_u32l(lw(m, li(0x8012_0BF8), 0) as u32);
+            f[16].set_fl(0.0);
+            f[8].set_fl(f[6].fl() - f[10].fl());
+            g[T5] = 5;
+            over = f[8].fl() <= 0.0;
+            sw(m, li(TIME_LEFT), 0, u64::from(f[8].u32l()));
+            g[AT] = li(0x800A_0000);
+        }
+        if !over {
+            g[V0] = lw(m, li(0x800A_4BA4), 0);
+            g[T6] = g[V0] & 1;
+            g[T7] = g[V0] & 2;
+            if g[T6] != 0 || g[T7] != 0 {
+                over = true;
+                f[18].set_fl(0.0);
+                g[T8] = 5;
+                sw(m, li(TIME_LEFT), 0, 0);
+                g[AT] = li(0x800A_0000);
+            }
+        }
+        if over {
+            sw(m, g[A0], 0, u64::MAX);
+            sw(m, li(0x800A_2198), 0, 5);
+        }
+    }
+    g[RA] = lw(m, sp, 0x2C);
+    g[SP] = addu(sp, 0x78);
+}
+
+/// The start of the scene in [`func_80027A0C`].
+unsafe fn fly_past_start(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[0].set_fl(12.0);
+    sw(m, li(0x800D_7148), 0, u64::from(f[0].u32l()));
+    sw(m, li(0x800D_714C), 0, 0);
+    f[4].set_fl(100.0);
+    f[6].set_fl(f[0].fl() * f[4].fl());
+    (g[A0], g[A1], g[A2], g[A3]) = (li(0x800D_7150), 0, s32(f[6].u32l()), li(50.0f32.to_bits()));
+    call(imports::func_80015268, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[0].set_fl(0.0);
+    (g[A0], g[A1], g[A2], g[A3]) = (li(0x800D_715C), 0, 0, 0);
+    call(imports::func_80015268, m, ctx);
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1]) = (lw(m, li(0x8011_A5D8), 0), li(0x8011_8E50));
+    call(imports::func_80033590, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[8].set_fl(-97.0);
+    sw(m, li(0x8011_8E58), 0, u64::from(f[8].u32l()));
+    (g[A0], g[A1]) = (li(0x8011_8D90), li(0x8011_8E50));
+    call(imports::func_80015288, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[V0] = li(0x8011_8D60);
+    f[16].set_fl(500.0);
+    f[10].set_u32l(lw(m, g[V0], 0x34) as u32);
+    f[18].set_fl(f[10].fl() + f[16].fl());
+    sw(m, g[V0], 0x34, u64::from(f[18].u32l()));
+    (g[A0], g[A1], g[A2], g[A3]) = (0x99, 7, li(0.25f32.to_bits()), li(0.8f32.to_bits()));
+    sw(m, g[SP], 0x10, 0);
+    call(imports::func_80008B14, m, ctx);
+}
+
+/// The camera's poses for its turn in [`func_80027A0C`].
+unsafe fn fly_past_turn(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1]) = (li(0x8011_8E90), li(0x8011_8E50));
+    call(imports::func_80015288, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[0].set_fl(0.0);
+    (g[A0], g[A1], g[A2], g[A3]) = (li(0x8011_8ED0), 0, 0, 0);
+    call(imports::func_80015268, m, ctx);
+    for to in [0x8011_8DD0, 0x8011_8E10] {
+        let g = &mut ctx.gpr;
+        (g[A0], g[A1]) = (li(to), li(0x8011_8D90));
+        call(imports::func_80015288, m, ctx);
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[V0] = li(0x8011_8DE0);
+    f[16].set_fl(500.0);
+    f[10].set_u32l(lw(m, g[V0], 0x30) as u32);
+    g[T9] = 1;
+    f[18].set_fl(f[10].fl() + f[16].fl());
+    sw(m, g[V0], 0x30, u64::from(f[18].u32l()));
+    sh(m, li(0x800A_4BC0), 0, 1);
+}
+
+/// `func_80028498(o)` (**guess**: the menu's figures lining up, the picked one
+/// going to its place in front). The figures `F[i] = 0x801198A8 + 0x38 i`, `i <
+/// [0x8011A26C]` (the picked `c = [0x8011A270]`), have a place `+4`, where they
+/// come from `+0x10` and go to `+0x1C`, a turn `+0x28` and a height `+0x2C`; the
+/// menu's state is `[o + 0x38]`, its choice `[o + 0x34]`:
+/// 1. the floats `[0x800A4BCC]` (from either side) and `[0x800A4BC8]` (from
+///    above) go to 0 by the frame time ([`lineup_times`]);
+/// 2. in state 0 every figure is turned and bobs ([`lineup_idle`]);
+/// 3. with `[0x800A21A8]` set, the figures get where to go ([`lineup_fan`] in
+///    state 0, [`lineup_one`] in state 1, which may end the function), that word
+///    is cleared, `[0x800A21A0]` set and the time `[0x800A25F8]` 0;
+/// 4. [`lineup_move`].
+///
+/// Frame (`sp - 0xA8`): `f20`, `f22`, .. `f30` at `+0x20`..`+0x48`, `s0`..`s7`,
+/// `fp`, `ra` at `+0x50`..`+0x74`, restored; `o` in its home slot; a place at
+/// `+0x88`, the time a move takes at `+0x94`, a cosine and sine at `+0x98`,
+/// `+0x9C`. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'; `o` canonical, the figures in RDRAM; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80028498(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[SP] = addu(g[SP], (-0xA8i64) as u64);
+    let sp = g[SP];
+    const KEPT: [(i32, usize); 10] = [(0x74, RA), (0x70, FP), (0x6C, S7), (0x68, S6), (0x64, S5), (0x60, S4), (0x5C, S3), (0x58, S2), (0x54, S1), (0x50, S0)];
+    for (off, r) in KEPT {
+        sw(m, sp, off, g[r]);
+    }
+    for k in 0..6 {
+        sd(m, sp, 0x20 + 8 * k, f[20 + 2 * k as usize].u64);
+    }
+    sw(m, sp, 0xA8, g[A0]);
+    f[4].set_u32l(lw(m, li(0x800A_9DC0), 0) as u32);
+    sw(m, sp, 0x94, u64::from(f[4].u32l()));
+    lineup_times(m, ctx);
+    ctx.gpr[FP] = li(0x8011_A240);
+    ctx.gpr[V0] = lw(m, li(0x8011_A26C), 0);
+    lineup_idle(m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[20].set_fl(12.0);
+    f[22].set_fl(-116.0);
+    f[24].set_d(1.5);
+    f[26].u64 = ld(m, li(0x800A_9DD8), 0);
+    f[28].u64 = ld(m, li(0x800A_9DE0), 0);
+    f[30].set_fl(90.0);
+    g[AT] = li(0x42B4_0000);
+    g[T1] = lw(m, li(0x800A_21A8), 0);
+    g[T2] = lw(m, sp, 0xA8);
+    let mut on = true;
+    if g[T1] != 0 {
+        g[V1] = lw(m, g[T2], 0x38);
+        g[S5] = 1;
+        if g[V1] == 0 {
+            lineup_fan(m, ctx);
+        } else if g[V1] == 1 {
+            on = lineup_one(m, ctx);
+        } else {
+            g[T3] = g[T2];
+        }
+        sw(m, li(0x800A_21A8), 0, 0);
+        if on {
+            sw(m, li(0x800A_21A0), 0, 1);
+            sw(m, li(0x800A_25F8), 0, 0);
+        }
+    }
+    if on {
+        lineup_move(m, ctx);
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    for k in 0..6 {
+        f[20 + 2 * k as usize].u64 = ld(m, sp, 0x20 + 8 * k);
+    }
+    for (off, r) in KEPT {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0xA8);
+}
+
+/// Step 1 of [`func_80028498`]: `[0x800A4BCC]` up to 0 or down to 0,
+/// `[0x800A4BC8]` down to 0, each by the frame time `[0x80120BF8]`.
+unsafe fn lineup_times(m: &mut Mem, ctx: &mut RecompContext) {
+    let f = &mut ctx.fpr;
+    let (sway, down, dt) = (li(0x800A_4BCC), li(0x800A_4BC8), li(0x8012_0BF8));
+    f[0].set_u32l(lw(m, sway, 0) as u32);
+    f[6].set_fl(0.0);
+    if f[0].fl() < 0.0 {
+        f[8].set_u32l(lw(m, dt, 0) as u32);
+        f[18].set_fl(0.0);
+        f[10].set_fl(f[0].fl() + f[8].fl());
+        f[0].set_u32l(f[10].u32l());
+        if 0.0 < f[0].fl() {
+            f[0].set_fl(0.0);
+        }
+        sw(m, sway, 0, u64::from(f[0].u32l()));
+    }
+    if 0.0 < f[0].fl() {
+        f[8].set_u32l(lw(m, dt, 0) as u32);
+        f[4].set_fl(0.0);
+        f[10].set_fl(f[0].fl() - f[8].fl());
+        f[18].set_u32l(f[10].u32l());
+        sw(m, sway, 0, u64::from(f[18].u32l()));
+        if f[18].fl() < 0.0 {
+            sw(m, sway, 0, 0);
+        }
+    }
+    f[0].set_u32l(lw(m, down, 0) as u32);
+    f[8].set_fl(0.0);
+    if 0.0 < f[0].fl() {
+        f[10].set_u32l(lw(m, dt, 0) as u32);
+        f[6].set_fl(0.0);
+        f[18].set_fl(f[0].fl() - f[10].fl());
+        f[4].set_u32l(f[18].u32l());
+        sw(m, down, 0, u64::from(f[4].u32l()));
+        if f[4].fl() < 0.0 {
+            sw(m, down, 0, 0);
+        }
+    }
+}
+
+/// The turn `[f + 0x28]` of the figure `s0` of [`func_80028498`] at the point
+/// `(x, y)`: away from (12, -116), `atan2(x - 12, -116 - y) - 90`
+/// ([`func_80014F54`]). `x` and `y` are left in the registers `f[a]`, `f[b]`.
+unsafe fn lineup_turn(m: &mut Mem, ctx: &mut RecompContext, [x, y]: [u64; 2], [a, b]: [usize; 2]) {
+    let f = &mut ctx.fpr;
+    f[a].set_u32l(x as u32);
+    f[b].set_u32l(y as u32);
+    f[12].set_fl(f[a].fl() - f[20].fl());
+    f[14].set_fl(f[22].fl() - f[b].fl());
+    call(imports::func_80014F54, m, ctx);
+    let f = &mut ctx.fpr;
+    f[4].set_fl(f[0].fl() - f[30].fl());
+    sw(m, ctx.gpr[S0], 0x28, u64::from(f[4].u32l()));
+}
+
+/// The height `[f + 0x2C]` of the figure `s0` of [`func_80028498`]:
+/// `([0x800A4BCC] f28) cos((1.5 - [0x800A4BC8]) f26)` in doubles, the angle
+/// brought to a float; on the scratch registers `r`.
+unsafe fn lineup_bob(m: &mut Mem, ctx: &mut RecompContext, r: [usize; 5]) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let [a, b, c, d, e] = r;
+    f[a].set_u32l(lw(m, li(0x800A_4BC8), 0) as u32);
+    f[b].set_d(f64::from(f[a].fl()));
+    f[c].set_d(f[24].d() - f[b].d());
+    f[d].set_d(f[c].d() * f[26].d());
+    f[12].set_fl(fpu::cvt_s_d(f[d].d(), fpu::NEAREST));
+    (g[A1], g[A2]) = (addu(g[SP], 0x9C), addu(g[SP], 0x98));
+    call(imports::func_80014CC0, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[e].set_u32l(lw(m, li(0x800A_4BCC), 0) as u32);
+    f[c].set_u32l(lw(m, g[SP], 0x98) as u32);
+    f[a].set_d(f64::from(f[e].fl()));
+    f[d].set_d(f64::from(f[c].fl()));
+    f[b].set_d(f[a].d() * f[28].d());
+    f[e].set_d(f[b].d() * f[d].d());
+    f[a].set_fl(fpu::cvt_s_d(f[e].d(), fpu::NEAREST));
+    sw(m, g[S0], 0x2C, u64::from(f[a].u32l()));
+}
+
+/// Step 2 of [`func_80028498`], in the menu's state 0 for each figure: the turn
+/// at its place but the picked one's ([`lineup_turn`]), and with a z of 106 its
+/// height ([`lineup_bob`]).
+unsafe fn lineup_idle(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let sp = g[SP];
+    g[S1] = 0;
+    if g[V0] as i64 <= 0 {
+        return;
+    }
+    f[30].set_fl(90.0);
+    f[28].u64 = ld(m, li(0x800A_9DC8), 0);
+    f[26].u64 = ld(m, li(0x800A_9DD0), 0);
+    f[24].set_d(1.5);
+    f[22].set_fl(-116.0);
+    f[20].set_fl(12.0);
+    const IDLE: [usize; 5] = [10, 18, 4, 6, 8];
+    loop {
+        let g = &mut ctx.gpr;
+        let i = g[S1];
+        g[T6] = lw(m, sp, 0xA8);
+        g[T7] = lw(m, g[T6], 0x38);
+        g[T8] = sll(subu(sll(i, 3), i), 3);
+        if g[T7] == 0 {
+            g[T0] = lw(m, li(0x8011_A270), 0);
+            g[T9] = li(0x8011_98A8);
+            g[S0] = addu(g[T8], g[T9]);
+            let at = g[S0];
+            if i != g[T0] {
+                let place = [lw(m, at, 4), lw(m, at, 8)];
+                lineup_turn(m, ctx, place, [10, 18]);
+            }
+            let f = &mut ctx.fpr;
+            f[6].set_fl(106.0);
+            f[8].set_u32l(lw(m, at, 0xC) as u32);
+            if f[6].fl() == f[8].fl() {
+                lineup_bob(m, ctx, IDLE);
+            }
+        }
+        let g = &mut ctx.gpr;
+        g[V0] = lw(m, li(0x8011_A26C), 0);
+        g[S1] = addu(i, 1);
+        if g[S1] as i64 >= g[V0] as i64 {
+            return;
+        }
+    }
+}
+
+/// The figure at `at` of [`func_80028498`] goes to the point before the menu's
+/// camera, once that is turned to its target ([`func_80028D60`]): the camera's
+/// place `0x80118D90` plus its rows `0x80118D60`, `+0x10`, `+0x20` times the
+/// floats at `0x800A5154`; its own place moves four fifths of the way to the
+/// camera at once.
+unsafe fn lineup_camera(m: &mut Mem, ctx: &mut RecompContext, at: u64) {
+    call(imports::func_80028D60, m, ctx);
+    let g = &mut ctx.gpr;
+    let v = addu(g[SP], 0x88);
+    (g[A0], g[A1]) = (v, li(0x8011_8D90));
+    call(imports::func_80015288, m, ctx);
+    for k in 0..3 {
+        let g = &mut ctx.gpr;
+        (g[A0], g[A1], g[A2], g[A3]) = (v, v, lw(m, li(0x800A_5154 + 4 * k), 0), li(0x8011_8D60 + 0x10 * k));
+        call(imports::func_800155EC, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1]) = (addu(at, 0x1C), v);
+    call(imports::func_80015288, m, ctx);
+    lineup_near(m, ctx, addu(at, 4));
+}
+
+/// The vector at `v` of [`func_80028498`] four fifths of the way to the
+/// menu's camera: `0.2 v + 0.8 [0x80118D90]`.
+unsafe fn lineup_near(m: &mut Mem, ctx: &mut RecompContext, v: u64) {
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1], g[A2], g[A3]) = (v, li(0.2f32.to_bits()), v, li(0.8f32.to_bits()));
+    sw(m, g[SP], 0x10, li(0x8011_8D90));
+    call(imports::func_80015630, m, ctx);
+}
+
+/// Where the picked figure goes in the menu's state 1 ([`func_80028498`]): it's
+/// `c` = the byte `[0x8011A204 + 3 k]`, `k = [o + 0x34]` the choice, kept in
+/// `[0x8011A270]`. False (and nothing more) if `c` is negative or `k` below 4.
+/// With `[0x800A21A4]` before the camera ([`lineup_camera`]), else to the vector
+/// `0x800A4C0C + 0x20 k`, with `[0x800A4BEC]` only a fifth of the way from the
+/// camera to it. It comes from its place.
+unsafe fn lineup_one(m: &mut Mem, ctx: &mut RecompContext) -> bool {
+    let g = &mut ctx.gpr;
+    let o = lw(m, g[SP], 0xA8);
+    g[T3] = o;
+    g[T4] = lw(m, o, 0x34);
+    g[T6] = subu(sll(g[T4], 2), g[T4]);
+    g[T5] = addu(li(0x8012_0000), g[T6]);
+    g[V0] = lb(m, g[T5], -0x5DFC);
+    sw(m, li(0x8011_A270), 0, g[V0]);
+    g[AT] = li(0x800A_0000);
+    if (g[V0] as i64) < 0 {
+        return false;
+    }
+    g[T7] = o;
+    g[T9] = li(0x800A_0000);
+    g[V1] = lw(m, o, 0x34);
+    g[T8] = addu(g[V1], (-4i64) as u64);
+    if (g[T8] as i64) < 0 {
+        return false;
+    }
+    let figure = |m: &Mem| addu(li(0x8011_98A8), s32((lw(m, li(0x8011_A270), 0) as u32).wrapping_mul(0x38)));
+    let at = figure(m);
+    g[T9] = lw(m, li(0x800A_21A4), 0);
+    if g[T9] == 0 {
+        g[T7] = li(0x800A_4C00);
+        g[T6] = sll(g[V1], 5);
+        g[T5] = addu(g[T6], 0xC);
+        g[T4] = s32((g[V0] as u32).wrapping_mul(0x38));
+        (g[A0], g[A1]) = (addu(at, 0x1C), addu(g[T5], g[T7]));
+        call(imports::func_80015288, m, ctx);
+        ctx.gpr[T8] = lw(m, li(0x800A_4BEC), 0);
+        if ctx.gpr[T8] != 0 {
+            let g = &mut ctx.gpr;
+            g[T9] = lw(m, li(0x8011_A270), 0);
+            g[T0] = s32((g[T9] as u32).wrapping_mul(0x38));
+            lineup_near(m, ctx, addu(at, 0x1C));
+        }
+    } else {
+        lineup_camera(m, ctx, at);
+        let g = &mut ctx.gpr;
+        g[T0] = lw(m, li(0x8011_A270), 0);
+        g[T3] = s32((g[T0] as u32).wrapping_mul(0x38));
+    }
+    let g = &mut ctx.gpr;
+    g[T1] = lw(m, li(0x8011_A270), 0);
+    g[T2] = s32((g[T1] as u32).wrapping_mul(0x38));
+    (g[A0], g[A1]) = (addu(at, 0x10), addu(at, 4));
+    call(imports::func_80015288, m, ctx);
+    true
+}
+
+/// Where the figures go in the menu's state 0 ([`func_80028498`]): the figure
+/// `i` to `(12 + 256 cos a, 256 sin a - 116, 106)`, `a = 90 - 10 (i - c)`
+/// degrees, a fan about the picked one; each but that is turned at its place
+/// ([`lineup_turn`]) and all bob ([`lineup_bob`]). The picked one goes before
+/// the camera with `[0x800A21A4]` ([`lineup_camera`]), else to the vector
+/// `0x800A5148`, its height 0, turned there, and with `[0x800A4BEC]` only a
+/// fifth of the way from the camera. All come from their places.
+unsafe fn lineup_fan(m: &mut Mem, ctx: &mut RecompContext) {
+    let sp = ctx.gpr[SP];
+    let g = &mut ctx.gpr;
+    g[S1] = 0;
+    if g[V0] as i64 <= 0 {
+        return;
+    }
+    let count = |m: &Mem| lw(m, li(0x8011_A26C), 0);
+    let picked = |m: &Mem| lw(m, li(0x8011_A270), 0);
+    g[S0] = li(0x8011_98A8);
+    loop {
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        let (i, at) = (g[S1], g[S0]);
+        g[T3] = picked(m);
+        g[T4] = subu(i, g[T3]);
+        g[T5] = sll(addu(sll(g[T4], 2), g[T4]), 1);
+        g[T6] = 0x5A;
+        g[T7] = subu(g[T6], g[T5]);
+        f[4].set_u32l(g[T7] as u32);
+        f[12].set_fl(fpu::cvt_s_w(f[4].u32l(), fpu::NEAREST));
+        (g[A1], g[A2]) = (addu(sp, 0x9C), addu(sp, 0x98));
+        call(imports::func_80014CC0, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[0].set_fl(256.0);
+        f[18].set_u32l(lw(m, sp, 0x98) as u32);
+        f[10].set_u32l(lw(m, sp, 0x9C) as u32);
+        g[T8] = picked(m);
+        f[4].set_fl(f[0].fl() * f[10].fl());
+        f[8].set_fl(f[0].fl() * f[18].fl() + f[20].fl());
+        f[6].set_fl(106.0);
+        f[18].set_fl(f[4].fl() + f[22].fl());
+        for (off, r) in [(0x1C, 8), (0x24, 6), (0x20, 18)] {
+            sw(m, at, off, u64::from(f[r].u32l()));
+        }
+        if i != g[T8] {
+            let place = [lw(m, at, 4), lw(m, at, 8)];
+            lineup_turn(m, ctx, place, [8, 10]);
+        }
+        lineup_bob(m, ctx, [18, 6, 8, 10, 4]);
+        let g = &mut ctx.gpr;
+        g[T9] = picked(m);
+        g[T0] = li(0x800A_0000);
+        if i == g[T9] {
+            g[T0] = lw(m, li(0x800A_21A4), 0);
+            if g[T0] != 0 {
+                lineup_camera(m, ctx, at);
+            } else {
+                let g = &mut ctx.gpr;
+                (g[A0], g[A1]) = (addu(at, 0x1C), li(0x800A_5148));
+                call(imports::func_80015288, m, ctx);
+                let place = [0, 4].map(|off| lw(m, li(0x800A_5148), off));
+                ctx.fpr[8].set_fl(0.0);
+                sw(m, at, 0x2C, 0);
+                lineup_turn(m, ctx, place, [6, 10]);
+                let g = &mut ctx.gpr;
+                g[T1] = lw(m, li(0x800A_4BEC), 0);
+                (g[A2], g[A3]) = (addu(at, 0x1C), li(0x3F4C_0000));
+                if g[T1] != 0 {
+                    lineup_near(m, ctx, addu(at, 0x1C));
+                }
+            }
+        }
+        let g = &mut ctx.gpr;
+        (g[A0], g[A1]) = (addu(at, 0x10), addu(at, 4));
+        call(imports::func_80015288, m, ctx);
+        let g = &mut ctx.gpr;
+        g[T2] = count(m);
+        g[S1] = addu(i, 1);
+        g[S0] = addu(at, 0x38);
+        if g[S1] as i64 >= g[T2] as i64 {
+            return;
+        }
+    }
+}
+
+/// Step 4 of [`func_80028498`], while `[0x800A21A0]` is set and the time `t =
+/// [0x800A25F8]` is below what the move takes (`[sp + 0x94]`, or 0.5 with
+/// `[0x800A4BD0]`): `t` goes on by the frame time, the figures (in state 1 only
+/// the picked one) stand `t` over that of the way. At the end `t` stays there,
+/// `[0x800A21A0]` is cleared and, with `[0x800A4BEC]`, that too: the picked
+/// figure goes to the vector `0x800A5148` (in state 0) or the camera's target
+/// `0x80118E50`, its height 0.
+unsafe fn lineup_move(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let sp = g[SP];
+    let (time, moving) = (li(0x800A_25F8), li(0x800A_21A0));
+    g[T3] = lw(m, li(0x800A_4BD0), 0);
+    f[16].set_u32l(lw(m, time, 0) as u32);
+    g[A0] = moving;
+    if g[T3] != 0 {
+        f[18].set_fl(0.5);
+        sw(m, sp, 0x94, u64::from(f[18].u32l()));
+    }
+    g[V1] = lw(m, moving, 0);
+    g[AT] = li(0x800A_0000);
+    if g[V1] == 0 {
+        return;
+    }
+    f[8].set_u32l(lw(m, sp, 0x94) as u32);
+    g[AT] = li(0x8012_0000);
+    if !(f[16].fl() < f[8].fl()) {
+        return;
+    }
+    f[6].set_u32l(lw(m, li(0x8012_0BF8), 0) as u32);
+    g[V0] = lw(m, li(0x8011_A26C), 0);
+    f[16].set_fl(f[16].fl() + f[6].fl());
+    g[AT] = li(0x800A_0000);
+    if f[8].fl() <= f[16].fl() {
+        f[16].set_u32l(f[8].u32l());
+        sw(m, moving, 0, 0);
+        g[V1] = 0;
+    }
+    sw(m, time, 0, u64::from(f[16].u32l()));
+    for i in 0..(g[V0] as i64).max(0) as u64 {
+        lineup_step(m, ctx, i);
+    }
+    let g = &mut ctx.gpr;
+    if g[V0] as i64 > 0 {
+        g[AT] = li(0x800A_0000);
+    }
+    let done = g[V1] == 0;
+    g[V1] = li(0x800A_0000);
+    if !done {
+        return;
+    }
+    g[V1] = li(0x800A_4BEC);
+    g[T8] = lw(m, g[V1], 0);
+    if g[T8] == 0 {
+        return;
+    }
+    let o = lw(m, sp, 0xA8);
+    sw(m, g[V1], 0, 0);
+    let figure = |m: &Mem| addu(li(0x8011_98A8), s32((lw(m, li(0x8011_A270), 0) as u32).wrapping_mul(0x38)));
+    g[V0] = lw(m, li(0x8011_A270), 0);
+    g[T9] = o;
+    g[T0] = lw(m, o, 0x38);
+    g[A0] = addu(figure(m), 4);
+    g[A1] = if g[T0] != 0 { li(0x8011_8E50) } else { li(0x800A_5148) };
+    if g[T0] != 0 {
+        g[T2] = s32((g[V0] as u32).wrapping_mul(0x38));
+    } else {
+        g[T1] = s32((g[V0] as u32).wrapping_mul(0x38));
+    }
+    call(imports::func_80015288, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[6].set_fl(0.0);
+    g[T3] = lw(m, li(0x8011_A270), 0);
+    g[T4] = s32((g[T3] as u32).wrapping_mul(0x38));
+    g[T6] = figure(m);
+    sw(m, g[T6], 0x2C, 0);
+}
+
+/// The figure `i` in [`lineup_move`], `f16` of `[sp + 0x94]` of the way.
+unsafe fn lineup_step(m: &mut Mem, ctx: &mut RecompContext, i: u64) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[T4] = lw(m, g[SP], 0xA8);
+    f[10].set_u32l(lw(m, g[SP], 0x94) as u32);
+    g[T6] = lw(m, g[T4], 0x38);
+    if g[T6] == 1 {
+        g[T5] = lw(m, li(0x8011_A270), 0);
+        if i != g[T5] {
+            return;
+        }
+    }
+    f[0].set_fl(f[16].fl() / f[10].fl());
+    g[T7] = s32((i as u32).wrapping_mul(0x38));
+    let at = addu(li(0x8011_98A8), g[T7]);
+    let float = |m: &Mem, off: i32| f32::from_bits(lw(m, at, off) as u32);
+    let [x, y, z] = [0x10, 0x14, 0x18].map(|off| float(m, off));
+    f[2].set_fl(x);
+    f[12].set_fl(y);
+    f[14].set_fl(z);
+    f[4].set_u32l(lw(m, at, 0x1C) as u32);
+    f[10].set_u32l(lw(m, at, 0x20) as u32);
+    f[18].set_fl(f[4].fl() - f[2].fl());
+    f[4].set_fl(f[10].fl() - f[12].fl());
+    f[6].set_fl(f[18].fl() * f[0].fl());
+    f[8].set_fl(f[6].fl() + f[2].fl());
+    f[18].set_fl(f[4].fl() * f[0].fl());
+    sw(m, at, 4, u64::from(f[8].u32l()));
+    f[8].set_u32l(lw(m, at, 0x24) as u32);
+    f[10].set_fl(f[8].fl() - f[14].fl());
+    f[6].set_fl(f[18].fl() + f[12].fl());
+    f[4].set_fl(f[10].fl() * f[0].fl());
+    sw(m, at, 8, u64::from(f[6].u32l()));
+    f[18].set_fl(f[4].fl() + f[14].fl());
+    sw(m, at, 0xC, u64::from(f[18].u32l()));
+}
+
 /// `func_80028D60()` (a camera turned to its target, **guess**): with the
 /// position `P` = the vector at `0x80118D90` and the target `Q` =
 /// `0x80118E50`, `d = Q - P` normalised
@@ -13620,6 +15872,141 @@ pub unsafe extern "C" fn func_80029494(rdram: *mut u8, ctx: *mut RecompContext) 
     g[RA] = lw(m, g[SP], 0x1C);
     g[S0] = lw(m, g[SP], 0x18);
     g[SP] = addu(g[SP], 0x28);
+}
+
+/// `func_8002963C(o)` (**guess**: the parts for pods in a shop's window loaded):
+/// the parts in the pod by their class `c` (0 to 6) go to the entries `0x8011A050 +
+/// 0x38 c`: its number (6 for each class, [`SHOP_PARTS`]) and its state, from the bytes
+/// `[0x80113E7D + c]`, `[0x80113E84 + c]`. Then the list of figures `0x801198A8`,
+/// 0x38 bytes each, `[0x8011A26C]` of them, by the menu's state `[o + 8]`:
+/// - 7 (**guess**: the shop): of each class the parts the player may buy: those
+///   but the one in the pod for which the races won (`n`, below) are at least the
+///   part's byte `+2` and 3; the state 0xFF;
+/// - 4 (**guess**: the junkyard): seven, one of each class, from the bytes
+///   `[0x8011A211 + 3 c]` and `+1`;
+/// - else none.
+///
+/// Last the figures' models (the parts' words `+8`) are loaded into the places from
+/// 0x62 on, and those of the parts in the pod from 0x8E on ([`backdrop`]).
+///
+/// `n` counts the bits of the four bytes `0x80113E68..`, of each as many of the
+/// lowest as `0x800A21B4..` say (modulo 32; a byte).
+///
+/// Frame (`sp - 0x28`): `s0`..`s2`, `ra` at `+0x18`..`+0x24`, restored. Leaves the
+/// scratch registers as the C does.
+///
+/// Domain: the callee's; the models fit on the heap; the parts' numbers in
+/// the table.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8002963C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    const SAVED: [(i32, usize); 4] = [(0x24, RA), (0x18, S0), (0x1C, S1), (0x20, S2)];
+    let (count, figures, own) = (li(0x8011_A26C), li(0x8011_98A8), li(0x8011_A050));
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    let (sp, o) = (g[SP], g[A0]);
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    sw(m, count, 0, 0);
+    let mut won = 0;
+    for i in 0..4 {
+        g[V1] = addu(li(0x8011_0000), i);
+        let n = lbu(m, addu(li(0x800A_21B4), i), 0);
+        if n > 0 {
+            g[V1] = lbu(m, g[V1], 0x3E68);
+            for bit in 0..n {
+                if g[V1] >> (bit & 31) & 1 != 0 {
+                    won = (won + 1) & 0xFF;
+                }
+            }
+        }
+    }
+    for c in 0..7 {
+        let (from, entry) = (addu(li(0x8011_3E60), c), addu(own, 0x38 * c));
+        let (part, state) = (addu(lbu(m, from, 0x1D), 6 * c), lbu(m, from, 0x24));
+        sb(m, entry, 0, part);
+        sb(m, entry, 1, state);
+    }
+    let figure = |m: &mut Mem, g: &mut [u64; 32], part: u64, state: u64| {
+        g[V0] = lw(m, count, 0);
+        g[V1] = addu(figures, s32((g[V0] as u32).wrapping_mul(0x38)));
+        sw(m, count, 0, addu(g[V0], 1));
+        sb(m, g[V1], 0, part);
+        sb(m, g[V1], 1, state);
+    };
+    g[T2] = li(0x8011_A240);
+    g[V0] = lw(m, o, 8);
+    g[AT] = 4;
+    match g[V0] {
+        7 => {
+            (g[T0], g[T1], g[T3], g[RA]) = (figures, 0x38, 0xFF, 6);
+            for c in 0..7 {
+                g[T4] = lb(m, addu(own, 0x38 * c), 0);
+                g[T5] = addu(g[T4], u64::MAX);
+                for part in 6 * c..6 * c + 6 {
+                    if part != g[T4] && won >= lbu(m, addu(li(SHOP_PARTS), 0x10 * part), 2) + 3 {
+                        figure(m, g, part, 0xFF);
+                    }
+                }
+            }
+        }
+        4 => {
+            (g[T0], g[T1], g[RA]) = (figures, 0x38, 6);
+            for c in 0..7 {
+                let from = addu(li(0x8011_A210), 3 * c);
+                let (part, state) = (addu(lb(m, from, 1), 6 * c), lbu(m, from, 2));
+                figure(m, g, part, state);
+            }
+        }
+        _ => {}
+    }
+    g[S0] = li(SHOP_PARTS);
+    g[S1] = 0;
+    g[T9] = lw(m, count, 0);
+    if (g[T9] as i64) > 0 {
+        g[S2] = figures;
+        loop {
+            shown_part(m, ctx, 0x62);
+            let g = &mut ctx.gpr;
+            g[T2] = li(0x8011_A240);
+            g[T9] = lw(m, count, 0);
+            if (g[S1] as i64) >= g[T9] as i64 {
+                break;
+            }
+        }
+    }
+    ctx.gpr[S1] = 0;
+    ctx.gpr[S2] = own;
+    for _ in 0..7 {
+        shown_part(m, ctx, 0x8E);
+    }
+    let g = &mut ctx.gpr;
+    g[AT] = 7;
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x28);
+}
+
+/// The parts for pods, 16 bytes each (**guess**), from the ROM.
+const SHOP_PARTS: u32 = 0x800A_2DE0;
+
+/// The entry `s2` of [`func_8002963C`], its number `s1`: its part's model into the
+/// place `s1 + first`; then the next.
+unsafe fn shown_part(m: &mut Mem, ctx: &mut RecompContext, first: u64) {
+    let g = &mut ctx.gpr;
+    g[T6] = lb(m, g[S2], 0);
+    g[T7] = sll(g[T6], 4);
+    g[T8] = addu(g[S0], g[T7]);
+    let (model, k) = (lw(m, g[T8], 8), addu(g[S1], first));
+    backdrop(m, ctx, model, k);
+    let g = &mut ctx.gpr;
+    g[S1] = addu(g[S1], 1);
+    g[S2] = addu(g[S2], 0x38);
 }
 
 /// `func_80029C24()`: two scaled counts and a flag (**guess** at the
@@ -16275,6 +18662,30 @@ pub unsafe extern "C" fn func_8002FE94(rdram: *mut u8, ctx: *mut RecompContext) 
     g[V0] = g[V1];
 }
 
+/// `func_80030274(i)`: the spline `i` loaded ([`func_80030174`]
+/// (crate::loader::func_80030174)`(i, sp + 0x1C)`), its address returned, 0 for
+/// an unknown one.
+///
+/// Frame (`sp - 0x20`): `ra` at `+0x14`, restored; the address at `+0x1C`.
+///
+/// Domain: the callee's.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80030274(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    g[A1] = addu(g[SP], 0x1C);
+    call(imports::func_80030174, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[V0] = lw(m, g[SP], 0x1C);
+    g[SP] = addu(g[SP], 0x20);
+}
+
 /// `func_80030A7C(p, q)`: merge the word list `q` into the model-style
 /// header `p` (tags as in model headers; **guess** at the purpose).
 /// 1. Node list: for each word of `p` before its -1 terminator, a nonzero
@@ -16380,6 +18791,153 @@ pub unsafe extern "C" fn func_80030A7C(rdram: *mut u8, ctx: *mut RecompContext) 
         }
         g[T1] = lw(m, g[V1], 0);
     }
+}
+
+/// `func_80030C98()` (**guess**: a track's models loaded for a race): the
+/// track's model `[0x800A284C]`, with the model `[0x800A2850]` merged into it if
+/// that is from 0 on ([`func_80030A7C`]), shown and its animations started. With
+/// `[0x800A2854]` from 0 on that model (the sky, **guess**) is loaded, shown and
+/// started too, and the two nodes are the children (`0x8011AC80`, `+4`) of the
+/// group node `0x8011AC60`, which the cameras draw; else they draw the track's
+/// node. The first two cameras get the screen from (8, 8) to (312, 232)
+/// ([`func_800862D8`]), the second bit 0 of its flags and 0 after ([`func_8008635C`]).
+///
+/// QUIRK: the models aren't checked: without one the word at address 0 is
+/// taken.
+///
+/// Frame (`sp - 0x28`): `s0`, `ra` at `+0x20`, `+0x24`, restored. Leaves the
+/// scratch registers as the C does.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80030C98(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[T6] = lw(m, li(0x800A_2854), 0);
+    let sky = g[T6] as i64 >= 0;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x24, g[RA]);
+    sw(m, sp, 0x20, g[S0]);
+    let (group, list) = (li(0x8011_AC60), li(0x8011_AC80));
+    if sky {
+        (g[A0], g[A1]) = (group, 0x5064);
+        call(imports::func_80018324, m, ctx);
+        (ctx.gpr[T0], ctx.gpr[T1]) = (2, list);
+        sw(m, group, 0x14, 2);
+        sw(m, group, 0x18, list);
+    }
+    let track = model_of(m, ctx, lw(m, li(0x800A_284C), 0));
+    ctx.gpr[S0] = track;
+    let more = lw(m, li(0x800A_2850), 0);
+    if more as i64 >= 0 {
+        let more = model_of(m, ctx, more);
+        (ctx.gpr[A0], ctx.gpr[A1]) = (track, more);
+        call(imports::func_80030A7C, m, ctx);
+    }
+    let node = lw(m, track, 0);
+    model_shown(m, ctx, node, true, if sky { T2 } else { T7 });
+    if sky {
+        model_starts(m, ctx, track);
+        let node = lw(m, track, 0);
+        ctx.gpr[T3] = node;
+        sw(m, list, 0, node);
+        let sky = model_of(m, ctx, lw(m, li(0x800A_2854), 0));
+        let g = &mut ctx.gpr;
+        g[S0] = sky;
+        g[T4] = lw(m, sky, 0);
+        let node = g[T4];
+        model_shown(m, ctx, node, true, T5);
+        model_starts(m, ctx, sky);
+        let node = lw(m, sky, 0);
+        ctx.gpr[T6] = node;
+        sw(m, list, 4, node);
+    }
+    for (i, r) in (0..2).zip(if sky { [T7, T8] } else { [T8, T9] }) {
+        let g = &mut ctx.gpr;
+        g[r] = 0xE8;
+        sw(m, sp, 0x10, 0xE8);
+        (g[A0], g[A1], g[A2], g[A3]) = (i, 8, 8, 0x138);
+        call(imports::func_800862D8, m, ctx);
+    }
+    (ctx.gpr[A0], ctx.gpr[A1]) = (1, 0);
+    call(imports::func_8008635C, m, ctx);
+    ctx.gpr[A0] = if sky { group } else { lw(m, track, 0) };
+    call(imports::func_80087754, m, ctx);
+    if !sky {
+        model_starts(m, ctx, track);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x24);
+    g[S0] = lw(m, sp, 0x20);
+    g[SP] = addu(sp, 0x28);
+}
+
+/// `func_80030EA0()` (**guess**: what comes before a scene): two times for sounds
+/// ([`func_80008F58`]`(50.0, 300.0)`), the two buffers for drawing
+/// ([`func_80030B90`](crate::heap::func_80030B90),
+/// [`func_80030C08`](crate::heap::func_80030C08)), the picture's fog
+/// ([`func_8002FDF8`]); with a track `[0x800A284C]` (not -1) its models
+/// ([`func_80030C98`]), else the pools `"cMan"` (6), `"Jdge"` and `"Hang"` (1 each,
+/// [`func_80030298`](crate::pools::func_80030298)). Then bit 11 of `[0x800D697C]`
+/// is cleared and bit 0 set, the background black ([`func_80086CC8`]) and the fog's
+/// colour white, from 0x3E4 to 0x3E8 ([`func_80038DF8`]), and `[0x800A6758] = 1`.
+///
+/// Frame (`sp - 0x20`): `ra` at `+0x1C`, restored; the callee's arguments at
+/// `+0x10`, `+0x14`. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80030EA0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x1C, g[RA]);
+    f[12].set_fl(50.0);
+    f[14].set_fl(300.0);
+    for step in [imports::func_80008F58 as crate::recomp::RecompFn, imports::func_80030B90, imports::func_80030C08, imports::func_8002FDF8] {
+        call(step, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    let man = li(0x634D_616E);
+    g[T6] = lw(m, li(0x800A_284C), 0);
+    (g[AT], g[A0]) = (u64::MAX, man);
+    if g[T6] != u64::MAX {
+        call(imports::func_80030C98, m, ctx);
+    } else {
+        for (id, n) in [(man, 6), (li(0x4A64_6765), 1), (li(0x4861_6E67), 1)] {
+            pod_call(m, ctx, imports::func_80030298, &[id, n]);
+        }
+    }
+    let flags = li(0x800D_697C);
+    let g = &mut ctx.gpr;
+    g[T7] = lw(m, flags, 0);
+    g[AT] = !0x800;
+    g[T8] = g[T7] & g[AT];
+    sw(m, flags, 0, g[T8]);
+    pod_call(m, ctx, imports::func_80086CC8, &[0, 0, 0]);
+    let g = &mut ctx.gpr;
+    (g[T9], g[T0]) = (0xFF, 0xFF);
+    sw(m, sp, 0x14, 0xFF);
+    sw(m, sp, 0x10, 0xFF);
+    pod_call(m, ctx, imports::func_80038DF8, &[0x3E4, 0x3E8, 0xFF, 0xFF]);
+    let g = &mut ctx.gpr;
+    g[V0] = li(0x800D_6960);
+    g[T1] = lw(m, flags, 0);
+    g[RA] = lw(m, sp, 0x1C);
+    g[T3] = 1;
+    g[T2] = g[T1] | 1;
+    sw(m, flags, 0, g[T2]);
+    g[AT] = li(0x800A_0000);
+    sw(m, li(0x800A_6758), 0, 1);
+    g[SP] = addu(sp, 0x20);
 }
 
 /// `func_80030FA0()`: colour -103 = `(0, 0, 0, 255)` ([`func_8000AB24`]),
@@ -16558,6 +19116,213 @@ pub unsafe extern "C" fn func_800313D8(rdram: *mut u8, ctx: *mut RecompContext) 
     }
     g[V0] = g[A0];
 }
+
+/// `func_80031C04(o)` (**guess**: a pod's sounds in its player's channel, each frame):
+/// the channel `i` is the byte `[[o + 0x1E70] + 0x10]`. In turn:
+/// - bit 26 of `[o + 0x64]`: it is stopped ([`func_80031BBC`]);
+/// - bit 12 or 14 of `[o + 0x60]`: nothing;
+/// - bit 14 of `[o + 0x64]` (the pod in grief): the entry 11 ([`func_800319F4`]);
+/// - the six engine parts' heats `[o + 0x288 ..]`, taken in order as long as they
+///   grow, one with bit 3 of its word `[o + 0x2A0 ..]` (it burns): the entry 9
+///   as loud as 248 times the highest ([`func_80031AB0`]), and once ([`func_80009524`]
+///   `(i, 0x40000)`, else cleared) the pilot ([`speaker`]) says the thing 12;
+/// - bit 9 of `[o + 0x64]`: stopped, a random number drawn for nothing (QUIRK);
+/// - bit 13 there (boosting): the entry 4, and once (`0x80000`) the pilot says 2;
+/// - else bit 23 of `[o + 0x60]`: the entry 3 with the value 0xFAFA shifted down by
+///   16 times what the speed `[o + 0x1A0]` lacks of 800; no more after it.
+///
+/// Then, faster than 50, by the flags `[t + 0x2C]` of the ground's `t =`
+/// [`func_800183A8`]`([o + 0x140])`: bit 0 stops the channel, else each of the bits 3,
+/// 4, 9, 10 starts the entry 0.
+///
+/// Frame (`sp - 0x38`): `s0` (`= o`, then `t`), `ra` at `+0x28`, `+0x2C`, restored; the
+/// callee's arguments at `+0x10`; `i` at `+0x30`. Leaves the scratch registers as the
+/// C does.
+///
+/// Domain: the callees'; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80031C04(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[SP] = addu(g[SP], (-0x38i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x2C, g[RA]);
+    sw(m, sp, 0x28, g[S0]);
+    let o = g[A0];
+    g[S0] = o;
+    g[V0] = lw(m, o, 0x64);
+    g[T6] = lw(m, o, 0x1E70);
+    g[AT] = li(0xBF80_0000);
+    f[2].set_fl(-1.0);
+    g[T7] = sll(g[V0], 5);
+    g[A1] = 0;
+    g[A3] = lbu(m, g[T6], 0x10);
+    if (g[T7] as i64) < 0 {
+        let i = g[A3];
+        pod_call(m, ctx, imports::func_80031BBC, &[i]);
+    } else {
+        g[V1] = lw(m, o, 0x60);
+        (g[T8], g[T9]) = (g[V1] & 0x1000, g[V1] & 0x4000);
+        if g[T8] == 0 {
+            g[T0] = g[V0] & 0x4000;
+            if g[T9] == 0 {
+                pod_heard(m, ctx);
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x2C);
+    g[S0] = lw(m, sp, 0x28);
+    g[SP] = addu(sp, 0x38);
+}
+
+/// [`func_80031C04`] from the pod in grief on.
+unsafe fn pod_heard(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let (sp, o, i) = (g[SP], g[S0], g[A3]);
+    let start = |m: &mut Mem, ctx: &mut RecompContext, entry: u64| pod_call(m, ctx, imports::func_800319F4, &[i, entry]);
+    g[V1] = 0;
+    if g[T0] != 0 {
+        start(m, ctx, 0xB);
+        return;
+    }
+    // The hottest part's heat; its bits and those of the ones passed over.
+    for k in 0..6 {
+        f[0].set_u32l(lw(m, o, 0x288 + 4 * k) as u32);
+        if f[2].fl() < f[0].fl() {
+            g[T1] = lw(m, o, 0x2A0 + 4 * k);
+            f[2].set_u32l(f[0].u32l());
+            g[A1] |= g[T1];
+        }
+    }
+    (g[V0], g[V1]) = (addu(o, 0x18), 0x18);
+    g[T2] = g[A1] & 8;
+    sw(m, sp, 0x30, i);
+    if g[T2] != 0 {
+        f[4].set_fl(248.0);
+        f[6].set_fl(f[2].fl() * f[4].fl());
+        f[8].set_u32l(fpu::trunc_w_s(f[6].fl()));
+        g[AT] = li(0x4378_0000);
+        g[T4] = sll(s32(f[8].u32l()), 16);
+        let loud = sra(g[T4], 16);
+        pod_call(m, ctx, imports::func_80031AB0, &[i, 9, loud]);
+        said_once(m, ctx, i, 0x4_0000, 0xC);
+        return;
+    }
+    pod_call(m, ctx, imports::func_8000955C, &[i, li(0x4_0000)]);
+    let g = &mut ctx.gpr;
+    g[V0] = lw(m, o, 0x64);
+    (g[T4], g[T5]) = (g[V0] & 0x200, g[V0] & 0x2000);
+    if g[T4] != 0 {
+        call(imports::func_80082BE0, m, ctx);
+        pod_call(m, ctx, imports::func_80031BBC, &[i]);
+        return;
+    }
+    if g[T5] != 0 {
+        start(m, ctx, 4);
+        said_once(m, ctx, i, 0x8_0000, 2);
+    } else {
+        g[T4] = lw(m, o, 0x60);
+        g[T5] = sll(g[T4], 8);
+        if (g[T5] as i64) < 0 {
+            let f = &mut ctx.fpr;
+            f[2].set_fl(1.0);
+            f[16].set_fl(800.0);
+            f[10].set_u32l(lw(m, o, 0x1A0) as u32);
+            f[18].set_fl(1.0);
+            f[0].set_fl(f[10].fl() / f[16].fl());
+            if f[2].fl() < f[0].fl() {
+                f[0].set_u32l(f[2].u32l());
+            }
+            f[4].set_fl(f[18].fl() - f[0].fl());
+            f[6].set_fl(16.0);
+            f[8].set_fl(f[4].fl() * f[6].fl());
+            f[10].set_u32l(fpu::trunc_w_s(f[8].fl()));
+            g[AT] = li(0x4180_0000);
+            (g[T8], g[T7]) = (0xFAFA, s32(f[10].u32l()));
+            g[T9] = sll(srav(g[T8], g[T7]), 16);
+            let value = sra(g[T9], 16);
+            pod_call(m, ctx, imports::func_80031AB0, &[i, 3, value]);
+            return;
+        }
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[A0] = lw(m, o, 0x140);
+    g[AT] = li(0x4248_0000);
+    if g[A0] == 0 {
+        return;
+    }
+    f[16].set_fl(50.0);
+    f[18].set_u32l(lw(m, o, 0x1A0) as u32);
+    if !(f[16].fl() < f[18].fl()) {
+        return;
+    }
+    call(imports::func_800183A8, m, ctx);
+    let g = &mut ctx.gpr;
+    let ground = g[V0];
+    g[S0] = ground;
+    if ground == 0 {
+        return;
+    }
+    g[V1] = lw(m, ground, 0x2C);
+    (g[T1], g[T2]) = (g[V1] & 1, g[V1] & 8);
+    if g[T1] != 0 {
+        pod_call(m, ctx, imports::func_80031BBC, &[i]);
+        return;
+    }
+    if g[T2] != 0 {
+        start(m, ctx, 0);
+    }
+    for (r, bit) in [(T3, 0x10), (T4, 0x200), (T5, 0x400)] {
+        let g = &mut ctx.gpr;
+        g[V0] = lw(m, ground, 0x2C);
+        g[r] = g[V0] & bit;
+        g[A0] = i;
+        if g[r] != 0 {
+            start(m, ctx, 0);
+        }
+    }
+}
+
+/// Once, until the `bit` of the player's flag word is cleared again, the pilot says
+/// the thing `x` ([`func_80009524`], [`func_8000953C`], [`speaker`]).
+unsafe fn said_once(m: &mut Mem, ctx: &mut RecompContext, i: u64, bit: u64, x: u64) {
+    pod_call(m, ctx, imports::func_80009524, &[i, bit]);
+    let g = &mut ctx.gpr;
+    g[T6] = li(0x8000_0000);
+    if g[V0] == 0 {
+        speaker(m, g, [T6, T7, T8, T9, T0]);
+        let pilot = g[A1];
+        one_of(m, ctx, 1, pilot, [x; 5], [T1, T2, T3]);
+        pod_call(m, ctx, imports::func_8000953C, &[i, bit]);
+    }
+}
+
+/// The time left of [`func_80027150`], the figures' turning speeds and angles, the
+/// next shot.
+const PODIUM_TIME: u32 = 0x800D_7124;
+const PODIUM_SPEEDS: u32 = 0x800D_7128;
+const PODIUM_ANGLES: u32 = 0x800D_7138;
+const PODIUM_SHOT: u32 = 0x800D_7144;
+/// Where the camera goes and what it is to look at.
+const PODIUM_FROM: u32 = 0x8011_8E10;
+const PODIUM_AT: u32 = 0x8011_8ED0;
+
+/// A shot of [`func_80027150`]: once less time is left than this; what to look at (as
+/// before), the camera's place; the C's registers for the two times, the
+/// shot's number, the next one and 1.
+type PodiumShot = (f32, Option<[f32; 3]>, [f32; 3], [usize; 2], [usize; 3]);
+
+const PODIUM_SHOTS: [PodiumShot; 5] = [
+    (34.0, Some([0.0, 0.0, 25.0]), [-500.0, 250.0, 150.0], [10, 16], [T4, T5, T6]),
+    (27.0, None, [-500.0, -200.0, 50.0], [18, 4], [T7, T8, T9]),
+    (24.0, Some([0.0, -150.0, -25.0]), [800.0, -400.0, 0.0], [6, 8], [T0, T1, T2]),
+    (18.0, Some([0.0, 150.0, -50.0]), [100.0, 300.0, -25.0], [10, 16], [T3, T4, T5]),
+    (13.0, Some([0.0, 0.0, 25.0]), [-5000.0, -2000.0, 1000.0], [18, 4], [T6, T7, T8]),
+];
 
 /// `func_80031F80(p)`: the destination of [`func_80031FA4`]'s animation,
 /// `[[0x800A2DD4] + 4] = [p + 8]`. Leaves `t7` = the object, `t6` = the
@@ -24432,6 +27197,505 @@ pub unsafe extern "C" fn func_80042EEC(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x40);
 }
 
+/// `func_80043598(o)` (**guess**: a view's camera, each frame), nothing in the
+/// state `[o + 0x7C]` 0 or without a camera (`[o + 0x74]` negative). With a pod `p =
+/// [o + 0xF4]`:
+/// - with `[0x800A5998]` the state is 4 and bit 20 of `[p + 0x60]` cleared;
+/// - else, unless bit 5 of `[p + 0x60]` is set, the time `[0x800A4AD8]` falls by the
+///   frame time ([`FRAME_TIME`], in double), and at 0 the view changes
+///   ([`view_drawn`]).
+///
+/// Then `[o + 0x2B8] = 100.0`, `[o + 0x2B4] = 5.0`, and the state's camera: 1 and 2
+/// [`func_80041F40`], 4 and 5 [`func_80041D14`], 6 [`func_80042970`], 7
+/// [`func_80041258`], 8 and 9 [`func_800419EC`]; none for others. Its matrix `o +
+/// 0x20` is turned to the target `o + 0x138` with its own roll
+/// ([`func_80016F0C`](crate::math::func_80016F0C), [`func_80082624`]). If the view
+/// `[o + 0x78]` is drawn ([`func_8000BB78`]), its record's words 4 and 3
+/// ([`func_80017F28`]`([o + 0x74])`, [`func_8001811C`]) become `[o + 0x2AC]` (the first
+/// -0x100 with `[0x800A5998]`), its fog is eased ([`func_80042EEC`]), the byte of
+/// [`func_80011814`] or with bit 3 of `[o + 0x2A8]` [`func_800117F0`] set, and
+/// [`func_80042BB8`].
+///
+/// Frame (`sp - 0xA8`): `s0` (`= o`), `ra` at `+0x20`, `+0x24`, restored; `o + 0x20`
+/// at `+0x28`, `p` at `+0x30` (when it was needed), the turned matrix at `+0x38`,
+/// its angles at `+0x78`, the matrix's at `+0x90`. Leaves the scratch registers as
+/// the C does.
+///
+/// Domain: the callees'; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80043598(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0xA8i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x24, g[RA]);
+    sw(m, sp, 0x20, g[S0]);
+    let o = g[A0];
+    g[S0] = o;
+    g[T6] = lw(m, o, 0x7C);
+    if g[T6] != 0 {
+        g[T7] = lw(m, o, 0x74);
+        if g[T7] as i64 >= 0 {
+            view_step(m, ctx, o);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x24);
+    g[S0] = lw(m, sp, 0x20);
+    g[SP] = addu(sp, 0xA8);
+}
+
+/// The frame of [`func_80043598`] for a view that is on.
+unsafe fn view_step(m: &mut Mem, ctx: &mut RecompContext, o: u64) {
+    let g = &mut ctx.gpr;
+    let sp = g[SP];
+    let test = li(0x800A_5998);
+    g[A0] = lw(m, o, 0xF4);
+    g[V1] = li(0x800A_0000);
+    let pod = g[A0];
+    if pod != 0 {
+        g[V1] = lw(m, test, 0);
+        g[T8] = 4;
+        if g[V1] != 0 {
+            sw(m, o, 0x7C, 4);
+            g[T9] = lw(m, pod, 0x60);
+            g[T0] = g[T9] & !0x10_0000;
+            sw(m, pod, 0x60, g[T0]);
+        } else {
+            g[T1] = lw(m, pod, 0x60);
+            g[T2] = g[T1] & 0x20;
+            g[V0] = u64::from(g[T2] == 0);
+            g[V1] = li(0x800A_0000);
+            if g[V0] != 0 {
+                view_drawn(m, ctx, o, pod);
+            }
+        }
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[4].set_fl(100.0);
+    f[10].set_fl(5.0);
+    g[T6] = lw(m, o, 0x7C);
+    g[T7] = addu(g[T6], u64::MAX);
+    sw(m, o, 0x2B8, u64::from(f[4].u32l()));
+    sw(m, o, 0x2B4, u64::from(f[10].u32l()));
+    let state = g[T6] as u32;
+    if (1..=9).contains(&state) {
+        // The jump table's entry.
+        g[T7] = li(0x800A_ACD0 + 4 * (state - 1));
+    }
+    let camera: Option<crate::recomp::RecompFn> = match state {
+        1 | 2 => Some(imports::func_80041F40),
+        4 | 5 => Some(imports::func_80041D14),
+        6 => Some(imports::func_80042970),
+        7 => Some(imports::func_80041258),
+        8 | 9 => Some(imports::func_800419EC),
+        _ => None,
+    };
+    if let Some(camera) = camera {
+        g[A0] = o;
+        call(camera, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    let mat = addu(o, 0x20);
+    sw(m, sp, 0x28, mat);
+    (g[A0], g[A1]) = (mat, addu(sp, 0x90));
+    call(imports::func_80016F0C, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[16].set_u32l(lw(m, sp, 0xA4) as u32);
+    (g[A0], g[A1], g[A2], g[A3]) = (addu(sp, 0x90), addu(o, 0x138), addu(sp, 0x38), addu(sp, 0x78));
+    sw(m, sp, 0x10, u64::from(f[16].u32l()));
+    call(imports::func_80082624, m, ctx);
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1]) = (lw(m, sp, 0x28), addu(sp, 0x38));
+    call(imports::func_800156DC, m, ctx);
+    ctx.gpr[A0] = lw(m, o, 0x78);
+    call(imports::func_8000BB78, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T8] = li(0x800A_0000);
+    if g[V0] == 0 {
+        return;
+    }
+    g[T8] = lw(m, test, 0);
+    let test = g[T8] != 0;
+    for (what, fixed) in [(4, test), (3, false)] {
+        ctx.gpr[A0] = lw(m, o, 0x74);
+        call(imports::func_80017F28, m, ctx);
+        let g = &mut ctx.gpr;
+        (g[A0], g[A1], g[A2]) = (g[V0], what, if fixed { (-0x100i64) as u64 } else { lw(m, o, 0x2AC) });
+        call(imports::func_8001811C, m, ctx);
+    }
+    ctx.gpr[A0] = o;
+    call(imports::func_80042EEC, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T9] = lw(m, o, 0x2A8);
+    g[T0] = g[T9] & 8;
+    call(if g[T0] == 0 { imports::func_80011814 } else { imports::func_800117F0 }, m, ctx);
+    ctx.gpr[A0] = o;
+    call(imports::func_80042BB8, m, ctx);
+}
+
+/// The view's change in [`func_80043598`]: the time `[0x800A4AD8]` less the frame
+/// time; if that is at most 0 the next is drawn, `7 r + 3` seconds, and the next of
+/// seven views `n = [0x800A4ADC]`, `trunc(n + 7 r') % 7` (`r`, `r'` random below 1:
+/// [`func_80082BE0`](crate::rng::func_80082BE0)); the state `[o + 0x7C]` is the
+/// halfword `[0x800A4AE0 + 2 n]`, and bit 20 of `[p + 0x60]` set for `n` 6 only.
+unsafe fn view_drawn(m: &mut Mem, ctx: &mut RecompContext, o: u64, pod: u64) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let time = li(0x800A_4AD8);
+    g[V1] = time;
+    f[4].set_u32l(lw(m, time, 0) as u32);
+    f[8].u64 = ld(m, li(FRAME_TIME), 0);
+    f[6].set_d(f64::from(f[4].fl()));
+    f[18].set_fl(0.0);
+    f[10].set_d(f[6].d() - f[8].d());
+    f[16].set_fl(fpu::cvt_s_d(f[10].d(), fpu::NEAREST));
+    sw(m, time, 0, u64::from(f[16].u32l()));
+    f[4].set_u32l(lw(m, time, 0) as u32);
+    if !(f[4].fl() <= 0.0) {
+        return;
+    }
+    sw(m, g[SP], 0x30, pod);
+    call(imports::func_80082BE0, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let r = fpu::cvt_s_w(g[V0] as u32, fpu::NEAREST) / 2_147_483_648.0;
+    f[8].set_fl(r * 7.0 + 3.0);
+    g[V1] = time;
+    sw(m, time, 0, u64::from(f[8].u32l()));
+    call(imports::func_80082BE0, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let at = li(0x800A_4ADC);
+    g[V1] = at;
+    f[10].set_u32l(g[V0] as u32);
+    f[18].set_fl(2_147_483_648.0);
+    f[16].set_fl(fpu::cvt_s_w(f[10].u32l(), fpu::NEAREST));
+    f[4].set_fl(f[16].fl() / f[18].fl());
+    g[T3] = lw(m, at, 0);
+    f[10].set_u32l(g[T3] as u32);
+    f[16].set_fl(fpu::cvt_s_w(f[10].u32l(), fpu::NEAREST));
+    f[8].set_fl(7.0 * f[4].fl());
+    f[18].set_fl(f[16].fl() + f[8].fl());
+    f[6].set_u32l(fpu::trunc_w_s(f[18].fl()));
+    g[A0] = lw(m, g[SP], 0x30);
+    g[T5] = s32(f[6].u32l());
+    g[T7] = s32((g[T5] as i32 % 7) as u32);
+    g[T9] = sll(g[T7], 1);
+    sw(m, at, 0, g[T7]);
+    g[T0] = lh(m, addu(li(0x800A_4AE0), g[T9]), 0);
+    sw(m, o, 0x7C, g[T0]);
+    let pod = g[A0];
+    g[T1] = lw(m, pod, 0x60);
+    g[T2] = g[T1] & !0x10_0000;
+    sw(m, pod, 0x60, g[T2]);
+    g[T3] = lw(m, at, 0);
+    if g[T3] == 6 {
+        g[T5] = g[T2] | 0x10_0000;
+        sw(m, pod, 0x60, g[T5]);
+    }
+}
+
+/// `func_80043CD0(o, msg, extra)` (**guess**: a view's camera gets a message; 1 if it
+/// knows it): by the word `[msg]`:
+/// - `"CBut"` (the view button): 0's answer 1 without more if `[msg + 4]` isn't its
+///   pod `[o + 0xF4]`. The state `[o + 0x7C]` 7 is 1 first; then 1 and 3 become 4, 4
+///   becomes 5, 5 becomes 2, 2 becomes 1 (the last three of these with the pose
+///   saved: [`func_8004110C`]); kept in `[o + 0x80]`, and `[o + 0x84] = 0`.
+/// - `"Deth"`: for its pod the state 9 or, with `[msg + 8]` 0, 8, and
+///   [`view_death`]; `[o + 0x39C]`, `+0x3A0`, `+0x3A4` = 0.0.
+/// - `"Load"`: [`view_load`].
+/// - `"NAsn"` (a new pod): [`view_assign`].
+/// - `"RSet"`: no pod, no camera (`[o + 0x74] = -1`), the state 0, the shake 0.
+/// - `"Shak"`: `[o + 0x3A4] = [extra + 4]`, `[o + 0x3A0] = [extra + 8]`, `[o + 0x39C]`
+///   = 0.0.
+/// - `"Swee"`: with `[msg + 4]` 0 the swing's end ([`func_800419B4`]), else its start:
+///   the timer at 0 ([`func_80040050`]`(o, 0.0)`), the state 7, `[o + 0x6C] = 0`, `[o +
+///   0x70] = -1.0`.
+/// - any other: 0.
+///
+/// Frame (`sp - 0xA0`): `s0` (`= o`), `ra` at `+0x18`, `+0x1C`, restored; the new pod
+/// at `+0x24`. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'; the vectors of `"Deth"` and the pod's records there.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80043CD0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[SP] = addu(g[SP], (-0xA0i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x1C, g[RA]);
+    sw(m, sp, 0x18, g[S0]);
+    let (o, msg) = (g[A0], g[A1]);
+    (g[S0], g[A3]) = (o, msg);
+    g[V0] = lw(m, msg, 0);
+    let what = (g[V0] as u32).to_be_bytes();
+    // The upper half of what it is compared with next.
+    g[AT] = li(match &what {
+        b"Deth" => 0x4C6F_0000,
+        b"Load" => 0x4E41_0000,
+        b"NAsn" => 0x5253_0000,
+        b"RSet" => 0x5253_6574,
+        b"Shak" => 0x5377_0000,
+        _ => 0x5377_6565,
+    });
+    if !matches!(&what, b"CBut" | b"Deth" | b"Load" | b"NAsn") {
+        g[T8] = u64::MAX;
+    }
+    let mut answer = 1;
+    match &what {
+        b"CBut" => {
+            g[AT] = li(0x4342_7574);
+            (g[T0], g[T1]) = (lw(m, o, 0xF4), lw(m, msg, 4));
+            if g[T0] == g[T1] {
+                view_button(m, ctx, o);
+            }
+        }
+        b"Deth" => {
+            (g[T6], g[T7]) = (lw(m, o, 0xF4), lw(m, msg, 4));
+            f[0].set_fl(0.0);
+            if g[T6] == g[T7] {
+                view_death(m, ctx, o, msg);
+            } else {
+                sw(m, o, 0x3A4, 0);
+            }
+            sw(m, o, 0x3A0, 0);
+            sw(m, o, 0x39C, 0);
+        }
+        b"Load" => view_load(m, ctx, o),
+        b"NAsn" => view_assign(m, ctx, o, msg),
+        b"RSet" => {
+            f[0].set_fl(0.0);
+            for (off, v) in [(0xF4, 0), (0x7C, 0), (0x74, u64::MAX), (0x3A4, 0), (0x3A0, 0), (0x39C, 0)] {
+                sw(m, o, off, v);
+            }
+        }
+        b"Shak" => {
+            let extra = g[A2];
+            f[10].set_u32l(lw(m, extra, 4) as u32);
+            f[0].set_fl(0.0);
+            sw(m, o, 0x3A4, u64::from(f[10].u32l()));
+            f[16].set_u32l(lw(m, extra, 8) as u32);
+            sw(m, o, 0x39C, 0);
+            sw(m, o, 0x3A0, u64::from(f[16].u32l()));
+        }
+        b"Swee" => {
+            g[T4] = lw(m, msg, 4);
+            g[A0] = o;
+            if g[T4] == 0 {
+                call(imports::func_800419B4, m, ctx);
+            } else {
+                f[0].set_fl(0.0);
+                g[A1] = 0;
+                call(imports::func_80040050, m, ctx);
+                let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+                g[AT] = li(0xBF80_0000);
+                f[14].set_fl(-1.0);
+                g[T5] = 7;
+                sw(m, o, 0x7C, 7);
+                sw(m, o, 0x6C, 0);
+                sw(m, o, 0x70, u64::from(f[14].u32l()));
+            }
+        }
+        _ => answer = 0,
+    }
+    let g = &mut ctx.gpr;
+    g[V0] = answer;
+    g[RA] = lw(m, sp, 0x1C);
+    g[S0] = lw(m, sp, 0x18);
+    g[SP] = addu(sp, 0xA0);
+}
+
+/// `"CBut"` of [`func_80043CD0`].
+unsafe fn view_button(m: &mut Mem, ctx: &mut RecompContext, o: u64) {
+    let pose = |m: &mut Mem, ctx: &mut RecompContext, state: u64| {
+        (ctx.gpr[A0], ctx.gpr[A1]) = (o, state);
+        call(imports::func_8004110C, m, ctx);
+        ctx.gpr[V0] = lw(m, o, 0x7C);
+    };
+    let g = &mut ctx.gpr;
+    g[V0] = lw(m, o, 0x7C);
+    sw(m, o, 0x84, 0);
+    g[A0] = o;
+    if g[V0] == 7 {
+        pose(m, ctx, 1);
+    }
+    let g = &mut ctx.gpr;
+    g[V1] = 1;
+    g[AT] = match g[V0] {
+        1 | 3 => 3,
+        v @ (4 | 5) => v,
+        _ => 2,
+    };
+    if !matches!(g[V0], 1 | 3 | 4) {
+        g[A0] = o;
+    }
+    match g[V0] {
+        1 | 3 | 4 => {
+            g[V0] = if g[V0] == 4 { 5 } else { 4 };
+            sw(m, o, 0x7C, g[V0]);
+        }
+        5 => pose(m, ctx, 2),
+        2 => pose(m, ctx, 1),
+        _ => {}
+    }
+    sw(m, o, 0x80, ctx.gpr[V0]);
+}
+
+/// `"Deth"` of [`func_80043CD0`] for the view's own pod: the state, the vectors
+/// `[msg + 0xC]` to `o + 0x15C`, the camera's place `o + 0x50` to `o + 0x168`, `[msg +
+/// 0x10]` to `o + 0x174` and `[msg + 0x14]` to `o + 0x180`; the first step (`[o + 0x6C]`
+/// 0) of 1.0 second (`[o + 0x70]`).
+unsafe fn view_death(m: &mut Mem, ctx: &mut RecompContext, o: u64, msg: u64) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[T8] = lw(m, msg, 8);
+    (g[T9], g[T0]) = (8, 9);
+    sw(m, o, 0x7C, if g[T8] != 0 { 9 } else { 8 });
+    for (r, off) in [(4, 0x50), (6, 0x54), (18, 0x58)] {
+        f[r].set_u32l(lw(m, o, off) as u32);
+    }
+    let from = |m: &mut Mem, f: &mut [crate::recomp::Fpr; 32], r: usize, vector: i32, k: i32, to: i32| {
+        f[r].set_u32l(lw(m, lw(m, msg, vector), 4 * k) as u32);
+        sw(m, o, to + 4 * k, u64::from(f[r].u32l()));
+    };
+    from(m, f, 8, 0xC, 0, 0x15C);
+    from(m, f, 10, 0xC, 1, 0x15C);
+    from(m, f, 16, 0xC, 2, 0x15C);
+    for (r, off) in [(4, 0x168), (6, 0x16C), (18, 0x170)] {
+        sw(m, o, off, u64::from(f[r].u32l()));
+    }
+    from(m, f, 8, 0x10, 0, 0x174);
+    f[8].set_fl(1.0);
+    from(m, f, 10, 0x10, 1, 0x174);
+    from(m, f, 16, 0x10, 2, 0x174);
+    from(m, f, 4, 0x14, 0, 0x180);
+    from(m, f, 6, 0x14, 1, 0x180);
+    from(m, f, 18, 0x14, 2, 0x180);
+    g[AT] = li(0x3F80_0000);
+    (g[T1], g[T2], g[T3]) = (lw(m, msg, 0xC), lw(m, msg, 0xC), lw(m, msg, 0xC));
+    (g[T4], g[T5], g[T6]) = (lw(m, msg, 0x10), lw(m, msg, 0x10), lw(m, msg, 0x10));
+    (g[T7], g[T8], g[T9]) = (lw(m, msg, 0x14), lw(m, msg, 0x14), lw(m, msg, 0x14));
+    sw(m, o, 0x6C, 0);
+    sw(m, o, 0x70, u64::from(f[8].u32l()));
+    sw(m, o, 0x3A4, 0);
+}
+
+/// `"Load"` of [`func_80043CD0`]: the view as at first: its vectors 0
+/// ([`func_80015268`](crate::math::func_80015268)), its matrices the identity
+/// ([`func_80017874`](crate::math::func_80017874)), no pods, no camera, the state 0.
+unsafe fn view_load(m: &mut Mem, ctx: &mut RecompContext, o: u64) {
+    let vector = |m: &mut Mem, ctx: &mut RecompContext, off: i32| {
+        let g = &mut ctx.gpr;
+        (g[A0], g[A1], g[A2], g[A3]) = (addu(o, off as i64 as u64), 0, 0, 0);
+        ctx.fpr[2].set_fl(0.0);
+        call(imports::func_80015268, m, ctx);
+    };
+    let identity = |m: &mut Mem, ctx: &mut RecompContext, off: i32| {
+        ctx.gpr[A0] = addu(o, off as i64 as u64);
+        call(imports::func_80017874, m, ctx);
+    };
+    vector(m, ctx, 8);
+    vector(m, ctx, 0x14);
+    identity(m, ctx, 0x20);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[0].set_fl(0.0);
+    g[T6] = u64::MAX;
+    for (off, v) in [(0x60, 0), (0x64, 0), (0x74, u64::MAX), (0x7C, 0), (0x2A4, 0), (0x68, 0), (0x148, 0), (0x14C, 0), (0x150, 0), (0xF4, 0), (0xF8, 0)] {
+        sw(m, o, off, v);
+    }
+    (g[V0], g[V1]) = (2, addu(o, 8));
+    vector(m, ctx, 0xFC);
+    identity(m, ctx, 0x108);
+    let g = &mut ctx.gpr;
+    g[T7] = u64::MAX;
+    for (off, v) in [(0x154, 0), (0x158, 0), (0x7C, 0), (0x74, u64::MAX)] {
+        sw(m, o, off, v);
+    }
+}
+
+/// `"NAsn"` of [`func_80043CD0`]: the camera `[o + 0x74] = [msg + 4]` on the pod `p =
+/// [o + 0xF4] = [msg + 8]`, the state 1; with a pod the distance and height `[o +
+/// 0x148]`, `+0x14C` of its kind (`+0x4C`, `+0x50` of the record of 0x6C bytes at
+/// `0x800A5CA0`), the height `0.75 [p + 0x19B4]` more (in double); all else of the
+/// view, its fog too, as at first.
+unsafe fn view_assign(m: &mut Mem, ctx: &mut RecompContext, o: u64, msg: u64) {
+    let g = &mut ctx.gpr;
+    let sp = g[SP];
+    g[T9] = lw(m, msg, 4);
+    (g[A0], g[A1]) = (o, 1);
+    sw(m, o, 0x74, g[T9]);
+    g[T0] = lw(m, msg, 8);
+    sw(m, o, 0x7C, 1);
+    sw(m, o, 0x80, 1);
+    sw(m, o, 0xF4, g[T0]);
+    sw(m, sp, 0x24, g[T0]);
+    call(imports::func_8004110C, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[14].set_fl(-1.0);
+    let minus = u64::from(f[14].u32l());
+    sw(m, o, 0x6C, 0);
+    (g[A0], g[A1]) = (o, s32(f[14].u32l()));
+    sw(m, o, 0x70, minus);
+    call(imports::func_80040050, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let pod = lw(m, sp, 0x24);
+    g[V0] = pod;
+    f[14].set_fl(-1.0);
+    if pod != 0 {
+        g[A0] = 0x6C;
+        g[V1] = li(0x800A_5CA0);
+        let kind = |m: &Mem| s32((lw(m, lw(m, lw(m, pod, 0x1E70), 0x18), 0) as u32).wrapping_mul(0x6C));
+        g[T4] = kind(m);
+        g[T5] = addu(g[V1], g[T4]);
+        g[T1] = lw(m, pod, 0x1E70);
+        g[T2] = lw(m, g[T1], 0x18);
+        g[T3] = lw(m, g[T2], 0);
+        f[4].set_u32l(lw(m, g[T5], 0x4C) as u32);
+        sw(m, o, 0x148, u64::from(f[4].u32l()));
+        g[T6] = lw(m, pod, 0x1E70);
+        g[T7] = lw(m, g[T6], 0x18);
+        g[T8] = lw(m, g[T7], 0);
+        g[T9] = kind(m);
+        g[T0] = addu(g[V1], g[T9]);
+        f[6].set_u32l(lw(m, g[T0], 0x50) as u32);
+        sw(m, o, 0x14C, u64::from(f[6].u32l()));
+        f[8].set_u32l(lw(m, pod, 0x19B4) as u32);
+        f[4].set_u32l(lw(m, o, 0x14C) as u32);
+        f[10].set_d(f64::from(f[8].fl()));
+        f[6].set_d(f64::from(f[4].fl()));
+        f[16].set_d(0.75);
+        f[18].set_d(f[10].d() * f[16].d());
+        f[8].set_d(f[6].d() + f[18].d());
+        f[10].set_fl(fpu::cvt_s_d(f[8].d(), fpu::NEAREST));
+        sw(m, o, 0x14C, u64::from(f[10].u32l()));
+    }
+    f[0].set_fl(0.0);
+    f[16].set_fl(100.0);
+    f[2].set_fl(64.0);
+    f[12].set_fl(255.0);
+    f[18].set_fl(1.0);
+    f[4].set_u32l(lw(m, li(0x800A_ACF4), 0) as u32);
+    f[6].set_u32l(lw(m, li(0x800A_ACF8), 0) as u32);
+    (g[T1], g[T2], g[T3]) = (0x10, (-0x100i64) as u64, li(0x8000_0000));
+    g[AT] = li(0x3F80_0000);
+    const ZERO: [i32; 18] = [0x1B0, 0x1A4, 0x1A8, 0x1AC, 0x198, 0x19C, 0x1A0, 0x84, 0x2A4, 0x364, 0x150, 0x398, 0x378, 0x374, 0x394, 0x38C, 0x3A4, 0x3A0];
+    for off in ZERO {
+        sw(m, o, off, 0);
+    }
+    sw(m, o, 0x39C, 0);
+    for (r, offs) in [(16, &[0x2B0][..]), (14, &[0x2D8, 0x2E0, 0x37C]), (4, &[0x2D4]), (6, &[0x2DC]), (2, &[0x368, 0x36C, 0x370]), (12, &[0x380, 0x384, 0x388]), (18, &[0x390])] {
+        for &off in offs {
+            sw(m, o, off, u64::from(f[r].u32l()));
+        }
+    }
+    for (off, r) in [(0x2A8, T1), (0x2AC, T2), (0x2E4, T3)] {
+        sw(m, o, off, g[r]);
+    }
+}
+
 /// `func_800441E0(kind)` (**guess**: the camera of a menu's 3D picture): of
 /// the camera records, 1 gets the mode 5 ([`func_8008635C`]); 1 and 0 the
 /// rectangle (8, 48)..(312, 192) ([`func_800862D8`]); and 1 the parameters
@@ -25348,6 +28612,64 @@ pub unsafe extern "C" fn func_800454A8(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x28);
 }
 
+/// `func_80045588(o)` (**guess**: a menu's view flying along a spline):
+/// `[o + 0x50] = 0`; with a spline number `[0x800A4B0C]` from 0 on the spline
+/// ([`func_80030274`]) is kept in `[o + 0xC4]`, and if there, `[o + 0x50] = 1` and the
+/// walker `o + 0x54` is put at its start: the spline, `+4`..`+0xC` 0.0, `+0x20`..`+0x2C`
+/// 0, its point 0 ([`func_8003B250`](crate::spline::func_8003B250)), its place in
+/// the matrix `o + 0x84` ([`func_8003B02C`](crate::spline::func_8003B02C)), then
+/// `[o + 0x58] = 1.0` (how far a step goes, **guess**).
+///
+/// Frame (`sp - 0x28`): `ra` at `+0x14`, restored; the walker at `+0x1C`; `o` in its
+/// home slot. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80045588(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    let (sp, o) = (g[SP], g[A0]);
+    sw(m, sp, 0x14, g[RA]);
+    sw(m, o, 0x50, 0);
+    let which = lw(m, li(0x800A_4B0C), 0);
+    (g[A0], g[A1], g[A2]) = (which, which, o);
+    if (which as i64) >= 0 {
+        sw(m, sp, 0x28, o);
+        call(imports::func_80030274, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        let o = lw(m, sp, 0x28);
+        let spline = g[V0];
+        (g[A2], g[T6]) = (o, 1);
+        sw(m, o, 0xC4, spline);
+        if spline != 0 {
+            f[0].set_fl(0.0);
+            sw(m, o, 0x50, 1);
+            sw(m, o, 0x54, spline);
+            for off in [0x74, 0x78, 0x7C, 0x80, 0x58, 0x5C, 0x60] {
+                sw(m, o, off, 0);
+            }
+            let walker = addu(o, 0x54);
+            sw(m, sp, 0x28, o);
+            pod_call(m, ctx, imports::func_8003B250, &[walker, 0]);
+            ctx.gpr[A2] = o;
+            sw(m, sp, 0x1C, walker);
+            pod_call(m, ctx, imports::func_8003B02C, &[walker, addu(o, 0x84)]);
+            let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+            g[AT] = li(0x3F80_0000);
+            g[A0] = lw(m, sp, 0x1C);
+            f[4].set_fl(1.0);
+            sw(m, g[A0], 4, u64::from(f[4].u32l()));
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x14);
+    g[SP] = addu(sp, 0x28);
+}
+
 /// `func_80045634(obj, old, new)`: if all three are nonzero, replace every
 /// `old` in the word list at `[obj + 0x18]` (`[obj + 0x14]` entries, signed,
 /// the count re-read after each replacement) with `new`. Leaves `v0` = the
@@ -25390,6 +28712,284 @@ pub unsafe extern "C" fn func_80045634(rdram: *mut u8, ctx: *mut RecompContext) 
 /// [`func_80051994`] use (players? **guess**); `[entry + 0x238]` points to
 /// each one's object pointer.
 pub const PLAYER_TABLE: u32 = 0x8011_A508;
+
+/// `func_80045694(p)` (**guess**: the pods of a menu's screen loaded). For each of
+/// the six places `i` the state `[p + 0xD4 + 4i]`, without its top four bits, says
+/// which two models are loaded ([`MENU_PODS`], [`func_800305E8`]); an unknown
+/// one becomes -1, for which nothing is done (a -1 from before also clears `[p +
+/// 0xEC + 4i]`). The second model's parts go into the first ([`func_80030A7C`])
+/// and it is set up by [`menu_pod`].
+///
+/// QUIRK: the two models' pointers are kept over the function's own frame words
+/// `+0x11C`, `+0x118` from the call before (never set at first); only registers
+/// show it, as a place without models uses neither.
+///
+/// Frame (`sp - 0x120`): `f20`, `f22`, `f24` at `+0x28`..`+0x38`, `s0`..`s7`, `fp`,
+/// `ra` at `+0x40`..`+0x64`, restored; the addresses of five parts at `+0x70`..
+/// `+0x84`, two points at `+0xA0`, `+0xAC`, the lists of weights at `+0xB8`, `+0xC8`,
+/// a matrix at `+0xD4`; `p` in its home slot. Leaves the scratch registers as
+/// the C does.
+///
+/// Domain: the callees'; a pod's list `[p + 0xEC + 4i]` there for each state
+/// with models; the models loaded.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80045694(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    const SAVED: [(i32, usize); 10] = [(0x64, RA), (0x40, S0), (0x44, S1), (0x48, S2), (0x4C, S3), (0x50, S4), (0x54, S5), (0x58, S6), (0x5C, S7), (0x60, FP)];
+    g[SP] = addu(g[SP], (-0x120i64) as u64);
+    let (sp, p) = (g[SP], g[A0]);
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    for (off, r) in [(0x28, 20), (0x30, 22), (0x38, 24)] {
+        sd(m, sp, off, f[r].u64);
+    }
+    sw(m, sp, 0x120, p);
+    (g[T7], g[T2]) = (li(0x800A_4B14), li(0x800A_4B20));
+    for (from, to, n) in [(g[T7], 0xC8, 3), (g[T2], 0xB8, 4)] {
+        for k in 0..n {
+            let v = lw(m, from, 4 * k);
+            sw(m, sp, to + 4 * k, v);
+        }
+    }
+    (g[T0], g[T5], g[T1]) = (lw(m, g[T7], 4), lw(m, g[T2], 0xC), addu(sp, 0xB8));
+    f[22].set_u32l(lw(m, li(0x800A_AD14), 0) as u32);
+    f[20].set_fl(250.0);
+    f[24].set_fl(0.0);
+    (g[S1], g[S6], g[S3]) = (lw(m, sp, 0x11C), lw(m, sp, 0x118), lw(m, sp, 0x120));
+    (g[S4], g[S7], g[FP]) = (addu(sp, 0xD4), 1, 0);
+    for i in 0..6 {
+        let g = &mut ctx.gpr;
+        let at = g[S3];
+        (g[V0], g[V1]) = (lw(m, at, 0xD4), u64::MAX);
+        g[T9] = g[V0] & 0xFFF_FFFF;
+        if g[V0] == u64::MAX {
+            sw(m, at, 0xEC, 0);
+        } else {
+            sw(m, at, 0xD4, g[T9]);
+            g[V0] = g[T9];
+            if let Some(&(state, first, second)) = MENU_PODS.iter().find(|x| x.0 == g[V0]) {
+                g[AT] = match state {
+                    0 => 5,
+                    1 => 0xA,
+                    x => x,
+                };
+                g[A0] = first;
+                call(imports::func_800305E8, m, ctx);
+                (ctx.gpr[S1], ctx.gpr[A0]) = (ctx.gpr[V0], second);
+                call(imports::func_800305E8, m, ctx);
+                ctx.gpr[S6] = ctx.gpr[V0];
+            } else {
+                sw(m, at, 0xD4, u64::MAX);
+            }
+        }
+        let g = &mut ctx.gpr;
+        (g[T8], g[T6]) = (lw(m, at, 0xD4), lw(m, sp, 0x120));
+        (g[A0], g[A1]) = (g[S1], g[S6]);
+        if g[T8] != u64::MAX {
+            menu_pod(m, ctx);
+        }
+        let g = &mut ctx.gpr;
+        g[FP] = i + 1;
+        g[S3] = addu(at, 4);
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    (g[AT], g[V1]) = (6, u64::MAX);
+    sw(m, sp, 0x118, g[S6]);
+    sw(m, sp, 0x11C, g[S1]);
+    for (off, r) in [(0x28, 20), (0x30, 22), (0x38, 24)] {
+        f[r].u64 = ld(m, sp, off);
+    }
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x120);
+}
+
+/// The two models of a menu's pod by its state, in [`func_80045694`].
+const MENU_PODS: [(u64, u64, u64); 8] = [(0, 2, 0), (1, 4, 3), (2, 6, 5), (3, 8, 7), (4, 9, 0xA), (5, 0xC, 0xB), (0xA, 0x16, 0x15), (0xB, 0x18, 0x17)];
+
+/// The pod `fp` of [`func_80045694`] (`s3 = p + 4 fp`) with its models `s1`, `s6`: the
+/// parts of `s6` into `s1`; with its list `l = [s3 + 0xEC]` the nodes `[s1 + 8]`, `[s1 +
+/// 4]`, `[s1 + 0x14]` take the place of the child `[l + 4]` of the node `[l]`, of `[l +
+/// 0x14]` of `[l + 0x10]` and of `[l + 0x24]` of `[l + 0x20]` ([`func_80045634`]);
+/// they get their trees' weights set ([`func_800833B4`]) and a size of 250 (`[s1 +
+/// 4]` turned round); the node `[s1
+/// + 0xEC]` is hidden unless `[l + 0x30]` is there; the parts `[s1 + 0xF8]`, `+0xFC`,
+/// `+0x100` are 1/200 the size and shown, and their addresses go into three
+/// records of the menu; the flames `[s1 + 0x28]`, `+0x2C` go into two more, with
+/// tubes made for them ([`func_800834F0`](crate::render::func_800834F0)).
+unsafe fn menu_pod(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    let (sp, i, model, at, mat) = (g[SP], g[FP], g[S1], g[S3], g[S4]);
+    let p = g[T6];
+    for (r, part, off) in [(T5, 0x2C, 0x70), (T2, 0x28, 0x74), (T3, 0x100, 0x7C), (T4, 0xF8, 0x80), (T0, 0xFC, 0x84)] {
+        g[r] = addu(model, part);
+        sw(m, sp, off, g[r]);
+    }
+    (g[T7], g[T1]) = (i * 0x108, i * 0xB0);
+    (g[S2], g[S5]) = (addu(p, g[T7]), addu(p, g[T1]));
+    let (parts, flames) = (g[S2], g[S5]);
+    call(imports::func_80030A7C, m, ctx);
+
+    let first = lw(m, model, 8);
+    if first != 0 {
+        let v = lw(m, first, 0x10) | 1;
+        sw(m, first, 0x10, v);
+    }
+    for (node, off, weights) in [(8, 0, 0xC8), (4, 0x10, 0xC8), (0x14, 0x20, 0xB8)] {
+        let g = &mut ctx.gpr;
+        g[V0] = lw(m, at, 0xEC);
+        g[A2] = lw(m, model, node);
+        (g[A0], g[A1]) = (lw(m, g[V0], off), lw(m, g[V0], off + 4));
+        call(imports::func_80045634, m, ctx);
+        (ctx.gpr[A0], ctx.gpr[A1]) = (lw(m, model, node), addu(sp, weights));
+        call(imports::func_800833B4, m, ctx);
+    }
+    for (node, back) in [(4, true), (8, false), (0x14, false)] {
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        let size = s32(f[20].u32l());
+        if back {
+            f[0].set_fl(-250.0);
+        }
+        let other = if back { s32(f[0].u32l()) } else { size };
+        (g[A0], g[A1], g[A2], g[A3]) = (mat, size, other, other);
+        call(imports::func_80017520, m, ctx);
+        (ctx.gpr[A0], ctx.gpr[A1]) = (lw(m, model, node), mat);
+        call(imports::func_80017BA8, m, ctx);
+    }
+    menu_pod_flags(m, ctx, 0xEC, (-4i64) as u64, 3, T7);
+    for (k, (part, r)) in [(0xF8, T3), (0xFC, T6), (0x100, T1)].into_iter().enumerate() {
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        let size = s32(f[22].u32l());
+        (g[A0], g[A1], g[A2], g[A3]) = (mat, size, size, size);
+        if k == 0 {
+            f[0].set_u32l(lw(m, li(0x800A_AD18), 0) as u32);
+            (g[A1], g[A2]) = (s32(f[0].u32l()), s32(f[0].u32l()));
+            g[S0] = lw(m, model, part);
+            g[T0] = lw(m, g[S0], 0x10);
+            g[T4] = g[T0] | 1;
+            sw(m, g[S0], 0x10, g[T4]);
+        }
+        call(imports::func_80017520, m, ctx);
+        (ctx.gpr[A0], ctx.gpr[A1]) = (lw(m, model, part), mat);
+        call(imports::func_80017BA8, m, ctx);
+        if k == 0 {
+            ctx.gpr[S0] = lw(m, model, part);
+        }
+        menu_pod_flags(m, ctx, part, 3, 2, r);
+    }
+    for (record, off) in [(0x10A8, 0x84), (0x1100, 0x80), (0x1158, 0x7C)] {
+        sw(m, parts, record, 1);
+        let v = lw(m, sp, off);
+        sw(m, parts, record + 4, v);
+    }
+    for off in [0xAC, 0xA0] {
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        let zero = s32(f[24].u32l());
+        (g[A0], g[A1], g[A2], g[A3]) = (addu(sp, off), zero, zero, zero);
+        call(imports::func_80015268, m, ctx);
+    }
+    for (record, off, t, part, regs) in [(0x1724, 0x74, T8, 0x28, [4, 6, 8]), (0x177C, 0x70, T7, 0x2C, [10, 16, 18])] {
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        sw(m, flames, record, 1);
+        g[t] = lw(m, sp, off);
+        sw(m, flames, record + 4, g[t]);
+        for (k, (r, x)) in regs.into_iter().zip([1.0, 0.0, 50.0]).enumerate() {
+            f[r].set_fl(x);
+            sw(m, sp, 0x10 + 4 * k as i32, u64::from(f[r].u32l()));
+        }
+        sw(m, sp, 0x1C, 0);
+        (g[A0], g[A1], g[A2], g[A3]) = (lw(m, model, part), addu(sp, 0xAC), addu(sp, 0xA0), li(0x3E99_999A));
+        call(imports::func_800834F0, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[T0] = lw(m, at, 0xEC);
+    g[T4] = lw(m, g[T0], 0x30);
+    if g[T4] != 0 {
+        menu_pod_flags(m, ctx, 0xEC, 3, 2, T3);
+    }
+}
+
+/// The word `[n + 4]` of the node `n = [s1 + part]`, if there, with `v` by `op` (2:
+/// or, 3: and; [`func_800181BC`]), `op` left in the register `r`.
+unsafe fn menu_pod_flags(m: &mut Mem, ctx: &mut RecompContext, part: i32, v: u64, op: u64, r: usize) {
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1], g[A2], g[A3]) = (lw(m, g[S1], part), 2, v, 0x10);
+    if g[A0] != 0 {
+        g[r] = op;
+        sw(m, g[SP], 0x10, op);
+        call(imports::func_800181BC, m, ctx);
+    }
+}
+
+/// `func_80045C88(o)` (**guess**: a track element's six pairs of parts): the
+/// model 0x92 loaded, its animations started; the group node `o + 0xC10`
+/// (type 0x5064, kept in `[o + 0xBC0]`) with the six children listed at `o +
+/// 0xBC8`: the transform nodes (0xD065) `a_i = o + 0xC2C + 0x58 i`, each with
+/// the one child `[o + 0xBE0 + 4i] = b_i = o + 0xE3C + 0x58 i`, a transform too,
+/// each with the one child `[o + 0xBF8 + 4i]`, the model.
+///
+/// QUIRK: the model isn't checked: without one the word at address 0 is taken.
+///
+/// Frame (`sp - 0x50`): `s0`..`s7`, `fp`, `ra` at `+0x18`..`+0x3C`, restored; the
+/// model at `+0x44`. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'; `o` canonical.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80045C88(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    const SAVED: [(i32, usize); 10] = [(0x3C, RA), (0x38, FP), (0x34, S7), (0x30, S6), (0x2C, S5), (0x28, S4), (0x24, S3), (0x20, S2), (0x1C, S1), (0x18, S0)];
+    g[SP] = addu(g[SP], (-0x50i64) as u64);
+    for (off, r) in SAVED {
+        sw(m, g[SP], off, g[r]);
+    }
+    let o = g[A0];
+    g[S3] = o;
+    let model = model_of(m, ctx, 0x92);
+    sw(m, ctx.gpr[SP], 0x44, model);
+    model_starts(m, ctx, model);
+    let group = addu(o, 0xC10);
+    (ctx.gpr[A0], ctx.gpr[A1]) = (group, 0x5064);
+    call(imports::func_80018324, m, ctx);
+    let g = &mut ctx.gpr;
+    (g[T6], g[T7]) = (6, addu(o, 0xBC8));
+    sw(m, o, 0xC24, g[T6]);
+    sw(m, o, 0xC28, g[T7]);
+    sw(m, o, 0xBC0, group);
+    for i in 0..6u64 {
+        let (outer, inner) = (addu(o, 0xC2C + 0x58 * i), addu(o, 0xE3C + 0x58 * i));
+        for n in [outer, inner] {
+            (ctx.gpr[A0], ctx.gpr[A1]) = (n, 0xD065);
+            call(imports::func_80018324, m, ctx);
+        }
+        let k = 4 * i as i32;
+        sw(m, outer, 0x14, 1);
+        sw(m, inner, 0x14, 1);
+        sw(m, outer, 0x18, addu(o, 0xBE0 + 4 * i));
+        sw(m, inner, 0x18, addu(o, 0xBF8 + 4 * i));
+        sw(m, o, 0xBC8 + k, outer);
+        sw(m, o, 0xBE0 + k, inner);
+        let g = &mut ctx.gpr;
+        g[T8] = lw(m, g[SP], 0x44);
+        g[T9] = lw(m, g[T8], 0);
+        sw(m, o, 0xBF8 + k, g[T9]);
+    }
+    let g = &mut ctx.gpr;
+    g[AT] = 0x210;
+    for (off, r) in SAVED {
+        g[r] = lw(m, g[SP], off);
+    }
+    g[SP] = addu(g[SP], 0x50);
+}
 
 /// `func_80045DA0(o)` (a node group, **guess**: 12 parts): `g = o +
 /// 0x1B30` gets a node header of type 0x5064 ([`func_80018324`]), `[g +
@@ -25685,6 +29285,197 @@ pub unsafe extern "C" fn func_80045F60(rdram: *mut u8, ctx: *mut RecompContext) 
     g[S7] = lw(m, g[SP], 0x34);
     g[FP] = lw(m, g[SP], 0x38);
     g[SP] = addu(g[SP], 0x78);
+}
+
+/// `func_8004611C(o)` (**guess**: a race's closing scene loaded, for the element `o` of
+/// the pool `"Fini"`): the group node `g = o + 0xB94` (type 0x5064,
+/// [`func_80018324`]) with six children listed at `o + 0xBB0`, all 0 but those below, is
+/// what the cameras draw ([`func_80087754`]). By the scene's four words `0x800A4B00..`:
+/// - `+4`, a model (-1: none), is the sky (**guess**): its first node the child 1, its
+///   third the child 0;
+/// - `+0`, whether the winners' pods are shown: with it their groups are made
+///   ([`func_80045C88`], [`func_80045DA0`], [`func_80045E80`]) and, once the place is
+///   loaded, the six pods ([`func_80045694`]) and their parts' paths
+///   ([`func_80045F60`]): each one's model `[o + 0xD4 + 4 i]` from the place's words
+///   `+0x158..`, its nodes there, 13 words each from `+0x14` on, in `[o + 0xEC + 4 i]`;
+/// - `+8`, the place's model, whose first words go to `[o + 0xBBC]` (the child 3) and
+///   `[o + 0xC8]`, then `[o + 0xCC]`, `[o + 0xD0]`, `[o + 0xB24]`, `[o + 0xB6C]`; its
+///   animations ([`func_80030964`]) to [`func_800454A8`];
+/// - `+0xC`, the spline of the view ([`func_80045588`]; -1: none).
+///
+/// QUIRK: the models aren't checked: without one the words at 0 and on are taken.
+///
+/// Frame (`sp - 0x38`): `s0` (`= o`), `ra` at `+0x18`, `+0x1C`, restored; `g` at `+0x24`,
+/// the animations at `+0x28`, the place at `+0x30`. Leaves the scratch registers as
+/// the C does.
+///
+/// Domain: the callees'; the place's model has animations; without a view, `[o + 0x50]`
+/// is 0 (nothing sets it here) or `[o + 0xC4]` a spline.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8004611C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let [pods, sky, place, view] = [0, 4, 8, 0xC].map(|k| li(0x800A_4B00 + k));
+    g[SP] = addu(g[SP], (-0x38i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x18, g[S0]);
+    g[S0] = g[A0];
+    sw(m, sp, 0x1C, g[RA]);
+    let o = g[S0];
+    g[A0] = addu(o, 0xB94);
+    sw(m, sp, 0x24, g[A0]);
+    g[A1] = 0x5064;
+    call(imports::func_80018324, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T7] = lw(m, sp, 0x24);
+    (g[T6], g[T8]) = (6, addu(o, 0xBB0));
+    sw(m, g[T7], 0x14, 6);
+    sw(m, g[T7], 0x18, g[T8]);
+    for k in 0..6 {
+        sw(m, o, 0xBB0 + 4 * k, 0);
+    }
+    (g[A3], g[V0]) = (6, addu(o, 0x18));
+    g[A0] = lw(m, sky, 0);
+    g[AT] = u64::MAX;
+    if g[A0] != g[AT] {
+        call(imports::func_800305E8, m, ctx);
+        let g = &mut ctx.gpr;
+        g[T9] = lw(m, g[V0], 0);
+        sw(m, o, 0xBB4, g[T9]);
+        g[T0] = lw(m, g[V0], 8);
+        sw(m, o, 0xBB0, g[T0]);
+    }
+    ctx.gpr[T1] = lw(m, pods, 0);
+    if ctx.gpr[T1] != 0 {
+        for made in [imports::func_80045C88, imports::func_80045DA0, imports::func_80045E80] {
+            pod_call(m, ctx, made, &[o]);
+        }
+    }
+    ctx.gpr[A0] = lw(m, place, 0);
+    call(imports::func_800305E8, m, ctx);
+    let model = ctx.gpr[V0];
+    ctx.gpr[A0] = model;
+    sw(m, sp, 0x30, model);
+    call(imports::func_80030964, m, ctx);
+    let g = &mut ctx.gpr;
+    sw(m, sp, 0x28, g[V0]);
+    let a = lw(m, sp, 0x30);
+    for (r, from, to) in [(T2, 0, 0xBBC), (T3, 0, 0xC8), (T4, 4, 0xCC), (T5, 8, 0xD0), (T6, 0xC, 0xB24), (T8, 0x10, 0xB6C)] {
+        g[r] = lw(m, a, from);
+        sw(m, o, to, g[r]);
+    }
+    // What the C's address arithmetic for the six leaves, partly unrolled by two.
+    (g[A0], g[A1], g[A2], g[A3]) = (0x1A, 8, a, 2);
+    (g[V0], g[V1]) = (addu(o, 8), addu(a, 8));
+    (g[T0], g[T2], g[T4], g[T5], g[T6]) = (addu(a, 0x14), addu(a, 0x48), 0x1F, 0x7C, addu(a, 0x7C));
+    g[T7] = lw(m, pods, 0);
+    if g[T7] != 0 {
+        for k in 0..6 {
+            sw(m, o, 0xD4 + 4 * k, lw(m, a, 0x158 + 4 * k));
+            sw(m, o, 0xEC + 4 * k, addu(a, 0x14 + 0x34 * k as u64));
+        }
+        (g[T0], g[T1], g[T2], g[T3]) = (addu(a, 0xB0), lw(m, a, 0x168), 0x39, 0xE4);
+        (g[T4], g[T5], g[T6], g[T7]) = (addu(a, 0xE4), lw(m, a, 0x16C), 0x46, addu(a, 0x118));
+        g[T8] = 0x118;
+    }
+    g[T9] = lw(m, view, 0);
+    g[AT] = u64::MAX;
+    g[A0] = o;
+    if g[T9] != g[AT] {
+        call(imports::func_80045588, m, ctx);
+    }
+    let animations = lw(m, sp, 0x28);
+    pod_call(m, ctx, imports::func_800454A8, &[o, animations]);
+    ctx.gpr[T0] = lw(m, pods, 0);
+    if ctx.gpr[T0] != 0 {
+        pod_call(m, ctx, imports::func_80045694, &[o]);
+        pod_call(m, ctx, imports::func_80045F60, &[o]);
+    }
+    let group = lw(m, sp, 0x24);
+    pod_call(m, ctx, imports::func_80087754, &[group]);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x1C);
+    g[S0] = lw(m, sp, 0x18);
+    g[SP] = addu(sp, 0x38);
+}
+
+/// `func_80046670(a, b, k, start)` (**guess**: a menu's backdrop, the `k`th
+/// scene): the scene's words `[0x8011A508 + 4k]` (the loaded model), `[0x8011A2A8
+/// + 4k]` (its first node) and `[0x8011A768 + 4k]` (its animations) cleared;
+/// the model `a` loaded, with `b` from 0 on the model `b` merged into it
+/// ([`func_80030A7C`]); if there, the first two words filled, and with `start`
+/// its animations started and the third. Then the cameras draw the group
+/// `0x8011A288` ([`func_80087754`]) and the counter `[0x800A21AC]` is 5
+/// ([`func_80018470`]).
+///
+/// QUIRK: only with a model is `k` checked, after its words were cleared: from
+/// 151 on the game stops for good (`pause_self`).
+///
+/// Frame (`sp - 0x30`): `ra` at `+0x14`, restored; `b` and `start` in their home
+/// slots, the three words' addresses at `+0x24`, `+0x20`, `+0x1C`, the model at
+/// `+0x2C` while `b` is loaded. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'; `0 <= k < 151` (so that the words stay in the tables).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80046670(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x30i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x14, g[RA]);
+    sw(m, sp, 0x34, g[A1]);
+    sw(m, sp, 0x3C, g[A3]);
+    let off = sll(g[A2], 2);
+    g[V0] = off;
+    (g[T6], g[T7], g[T8]) = (li(0x8011_A508), li(0x8011_A2A8), li(0x8011_A768));
+    (g[V1], g[T0], g[T1]) = (addu(off, g[T6]), addu(off, g[T7]), addu(off, g[T8]));
+    for (r, home) in [(V1, 0x24), (T0, 0x20), (T1, 0x1C)] {
+        sw(m, g[r], 0, 0);
+        sw(m, sp, home, g[r]);
+    }
+    call(imports::func_800305E8, m, ctx);
+    let mut model = ctx.gpr[V0];
+    let more = lw(m, sp, 0x34);
+    if more as i64 >= 0 {
+        sw(m, sp, 0x2C, model);
+        let more = model_of(m, ctx, more);
+        (ctx.gpr[A0], ctx.gpr[A1]) = (lw(m, sp, 0x2C), more);
+        call(imports::func_80030A7C, m, ctx);
+        model = lw(m, sp, 0x2C);
+    }
+    let g = &mut ctx.gpr;
+    g[A2] = model;
+    g[T9] = lw(m, sp, 0x1C);
+    if model != 0 {
+        g[T2] = li(0x8011_A9C4);
+        if !((g[T9]) < g[T2]) {
+            // `b .`, its delay slot empty.
+            imports::runtime::pause_self(m.as_mut_ptr());
+        }
+        let [kept, node] = [0x24, 0x20].map(|off| lw(m, sp, off));
+        (g[V0], g[T4]) = (kept, node);
+        sw(m, kept, 0, model);
+        g[T3] = lw(m, model, 0);
+        sw(m, node, 0, g[T3]);
+        g[T5] = lw(m, sp, 0x3C);
+        if g[T5] != 0 {
+            let list = model_starts(m, ctx, lw(m, kept, 0));
+            ctx.gpr[T6] = lw(m, sp, 0x1C);
+            sw(m, ctx.gpr[T6], 0, list);
+        }
+    }
+    ctx.gpr[A0] = li(0x8011_A288);
+    call(imports::func_80087754, m, ctx);
+    call(imports::func_80018470, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x14);
+    g[SP] = addu(sp, 0x30);
 }
 
 /// `func_80046764()` (clear the scene lists, **guess**): zeroes the words
@@ -27097,6 +30888,278 @@ pub unsafe extern "C" fn func_80048F74(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0xB0);
 }
 
+/// `func_800494D0(_, n, size)` (**guess**: a menu's group of objects round a
+/// turning one): the angles of the eight groups `r = 0x800D6DD8 + 0x5C k` (`[r
+/// + 0xC]` by `[r + 0x10]` a second, `[r + 0x14]` by `[r + 0x18]`) and of the
+/// 19 objects `q = 0x80119670 + 0x18 j` (`[q + 0xC]` by `[q + 0x10]`; QUIRK:
+/// twice) go on ([`round_on`]), and the groups' nodes `[[0x8011A5FC + 4 k]]` are
+/// hidden. Then the group `n`'s things are ordered ([`func_80048F74`]), the
+/// camera turned to its target ([`func_80028D60`]) and shown are, each where
+/// there is a node ([`group_node`]):
+/// - the group's own, turned by `[r + 0xC]`, `size [0x800AAFCC] [0x800A51F0]`
+///   large, for `n` 6 `1.5 size [0x800AAFC8]`;
+/// - `[[0x8011A61C]]`, turned by `[r + 0x14]`, `size [0x800AAFD0]` large, but
+///   for `n` 6 hidden again;
+/// - the group's objects `j` from `[r]` to `[r + 4]` (read again after each),
+///   `[[0x8011A620 + 4 (j - [r])]]`, on an ellipse round it ([`group_object`]).
+///
+/// Frame (`sp - 0xD0`): `f20` (64-bit) at `+0x20`, `s0`..`s7`, `fp`, `ra` at
+/// `+0x28..+0x4C`, restored; `a0` in its home slot (never read); stack
+/// arguments at `+0x10`, `+0x14`; `v1` round a call at `+0x58`, the group at
+/// `+0x60`, a size at `+0x64`, `n` at `+0x70`, a cosine and a sine at `+0x74`,
+/// `+0x78`; a matrix at `+0x84`, its row 3 (the place) at `+0xB4`; the place at
+/// `+0xC4`. Meanwhile `f20 = size`, `s3` the matrix, `s4 = 0x80118D60`, `s5` the
+/// place, `s7 = r`, `fp = n`.
+///
+/// Domain: the callees'; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800494D0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    const SAVED: [(i32, usize); 10] = [(0x28, S0), (0x2C, S1), (0x30, S2), (0x34, S3), (0x38, S4), (0x3C, S5), (0x40, S6), (0x44, S7), (0x48, FP), (0x4C, RA)];
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0xD0i64) as u64);
+    let sp = g[SP];
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    sd(m, sp, 0x20, ctx.fpr[20].u64);
+    ctx.fpr[20].set_u32l(g[A2] as u32);
+    g[FP] = g[A1];
+    sw(m, sp, 0xD0, g[A0]);
+    sw(m, sp, 0x70, g[A1]);
+    g[S2] = li(0x8011_A528);
+    for k in 0..8u32 {
+        let r = li(0x800D_6DD8 + 0x5C * k);
+        ctx.gpr[S0] = r;
+        round_on(m, r, 0xC);
+        round_on(m, r, 0x14);
+        let at = li(0x8011_A508 + 4 * k);
+        let slot = lw(m, at, 0xF4);
+        if slot != 0 {
+            ctx.gpr[S1] = lw(m, slot, 0);
+            if ctx.gpr[S1] != 0 {
+                sw(m, sp, 0x58, at);
+                group_shown(m, ctx, false, T6);
+            }
+        }
+    }
+    for j in 0..19 {
+        let q = li(0x8011_9670 + 0x18 * j);
+        round_on(m, q, 0xC);
+        round_on(m, q, 0xC);
+    }
+    let g = &mut ctx.gpr;
+    g[S0] = li(0x8011_9838);
+    g[A0] = g[FP];
+    call(imports::func_80048F74, m, ctx);
+    call(imports::func_80028D60, m, ctx);
+    let g = &mut ctx.gpr;
+    let n = g[FP];
+    let r = addu(li(0x800D_6DD8), sll(subu(sll(subu(sll(n, 2), n), 3), n), 2));
+    // The group's own node.
+    g[S0] = li(0x8011_A508);
+    g[T7] = sll(n, 2);
+    g[T8] = addu(g[S0], g[T7]);
+    g[T9] = lw(m, g[T8], 0xF4);
+    g[S1] = lw(m, g[T9], 0);
+    if g[S1] != 0 {
+        group_shown(m, ctx, false, T0);
+        group_place(m, ctx);
+        let g = &mut ctx.gpr;
+        g[T1] = subu(r, li(0x800D_6DD8));
+        g[T2] = li(0x800D_6DD8);
+        g[S4] = li(0x8011_8D60);
+        g[S7] = r;
+        group_turn(m, ctx, lw(m, r, 0xC), [[18, 6], [4, 8]]);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        if n == 6 {
+            f[10].set_u32l(lw(m, li(0x800A_AFC8), 0) as u32);
+            f[16].set_fl(f[10].fl() * f[20].fl());
+            f[6].set_d(1.5);
+            f[18].set_d(f64::from(f[16].fl()));
+            f[4].set_d(f[18].d() * f[6].d());
+            f[0].set_fl(fpu::cvt_s_d(f[4].d(), fpu::NEAREST));
+            g[AT] = li(0x3FF8_0000);
+        } else {
+            f[8].set_u32l(lw(m, li(0x800A_AFCC), 0) as u32);
+            g[AT] = li(0x800A_0000);
+            f[16].set_u32l(lw(m, g[AT], 0x51F0) as u32);
+            f[10].set_fl(f[8].fl() * f[20].fl());
+            f[0].set_fl(f[10].fl() * f[16].fl());
+        }
+        let size = f[0].fl();
+        group_node(m, ctx, size, T3);
+    }
+    // The middle one.
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[T4] = lw(m, g[S0], 0x114);
+    g[T5] = subu(r, li(0x800D_6DD8));
+    g[T6] = li(0x800D_6DD8);
+    g[S1] = lw(m, g[T4], 0);
+    g[S4] = li(0x8011_8D60);
+    g[S3] = addu(sp, 0x84);
+    g[S5] = addu(sp, 0xC4);
+    g[S7] = r;
+    if g[S1] != 0 {
+        f[18].set_u32l(lw(m, li(0x800A_AFD0), 0) as u32);
+        let size = f[18].fl() * f[20].fl();
+        sw(m, sp, 0x64, u64::from(size.to_bits()));
+        group_shown(m, ctx, false, T7);
+        group_place(m, ctx);
+        group_turn(m, ctx, lw(m, r, 0x14), [[4, 8], [10, 16]]);
+        group_node(m, ctx, size, T8);
+        ctx.gpr[AT] = 6;
+        if n == 6 {
+            group_shown(m, ctx, false, T9);
+        }
+    }
+    // The objects.
+    let g = &mut ctx.gpr;
+    g[S2] = lw(m, r, 0);
+    g[T0] = lw(m, r, 4);
+    g[T1] = lw(m, sp, 0x70);
+    g[T2] = sll(g[T1], 2);
+    g[T3] = li(0x800D_0000);
+    g[AT] = slt(g[T0], g[S2]);
+    if g[AT] == 0 {
+        g[T4] = r;
+        g[T5] = sll(g[S2], 2);
+        g[S6] = addu(g[T5], li(0x8011_A508));
+        sw(m, sp, 0x60, g[T4]);
+        g[T7] = lw(m, r, 0);
+        loop {
+            let g = &mut ctx.gpr;
+            g[T2] = s32((g[S2] as u32).wrapping_mul(0x18));
+            g[T3] = li(0x8011_9670);
+            g[T8] = sll(g[T7], 2);
+            g[T9] = subu(0, g[T8]);
+            g[T0] = addu(g[S6], g[T9]);
+            g[T1] = lw(m, g[T0], 0x118);
+            g[S1] = lw(m, g[T1], 0);
+            if g[S1] != 0 {
+                g[S0] = addu(g[T2], g[T3]);
+                group_object(m, ctx);
+            }
+            let g = &mut ctx.gpr;
+            g[T6] = lw(m, sp, 0x60);
+            g[S2] = addu(g[S2], 1);
+            g[S6] = addu(g[S6], 4);
+            g[T7] = lw(m, g[T6], 4);
+            g[AT] = slt(g[T7], g[S2]);
+            if g[AT] != 0 {
+                break;
+            }
+            g[T7] = lw(m, r, 0);
+        }
+    }
+    let g = &mut ctx.gpr;
+    ctx.fpr[20].u64 = ld(m, sp, 0x20);
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0xD0);
+}
+
+/// The angle `[a + off]` (degrees) of [`func_800494D0`] by the frame time
+/// `[0x80120BF8]` times the word after it on, by a whole turn back into 0 to
+/// 360 if it is out of it.
+unsafe fn round_on(m: &mut Mem, a: u64, off: i32) {
+    let float = |m: &Mem, a: u64, off: i32| f32::from_bits(lw(m, a, off) as u32);
+    let mut x = float(m, a, off) + float(m, li(0x8012_0BF8), 0) * float(m, a, off + 4);
+    if 360.0 < x {
+        x -= 360.0;
+    }
+    if x < 0.0 {
+        x += 360.0;
+    }
+    sw(m, a, off, u64::from(x.to_bits()));
+}
+
+/// The node `s1` of [`func_800494D0`] shown or hidden.
+unsafe fn group_shown(m: &mut Mem, ctx: &mut RecompContext, on: bool, r: usize) {
+    ctx.gpr[r] = if on { 2 } else { 3 };
+    ctx.gpr[A0] = ctx.gpr[S1];
+    node_shown(m, ctx, on);
+}
+
+/// The matrix `s3` and the place `s5` of [`func_800494D0`] begun: the matrix
+/// `0x80118E20` and the vector `0x800A508C`.
+unsafe fn group_place(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    g[S3] = addu(g[SP], 0x84);
+    (g[A0], g[A1]) = (g[S3], li(0x8011_8E20));
+    call(imports::func_800156DC, m, ctx);
+    let g = &mut ctx.gpr;
+    g[S5] = addu(g[SP], 0xC4);
+    (g[A0], g[A1]) = (g[S5], li(0x800A_508C));
+    call(imports::func_80015288, m, ctx);
+}
+
+/// The matrix `s3` turned by the angle `a` about row 2 of the camera's (`s4`)
+/// and by the group's `[s7 + 8]` about its row 1.
+unsafe fn group_turn(m: &mut Mem, ctx: &mut RecompContext, a: u64, fs: [[usize; 2]; 2]) {
+    for (a, row, [fy, fz]) in [(a, 0x20, fs[0]), (lw(m, ctx.gpr[S7], 8), 0x10, fs[1])] {
+        let g = &mut ctx.gpr;
+        let [x, y, z] = [0, 4, 8].map(|off| lw(m, g[S4], row + off));
+        ctx.fpr[fy].set_u32l(y as u32);
+        ctx.fpr[fz].set_u32l(z as u32);
+        sw(m, g[SP], 0x10, y);
+        sw(m, g[SP], 0x14, z);
+        (g[A0], g[A1], g[A2], g[A3]) = (g[S3], g[S3], a, x);
+        call(imports::func_800178C4, m, ctx);
+    }
+}
+
+/// The matrix `s3` of [`func_800494D0`] scaled by `size`, put at the place `s5`
+/// and given to the node `s1`, which is shown.
+unsafe fn group_node(m: &mut Mem, ctx: &mut RecompContext, size: f32, r: usize) {
+    ctx.fpr[0].set_fl(size);
+    let g = &mut ctx.gpr;
+    sw(m, g[SP], 0x10, g[S3]);
+    g[A0] = g[S3];
+    g[A1] = s32(size.to_bits());
+    (g[A2], g[A3]) = (g[A1], g[A1]);
+    call(imports::func_80017918, m, ctx);
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1]) = (addu(g[SP], 0xB4), g[S5]);
+    call(imports::func_80015288, m, ctx);
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1]) = (g[S1], g[S3]);
+    call(imports::func_80017BA8, m, ctx);
+    group_shown(m, ctx, true, r);
+}
+
+/// An object `q = s0` of the group in [`func_800494D0`], its node `s1`: with
+/// the sine and cosine of `[q + 0xC]` degrees at `[q] sin`, `[q + 4] cos` and
+/// `[q + 8] cos` times `size` along the rows of the camera's matrix from the
+/// place, turned by its angle, `size [q + 0x14]` large.
+unsafe fn group_object(m: &mut Mem, ctx: &mut RecompContext) {
+    group_shown(m, ctx, false, T4);
+    group_place(m, ctx);
+    let q = ctx.gpr[S0];
+    let g = &mut ctx.gpr;
+    ctx.fpr[12].set_u32l(lw(m, q, 0xC) as u32);
+    (g[A1], g[A2]) = (addu(g[SP], 0x78), addu(g[SP], 0x74));
+    call(imports::func_80014CC0, m, ctx);
+    for (k, (wave, [a, b, c, d])) in [(0x78, [18, 6, 4, 8]), (0x74, [10, 16, 18, 6]), (0x74, [4, 8, 10, 16])].into_iter().enumerate() {
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[a].set_u32l(lw(m, q, 4 * k as i32) as u32);
+        f[b].set_u32l(lw(m, g[SP], wave) as u32);
+        f[c].set_fl(f[a].fl() * f[b].fl());
+        f[d].set_fl(f[c].fl() * f[20].fl());
+        (g[A0], g[A1], g[A2], g[A3]) = (g[S5], g[S5], s32(f[d].u32l()), li(0x8011_8D60 + 0x10 * k as u32));
+        call(imports::func_800155EC, m, ctx);
+    }
+    group_turn(m, ctx, lw(m, q, 0xC), [[18, 6], [4, 8]]);
+    let f = &mut ctx.fpr;
+    f[10].set_u32l(lw(m, q, 0x14) as u32);
+    let size = f[10].fl() * f[20].fl();
+    group_node(m, ctx, size, T5);
+}
+
 /// `func_80049C14(a, i, s)` (track `i`'s hologram shown, flickering,
 /// **guess**), `s` a float; nothing without the node `n = [[0x8011A690 + 4
 /// i]]`.
@@ -27688,6 +31751,378 @@ pub unsafe extern "C" fn func_8004A7F8(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x28);
 }
 
+/// `func_8004AFD4()` (**guess**: the pictures of the 23 racers): for each `i`,
+/// the sprite `[0x800A3208 + 0x34 i]` ([`func_80030154`]
+/// (crate::loader::func_80030154)) for the records `i`, `i + 23` and `i + 46`
+/// ([`func_8000A44C`]).
+///
+/// Frame (`sp - 0x28`): `s0`..`s3`, `ra` at `+0x14`..`+0x24`, restored; `s0` the
+/// index, `s1` the sprite, `s2`, `s3` the table and its size. Leaves the
+/// scratch registers as the C does.
+///
+/// Domain: the callees' (the sprites fit on the heap: nothing checks).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8004AFD4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    const SAVED: [(i32, usize); 5] = [(0x24, RA), (0x14, S0), (0x18, S1), (0x1C, S2), (0x20, S3)];
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    for (off, r) in SAVED {
+        sw(m, g[SP], off, g[r]);
+    }
+    (g[S2], g[S3]) = (li(0x800A_31E0), 0x34);
+    for i in 0..23 {
+        let g = &mut ctx.gpr;
+        g[S0] = i;
+        g[A0] = lw(m, addu(g[S2], 0x34 * i), 0x28);
+        call(imports::func_80030154, m, ctx);
+        ctx.gpr[S1] = ctx.gpr[V0];
+        for (off, t, high) in [(0, T8, false), (23, T9, true), (46, T1, true)] {
+            let g = &mut ctx.gpr;
+            g[t] = if high { sll(i + off, 16) } else { i };
+            (g[A0], g[A1]) = (i + off, g[S1]);
+            call(imports::func_8000A44C, m, ctx);
+        }
+        ctx.gpr[T3] = sll(i + 1, 16);
+        ctx.gpr[AT] = u64::from(i + 1 < 23);
+    }
+    let g = &mut ctx.gpr;
+    for (off, r) in SAVED {
+        g[r] = lw(m, g[SP], off);
+    }
+    g[SP] = addu(g[SP], 0x28);
+}
+
+/// The sprite `image` ([`func_80030154`](crate::loader::func_80030154)) for the
+/// records `ids` ([`func_8000A44C`]), with `kept` in that register too, as the C
+/// keeps one it uses again.
+unsafe fn sprite_for(m: &mut Mem, ctx: &mut RecompContext, image: u64, kept: Option<usize>, ids: &[u64]) {
+    ctx.gpr[A0] = image;
+    call(imports::func_80030154, m, ctx);
+    let sprite = ctx.gpr[V0];
+    if let Some(r) = kept {
+        ctx.gpr[r] = sprite;
+    }
+    for &id in ids {
+        (ctx.gpr[A0], ctx.gpr[A1]) = (id, sprite);
+        call(imports::func_8000A44C, m, ctx);
+    }
+}
+
+/// What [`records_each`] does with each record: the sprite in a register, or
+/// flags set.
+enum Record {
+    Sprite(usize),
+    Flags(u64),
+}
+
+/// For each record of `ids` (the counter in `s0`) each of the `steps`
+/// ([`func_8000A44C`], [`func_8000AC34`]), the id in the C's register `t`; ends
+/// with `s0` one past the last and `at` the last compare (0).
+unsafe fn records_each(m: &mut Mem, ctx: &mut RecompContext, ids: core::ops::Range<u64>, steps: &[(usize, Record)]) {
+    let end = ids.end;
+    for id in ids {
+        for (t, what) in steps {
+            let g = &mut ctx.gpr;
+            g[S0] = id;
+            g[*t] = id;
+            g[A0] = id;
+            match what {
+                Record::Sprite(r) => {
+                    g[A1] = g[*r];
+                    call(imports::func_8000A44C, m, ctx);
+                }
+                Record::Flags(bits) => {
+                    g[A1] = *bits;
+                    call(imports::func_8000AC34, m, ctx);
+                }
+            }
+        }
+        ctx.gpr[S0] = id + 1;
+        ctx.gpr[AT] = u64::from(id + 1 < end);
+    }
+}
+
+/// `func_8004B084()` (**guess**: a menu's twelve backdrops loaded): the models
+/// [`BACKDROPS`] into the places from 0x3D on ([`backdrop`]).
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`, restored. Leaves the callee's registers.
+///
+/// Domain: the callee's; the models fit on the heap.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8004B084(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x14, g[RA]);
+    for (k, model) in (0x3D..).zip(BACKDROPS) {
+        backdrop(m, ctx, model, k);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x14);
+    g[SP] = addu(sp, 0x18);
+}
+
+/// The models of [`func_8004B084`].
+const BACKDROPS: [u64; 12] = [0x4F, 0x75, 0x76, 0xF8, 0x77, 0x74, 0x52, 0x79, 0x4D, 0x51, 0x51, 0x51];
+
+/// The model alone into the place `k` of a menu's scenes, its animations not
+/// started ([`func_80046670`]).
+unsafe fn backdrop(m: &mut Mem, ctx: &mut RecompContext, model: u64, k: u64) {
+    pod_call(m, ctx, imports::func_80046670, &[model, u64::MAX, k, 0]);
+}
+
+/// `func_8004B18C()` (**guess**: a menu's figures loaded): the 25 models
+/// [`FIGURES`] into the places from 0x62 on ([`backdrop`]).
+///
+/// Frame (`sp - 0x20`): `s0`, `ra` at `+0x18`, `+0x1C`, restored. Leaves the
+/// callee's registers.
+///
+/// Domain: the callee's; the models fit on the heap.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8004B18C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x1C, g[RA]);
+    sw(m, sp, 0x18, g[S0]);
+    let last = FIGURES.len() as u64 - 1;
+    for (k, model) in (0..).zip(FIGURES) {
+        // The C's counter, which the callee keeps on its frame.
+        if k != 0 {
+            ctx.gpr[S0] = if k == last { k } else { k + 1 };
+        }
+        backdrop(m, ctx, model, 0x62 + k);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x1C);
+    g[S0] = lw(m, sp, 0x18);
+    g[SP] = addu(sp, 0x20);
+}
+
+/// The models of [`func_8004B18C`].
+const FIGURES: [u64; 25] = [
+    0x112, 0x113, 0xAC, 0xAD, 0xAE, 0x7A, 0xAF, 0xB0, 0xB4, 0xB5, 0xB6, 0xB7, 0xE7, 0xF4, 0xF5, 0xBA, 0xB8, 0xB9, 0xBB, 0xBC, 0xBD, 0xBE, 0xB1, 0xB2, 0xB3,
+];
+
+/// `func_8004B3FC()` (**guess**: the sprites of one of the race's displays):
+/// the sprite 0x1A for the records 0x7F to 0x8C, and again for 0x8D to 0x9E
+/// with the flag 0x2000; 0x91 for 0x54, 0x93 for 0x55 to 0x5B, 0x94 for 0x5C,
+/// 0x8A for 0x5D, 0x92 for 0x5E; the flag 0x8000 for 0x54 to 0x5E.
+///
+/// Frame (`sp - 0x20`): `s0`, `s1`, `ra` at `+0x14`..`+0x1C`, restored. Leaves the
+/// scratch registers as the C does.
+///
+/// Domain: the callees' (the sprites fit on the heap: nothing checks).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8004B3FC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    const SAVED: [(i32, usize); 3] = [(0x1C, RA), (0x18, S1), (0x14, S0)];
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    for (off, r) in SAVED {
+        sw(m, g[SP], off, g[r]);
+    }
+    sprite_for(m, ctx, 0x1A, Some(S1), &[]);
+    records_each(m, ctx, 0x7F..0x8D, &[(T6, Record::Sprite(S1))]);
+    ctx.gpr[T7] = sll(0x8D, 16);
+    sprite_for(m, ctx, 0x1A, Some(S1), &[]);
+    records_each(m, ctx, 0x8D..0x9F, &[(T9, Record::Sprite(S1)), (T0, Record::Flags(0x2000))]);
+    ctx.gpr[T1] = sll(0x9F, 16);
+    sprite_for(m, ctx, 0x91, None, &[0x54]);
+    sprite_for(m, ctx, 0x93, Some(S1), &[]);
+    records_each(m, ctx, 0x55..0x5C, &[(T3, Record::Sprite(S1))]);
+    ctx.gpr[T4] = sll(0x5C, 16);
+    for (image, id) in [(0x94, 0x5C), (0x8A, 0x5D), (0x92, 0x5E)] {
+        sprite_for(m, ctx, image, None, &[id]);
+    }
+    records_each(m, ctx, 0x54..0x5F, &[(T6, Record::Flags(0x8000))]);
+    let g = &mut ctx.gpr;
+    g[T7] = sll(g[S0], 16);
+    for (off, r) in SAVED {
+        g[r] = lw(m, g[SP], off);
+    }
+    g[SP] = addu(g[SP], 0x20);
+}
+
+/// `func_8004B568()` (**guess**: the sprites of another of the race's
+/// displays, compare [`func_8004B3FC`]): the sprite 0x1A for the records 0x8D
+/// to 0x9E with the flag 0x2000; 0x8F for 0x5F to 0x65, 0x90 for 0x67 to 0x6D,
+/// 0x8B for 0x66, 0x8D for 0x6E, 0x8E for 0x6F, 0x8C for 0x70; the flags 0x2000
+/// and 0x8000 for 0x5F to 0x70.
+///
+/// Frame (`sp - 0x28`): `s0`..`s2`, `ra` at `+0x18`..`+0x24`, restored; `s1` the
+/// last record of a loop. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees' (the sprites fit on the heap: nothing checks).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8004B568(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let sp = board_enter(m, ctx);
+    sprite_for(m, ctx, 0x1A, Some(S2), &[]);
+    records_each(m, ctx, 0x8D..0x9F, &[(T7, Record::Sprite(S2)), (T8, Record::Flags(0x2000))]);
+    ctx.gpr[S1] = 0x9E;
+    sprite_for(m, ctx, 0x8F, Some(S2), &[]);
+    records_each(m, ctx, 0x5F..0x66, &[(T9, Record::Sprite(S2))]);
+    sprite_for(m, ctx, 0x90, Some(S2), &[]);
+    records_each(m, ctx, 0x67..0x6E, &[(T0, Record::Sprite(S2))]);
+    for (image, id) in [(0x8B, 0x66), (0x8D, 0x6E), (0x8E, 0x6F), (0x8C, 0x70)] {
+        sprite_for(m, ctx, image, None, &[id]);
+    }
+    records_flagged(m, ctx, 0x5F..0x71, [T2, T3]);
+    board_leave(m, ctx, sp);
+}
+
+/// `func_8004B6E8()` (**guess**: the sprites of a third of the race's
+/// displays, compare [`func_8004B3FC`]): the sprite 0x95 for the records 0x71
+/// and 0x72, 0x96 for 0x73 and 0x74, 0x97 to 0x9E for 0x75 to 0x7C, 0x9F for
+/// 0x7D and 0x7E; the flags 0x2000 and 0x8000 for all of them.
+///
+/// Frame as [`func_8004B568`]'s. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees' (the sprites fit on the heap: nothing checks).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8004B6E8(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let sp = board_enter(m, ctx);
+    sprite_for(m, ctx, 0x95, Some(S0), &[0x71, 0x72]);
+    sprite_for(m, ctx, 0x96, Some(S0), &[0x73, 0x74]);
+    for k in 0..8 {
+        sprite_for(m, ctx, 0x97 + k, None, &[0x75 + k]);
+    }
+    sprite_for(m, ctx, 0x9F, Some(S0), &[0x7D, 0x7E]);
+    records_flagged(m, ctx, 0x71..0x7F, [T7, T8]);
+    board_leave(m, ctx, sp);
+}
+
+/// The flags 0x2000 and 0x8000 for the records `ids`, the last loop of
+/// [`func_8004B568`] and [`func_8004B6E8`]: its end is no `slt`, so `at` is the
+/// callee's.
+unsafe fn records_flagged(m: &mut Mem, ctx: &mut RecompContext, ids: core::ops::Range<u64>, [first, second]: [usize; 2]) {
+    for id in ids {
+        for (t, bits) in [(first, 0x2000), (second, 0x8000)] {
+            let g = &mut ctx.gpr;
+            (g[S0], g[t], g[A0], g[A1]) = (id, id, id, bits);
+            call(imports::func_8000AC34, m, ctx);
+        }
+        ctx.gpr[S0] = id + 1;
+    }
+}
+
+/// The frame shared by [`func_8004B568`] and [`func_8004B6E8`]: where each
+/// register is kept.
+const BOARD: [(i32, usize); 4] = [(0x24, RA), (0x20, S2), (0x1C, S1), (0x18, S0)];
+
+unsafe fn board_enter(m: &mut Mem, ctx: &mut RecompContext) -> u64 {
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    for (off, r) in BOARD {
+        sw(m, g[SP], off, g[r]);
+    }
+    g[SP]
+}
+
+unsafe fn board_leave(m: &mut Mem, ctx: &mut RecompContext, sp: u64) {
+    let g = &mut ctx.gpr;
+    for (off, r) in BOARD {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x28);
+}
+
+/// `func_8004B868()` (**guess**: the sprites of a race's end or of its
+/// texts, compare [`func_8004B3FC`]): the sprites 0x4A, 0x4C, 0x50, 0x4D, 0x4E,
+/// 0x4F, 0xAC, 0x51 for the records 0x9F, 0xA0, 0xA3, 0xA4, 0xA5, 0xA6, 0xA2,
+/// 0xA1; 0x53, 0x52, 0x55 each for two, 0xA7 and 0xAA, 0xA9 and 0xAC, 0xA8 and
+/// 0xAB, and 0x54 for 0xAD, all these with the flag 0x8000 and 0xAA to 0xAC with
+/// 4; 0x59, 0x58, 0x5B each for two, 0xAE and 0xB1, 0xB0 and 0xB3, 0xAF and 0xB2,
+/// and 0x5A for 0xB4, all these with the flag 0x8000 and 0xB1 to 0xB3 with 8.
+///
+/// Frame (`sp - 0x20`): `s0`, `ra` at `+0x18`, `+0x1C`, restored. Leaves the
+/// scratch registers as the C does.
+///
+/// Domain: the callees' (the sprites fit on the heap: nothing checks).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8004B868(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x18, g[S0]);
+    for (image, id) in [(0x4A, 0x9F), (0x4C, 0xA0), (0x50, 0xA3), (0x4D, 0xA4), (0x4E, 0xA5), (0x4F, 0xA6), (0xAC, 0xA2), (0x51, 0xA1)] {
+        sprite_for(m, ctx, image, None, &[id]);
+    }
+    for (image, id) in [(0x53, 0xA7), (0x52, 0xA9), (0x55, 0xA8)] {
+        sprite_for(m, ctx, image, Some(S0), &[id, id + 3]);
+    }
+    sprite_for(m, ctx, 0x54, None, &[0xAD]);
+    records_each(m, ctx, 0xAA..0xAD, &[(T6, Record::Flags(4))]);
+    records_each(m, ctx, 0xA7..0xAE, &[(T7, Record::Flags(0x8000))]);
+    for (image, id) in [(0x59, 0xAE), (0x58, 0xB0), (0x5B, 0xAF)] {
+        sprite_for(m, ctx, image, Some(S0), &[id, id + 3]);
+    }
+    sprite_for(m, ctx, 0x5A, None, &[0xB4]);
+    records_each(m, ctx, 0xB1..0xB4, &[(T8, Record::Flags(8))]);
+    records_each(m, ctx, 0xAE..0xB5, &[(T9, Record::Flags(0x8000))]);
+    let g = &mut ctx.gpr;
+    g[AT] = 0xB5;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x20);
+}
+
+/// The model `id` loaded ([`func_800305E8`](crate::loader::func_800305E8)); in
+/// `v0`, 0 for none.
+unsafe fn model_of(m: &mut Mem, ctx: &mut RecompContext, id: u64) -> u64 {
+    ctx.gpr[A0] = id;
+    call(imports::func_800305E8, m, ctx);
+    ctx.gpr[V0]
+}
+
+/// The animations of the loaded model `p` started ([`func_80030964`]
+/// (crate::anim::func_80030964)); their list, 0 for none.
+unsafe fn model_starts(m: &mut Mem, ctx: &mut RecompContext, p: u64) -> u64 {
+    ctx.gpr[A0] = p;
+    call(imports::func_80030964, m, ctx);
+    ctx.gpr[V0]
+}
+
+/// The node `n`, if there, shown or hidden ([`func_800181BC`]), the C's `op` in
+/// the register `r`; without it the same argument registers.
+unsafe fn model_shown(m: &mut Mem, ctx: &mut RecompContext, n: u64, on: bool, r: usize) {
+    let g = &mut ctx.gpr;
+    g[A0] = n;
+    if n != 0 {
+        g[r] = if on { 2 } else { 3 };
+        node_shown(m, ctx, on);
+    } else {
+        (g[A1], g[A2], g[A3]) = (2, if on { 3 } else { (-4i64) as u64 }, 0x10);
+    }
+}
+
 /// `func_8004BAC8(o, full)` (the track-select grid, **guess**: 4 circuits
 /// of 7 tracks): records `0x7F..0x9E` are initialised with the image
 /// `[o + 0xC8]` ([`func_8000A44C`]). Then, if `full` is nonzero, for each
@@ -27963,6 +32398,37 @@ pub unsafe extern "C" fn func_8004BAC8(rdram: *mut u8, ctx: *mut RecompContext) 
     g[S7] = lw(m, g[SP], 0x3C);
     g[FP] = lw(m, g[SP], 0x40);
     g[SP] = addu(g[SP], 0x78);
+}
+
+/// `func_8004BDFC()` (**guess**: a menu's pictures loaded): the sprites 0x81, 0xA8,
+/// 0xA7 and 0xAB for the records 0x4D, 0x53, 0x52 and 0x4F
+/// ([`func_80030154`](crate::loader::func_80030154), [`func_8000A44C`]), the first of
+/// them with the flag 2 on and 1 off, and the model 0x132 into the place 0x54
+/// ([`backdrop`]).
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`, restored. Leaves the callees' registers.
+///
+/// Domain: the callees'; all fits on the heap.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8004BDFC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x14, g[RA]);
+    sprite_for(m, ctx, 0x81, None, &[0x4D]);
+    pod_call(m, ctx, imports::func_8000AC60, &[0x4D, 1]);
+    pod_call(m, ctx, imports::func_8000AC34, &[0x4D, 2]);
+    sprite_for(m, ctx, 0xA8, None, &[0x53]);
+    sprite_for(m, ctx, 0xA7, None, &[0x52]);
+    backdrop(m, ctx, 0x132, 0x54);
+    sprite_for(m, ctx, 0xAB, None, &[0x4F]);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x14);
+    g[SP] = addu(sp, 0x18);
 }
 
 /// `func_8004DFEC()`: for `i < 4`, `[0x800A4B94 + 4i] = -1` and
@@ -31053,6 +35519,66 @@ pub unsafe extern "C" fn func_8005163C(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x50);
 }
 
+/// `func_800517D8(model, k, how, x)` (**guess**: a menu's moving figure made): the
+/// element `k` of the pool `"Elmo"` ([`func_8003F800`](crate::pools::func_8003F800)),
+/// nothing without it: kept in `[0x8011A9C8 + 4 k]`, the model loaded into the place
+/// `k` with its animations started ([`func_80046670`]), its state set up with the
+/// model's node and animations ([`func_80062EC8`]`(e, _, _, how)`), `[e + 0xC] = k`
+/// and `[e + 0xBC] = x` (a float in `a3`), but 90.0 if `how` is 1.
+///
+/// Frame (`sp - 0x28`): `s0` (`= e`), `ra` at `+0x18`, `+0x1C`, restored; `4 k` at
+/// `+0x20`; the arguments in their home slots. Leaves the scratch registers as the
+/// C does.
+///
+/// Domain: the callees'; `k` from 0 on.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800517D8(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    let sp = g[SP];
+    for (off, r) in [(0x28, A0), (0x1C, RA), (0x18, S0), (0x2C, A1), (0x30, A2), (0x34, A3)] {
+        sw(m, sp, off, g[r]);
+    }
+    g[A0] = li(0x456C_6D6F);
+    call(imports::func_8003F800, m, ctx);
+    let e = ctx.gpr[V0];
+    ctx.gpr[S0] = e;
+    if e != 0 {
+        let g = &mut ctx.gpr;
+        let k = lw(m, sp, 0x2C);
+        let at = sll(k, 2);
+        g[AT] = addu(li(0x8012_0000), at);
+        g[V0] = at;
+        sw(m, addu(li(0x8011_A9C8), at), 0, e);
+        sw(m, sp, 0x20, at);
+        let model = lw(m, sp, 0x28);
+        pod_call(m, ctx, imports::func_80046670, &[model, u64::MAX, k, 1]);
+        let (node, anims) = (lw(m, addu(li(0x8011_A508), at), 0), lw(m, addu(li(0x8011_A768), at), 0));
+        ctx.gpr[V0] = at;
+        let how = lw(m, sp, 0x30);
+        pod_call(m, ctx, imports::func_80062EC8, &[e, node, anims, how]);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        g[T6] = lw(m, sp, 0x2C);
+        sw(m, e, 0xC, g[T6]);
+        f[4].set_u32l(lw(m, sp, 0x34) as u32);
+        sw(m, e, 0xBC, u64::from(f[4].u32l()));
+        g[T7] = how;
+        g[AT] = li(0x42B4_0000);
+        if how == 1 {
+            f[6].set_fl(90.0);
+            sw(m, e, 0xBC, u64::from(f[6].u32l()));
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x1C);
+    g[S0] = lw(m, sp, 0x18);
+    g[SP] = addu(sp, 0x28);
+}
+
 /// `func_80051934()` (a random sign): with `r` = `f32(`[`func_80082BE0`]`())
 /// / 2^31` (the random number generator), `f0 = f32(2 * trunc(f64(r) *
 /// 2.0) - 1)`: -1.0 for `r < 0.5`, else 1.0.
@@ -32416,6 +36942,95 @@ unsafe fn menu_cameras(m: &mut Mem, ctx: &mut RecompContext) {
 /// `k` starts, `[+4]` how long it is, 8 bytes each.
 const PARTS: u32 = 0x8012_0408;
 
+/// `func_800530CC(o)` (**guess**: a race's start): the float `[0x8009B8C8]` =
+/// `[0x800ACE64]`; the cameras get `"Swee"`, 0 ([`func_8003FA24`]
+/// (crate::pools::func_8003FA24)`("cMan")`); the state (the low four of the flags
+/// `[o + 8]`) is 0, its clock `[o + 0xC] = [0x800ACE68]`, or -1.0 with bit 5 of the
+/// flags, which also clears bits 8 to 11, else sets them and calls
+/// [`func_8002F1CC`]; the cameras are set up for 4 ([`func_80052A08`]); without
+/// bit 5 the screen's colour is cleared ([`func_8000AB24`]`(-103, 0, 0, 0, 0)`).
+/// Each pod `[[0x8011B1B8] + 0x84 + 0x88 i]`, `i < [o + 0x1BC]`, gets the state 1 in
+/// the low four of `[p + 0x60]` and bit 12 of `[p + 0x64]` cleared.
+///
+/// Frame (`sp - 0x80`): `s0` (`= o`), `ra` at `+0x20`, `+0x24`, restored; the message
+/// at `+0x40`. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'; `o`, the table and the pods canonical.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800530CC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[SP] = addu(g[SP], (-0x80i64) as u64);
+    let sp = g[SP];
+    f[4].set_u32l(lw(m, li(0x800A_CE64), 0) as u32);
+    sw(m, sp, 0x20, g[S0]);
+    let o = g[A0];
+    g[S0] = o;
+    sw(m, sp, 0x24, g[RA]);
+    g[T6] = li(0x5377_6565);
+    sw(m, sp, 0x40, g[T6]);
+    sw(m, sp, 0x44, 0);
+    (g[A0], g[A1]) = (li(0x634D_616E), addu(sp, 0x40));
+    sw(m, li(0x8009_B8C8), 0, u64::from(f[4].u32l()));
+    call(imports::func_8003FA24, m, ctx);
+    let f = &mut ctx.fpr;
+    let low = (-0x10i64) as u64;
+    let flags = lw(m, o, 8) & low;
+    f[6].set_u32l(lw(m, li(0x800A_CE68), 0) as u32);
+    sw(m, o, 0xC, u64::from(f[6].u32l()));
+    let on = flags & 0x20 != 0;
+    sw(m, o, 8, if on { flags & !0xF00 } else { flags | 0xF00 });
+    if on {
+        f[8].set_fl(-1.0);
+        sw(m, o, 0xC, u64::from(f[8].u32l()));
+    } else {
+        call(imports::func_8002F1CC, m, ctx);
+    }
+    (ctx.gpr[A0], ctx.gpr[A1]) = (o, 4);
+    call(imports::func_80052A08, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T6] = lw(m, o, 8);
+    g[T7] = g[T6] & 0x20;
+    if g[T7] == 0 {
+        (g[A0], g[A1], g[A2], g[A3]) = ((-0x67i64) as u64, 0, 0, 0);
+        sw(m, sp, 0x10, 0);
+        call(imports::func_8000AB24, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    (g[T1], g[T0]) = (low, (-0x1001i64) as u64);
+    (g[A1], g[A2], g[V1], g[A0]) = (0, lw(m, o, 0x1BC), 0, 0);
+    if g[A2] as i64 > 0 {
+        g[A3] = li(0x8011_B1B8);
+        loop {
+            g[T8] = lw(m, g[A3], 0);
+            g[V1] = addu(g[V1], 1);
+            g[T9] = addu(g[T8], g[A0]);
+            g[A1] = lw(m, g[T9], 0x84);
+            let pod = g[A1];
+            if pod != 0 {
+                (g[T4], g[T2]) = (lw(m, pod, 0x60), lw(m, pod, 0x64));
+                g[T5] = g[T4] & g[T1];
+                g[T6] = g[T5] | 1;
+                g[T3] = g[T2] & g[T0];
+                sw(m, pod, 0x64, g[T3]);
+                sw(m, pod, 0x60, g[T6]);
+                g[A2] = lw(m, o, 0x1BC);
+            }
+            g[AT] = slt(g[V1], g[A2]);
+            g[A0] = addu(g[A0], 0x88);
+            if g[AT] == 0 {
+                break;
+            }
+        }
+    }
+    g[RA] = lw(m, sp, 0x24);
+    g[S0] = lw(m, sp, 0x20);
+    g[SP] = addu(sp, 0x80);
+}
+
 /// `func_80053220(mask)` (**guess**: menu buttons pressed by whoever
 /// controls the menu): the pressed words are `P = 0x800D7700` (the pads'
 /// `+0x10` words, [`crate::input::BUTTON_WORDS`]), the selected pad `[0x800A59A8]`.
@@ -32674,6 +37289,206 @@ pub unsafe extern "C" fn func_80053AD4(rdram: *mut u8, ctx: *mut RecompContext) 
         ctx.fpr[r].u64 = ld(m, g[SP], off);
     }
     g[SP] = addu(g[SP], 0x280);
+}
+
+/// `func_80053C08(race)` (**guess**: the pilots jeer): for each of the racers
+/// (`[race + 0x1BC]`; records of 0x88 bytes at `[0x8011B1B8]`, the place at `+0x5C`,
+/// the pod at `+0x84`, the pilot at `[+0x18]`) whose pod has the flag 0x20 and
+/// whose place isn't the one of the last frame ([`LAST_PLACES`], kept up here): the
+/// racer passed says something, or the one who passed ([`jeer`]).
+///
+/// QUIRK: which record that is stays in a register from the racer before if there is
+/// none now, at first a word the frame held; it isn't used then, only kept
+/// (`+0x74`).
+///
+/// Frame (`sp - 0x88`): `f20`..`f26` at `+0x28`..`+0x40`, `s0`..`s7`, `fp`, `ra` at
+/// `+0x48`..`+0x6C`, restored; the callee's arguments at `+0x10`. Meanwhile `f20 =
+/// 2^31`, `f22 = [0x800ACEA0]`, `f24 = 0.25`, `f26 = 0.5`, `s6 = race`, `s5` the racer's
+/// number, `s7` its record's offset, `s4` its last place's address, `s1` its
+/// record, `s0` the other's, `s2` the other's pilot, `s3 = 0x88`, `fp = -1`. Leaves the
+/// scratch registers as the C does.
+///
+/// Domain: the callees'; the records' pointers in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80053C08(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    const SAVED: [(i32, usize); 10] = [(0x6C, RA), (0x68, FP), (0x64, S7), (0x60, S6), (0x5C, S5), (0x58, S4), (0x54, S3), (0x50, S2), (0x4C, S1), (0x48, S0)];
+    const SAVED_F: [(i32, usize); 4] = [(0x40, 26), (0x38, 24), (0x30, 22), (0x28, 20)];
+    g[SP] = addu(g[SP], (-0x88i64) as u64);
+    let sp = g[SP];
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    for (off, r) in SAVED_F {
+        sd(m, sp, off, f[r].u64);
+    }
+    g[A1] = lw(m, g[A0], 0x1BC);
+    (g[S6], g[S5], g[S7]) = (g[A0], 0, 0);
+    if (g[A1] as i64) > 0 {
+        f[26].set_fl(0.5);
+        f[24].set_fl(0.25);
+        f[22].u64 = ld(m, li(0x800A_CEA0), 0);
+        f[20].set_fl(2_147_483_648.0);
+        (g[S4], g[FP], g[S3]) = (li(LAST_PLACES), u64::MAX, 0x88);
+        // QUIRK: whatever the frame held.
+        g[S0] = lw(m, sp, 0x74);
+        loop {
+            jeer(m, ctx);
+            let g = &mut ctx.gpr;
+            g[T2] = lh(m, g[S1], 0x5C);
+            sh(m, g[S4], 0, g[T2]);
+            g[S5] = addu(g[S5], 1);
+            g[S7] = addu(g[S7], 0x88);
+            g[S4] = addu(g[S4], 2);
+            g[A1] = lw(m, g[S6], 0x1BC);
+            g[AT] = slt(g[S5], g[A1]);
+            if g[AT] == 0 {
+                break;
+            }
+        }
+        sw(m, sp, 0x74, ctx.gpr[S0]);
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    for (off, r) in SAVED_F {
+        f[r].u64 = ld(m, sp, off);
+    }
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x88);
+}
+
+/// One racer of [`func_80053C08`] with a new place `n`: having lost one, the racer now
+/// at `n - 1`, having won one, the racer at `n + 1` speaks, for the places 2 (lost) and 1
+/// (won) always, else once in four. Only a pilot with neither the flag 0x20 of
+/// `[pod + 0x60]` nor the bit 26 of `[pod + 0x64]`, and with `[pod + 0x1998]` (a whole
+/// number) below `f22`. The things: one of 0x15, 1, 0x17, 3, 0x14 for a place lost to the
+/// racer; after passing by even chances 0x17, 0x17, 0x18, 0x19, 3 or 0x11 (the pilot 14:
+/// 0x12), 0x12, 0x13, 0x14, 0x15.
+unsafe fn jeer(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    g[T6] = lw(m, li(0x8011_B1B8), 0);
+    g[S1] = addu(g[S7], g[T6]);
+    g[V0] = lw(m, g[S1], 0x84);
+    g[T7] = lw(m, g[V0], 0x60);
+    g[T8] = g[T7] & 0x20;
+    if g[T8] == 0 {
+        return;
+    }
+    let place = lh(m, g[S1], 0x5C);
+    g[V0] = place;
+    if (place as i64) <= 0 {
+        return;
+    }
+    g[V1] = lh(m, g[S4], 0);
+    let lost = (g[V1] as i64) < place as i64;
+    if !lost {
+        let won = (place as i64) < g[V1] as i64;
+        g[AT] = 1;
+        if !won {
+            return;
+        }
+    } else {
+        g[AT] = 2;
+    }
+    if place != g[AT] {
+        let [raw, float, part] = if lost { [4, 6, 8] } else { [18, 4, 6] };
+        if !(random_part(m, ctx, raw, float, part) < ctx.fpr[24].fl()) {
+            return;
+        }
+        ctx.gpr[A1] = lw(m, ctx.gpr[S6], 0x1BC);
+    }
+    let g = &mut ctx.gpr;
+    // The racer beside.
+    g[S2] = g[FP];
+    g[V0] = 0;
+    if (g[A1] as i64) > 0 {
+        g[A0] = lw(m, li(0x8011_B1B8), 0);
+        let [at, own, next, seat] = if lost { [T9, T0, T1, T2] } else { [T0, T1, T2, T3] };
+        loop {
+            g[at] = s32((g[V0] as u32).wrapping_mul(0x88));
+            g[S0] = addu(g[at], g[A0]);
+            g[V1] = lh(m, g[S0], 0x5C);
+            if (g[V1] as i64) > 0 && g[S0] != g[S1] {
+                g[own] = lh(m, g[S1], 0x5C);
+                g[next] = addu(if lost { g[V1] } else { g[own] }, 1);
+                if g[next] == if lost { g[own] } else { g[V1] } {
+                    g[seat] = lw(m, g[S0], 0x18);
+                    g[S2] = lw(m, g[seat], 0);
+                    g[V0] = g[A1];
+                }
+            }
+            g[V0] = addu(g[V0], 1);
+            g[AT] = slt(g[V0], g[A1]);
+            if g[AT] == 0 {
+                break;
+            }
+        }
+    }
+    if g[S2] == g[FP] {
+        return;
+    }
+    g[V0] = lw(m, g[S0], 0x84);
+    let [flags, bit, more, sign, count] = if lost { [T3, T4, T5, T6, T7] } else { [T4, T5, T6, T7, T8] };
+    g[flags] = lw(m, g[V0], 0x60);
+    g[bit] = g[flags] & 0x20;
+    if g[bit] != 0 {
+        return;
+    }
+    g[more] = lw(m, g[V0], 0x64);
+    g[sign] = sll(g[more], 5);
+    if (g[sign] as i64) < 0 {
+        return;
+    }
+    g[count] = lw(m, g[V0], 0x1998);
+    let pilot = g[S2];
+    let f = &mut ctx.fpr;
+    let [raw, double] = if lost { [10, 16] } else { [8, 10] };
+    f[raw].set_u32l(g[count] as u32);
+    f[double].set_d(f64::from(f[raw].u32l() as i32));
+    if !lost {
+        (g[A0], g[A1], g[A2], g[A3]) = (1, pilot, 0x15, 1);
+        (g[T9], g[T0], g[T1]) = (0x17, 3, 0x14);
+    }
+    if !(f[double].d() < f[22].d()) {
+        return;
+    }
+    if !lost {
+        one_of(m, ctx, 1, pilot, [0x15, 1, 0x17, 3, 0x14], [T9, T0, T1]);
+        return;
+    }
+    g[AT] = 0xE;
+    let fourteen = pilot == 0xE;
+    let ([raw, float, part], proud, sharp) = if fourteen {
+        ([18, 4, 6], [T8, T9, T0], [T1, T2, T3])
+    } else {
+        ([8, 10, 16], [T4, T5, T6], [T7, T8, T9])
+    };
+    let x = random_part(m, ctx, raw, float, part);
+    let g = &mut ctx.gpr;
+    for (r, v) in proud.into_iter().zip([0x13, 0x14, 0x15]).chain(sharp.into_iter().zip([0x18, 0x19, 3])) {
+        g[r] = v;
+    }
+    if x < ctx.fpr[26].fl() {
+        one_of(m, ctx, 1, pilot, [if fourteen { 0x12 } else { 0x11 }, 0x12, 0x13, 0x14, 0x15], proud);
+    } else {
+        one_of(m, ctx, 1, pilot, [0x17, 0x17, 0x18, 0x19, 3], sharp);
+    }
+}
+
+/// A random part of 1 ([`func_80082BE0`](crate::math::func_80082BE0) over `f20`, 2^31),
+/// the numbers in the registers given.
+unsafe fn random_part(m: &mut Mem, ctx: &mut RecompContext, raw: usize, float: usize, part: usize) -> f32 {
+    call(imports::func_80082BE0, m, ctx);
+    let f = &mut ctx.fpr;
+    f[raw].set_u32l(ctx.gpr[V0] as u32);
+    f[float].set_fl(fpu::cvt_s_w(f[raw].u32l(), fpu::NEAREST));
+    f[part].set_fl(f[float].fl() / f[20].fl());
+    f[part].fl()
 }
 
 /// `func_80055AEC(id, level)` (**guess**: a texture's alpha from a level):
@@ -35047,6 +39862,996 @@ pub unsafe extern "C" fn func_8005D310(rdram: *mut u8, ctx: *mut RecompContext) 
     sw(&mut mem, g[AT], 0x5A00, g[A1]);
 }
 
+/// `func_8005D324(kind, weather)` (**guess**: a track's sun and falling snow or
+/// rain made ready): only with fewer than two players (`[0x800A52BC]`), else
+/// [`func_80011928`]`()` alone. By the track's `kind`:
+/// - but for 5 and 7 its sun: the sprites 0x1C, 0x6D and 0x56 for the records
+///   0x46, 0x47 to 0x4D and 0x44, for the kind 0 also 0x4E, 0x4F to 0x55 and 0x45,
+///   with the flags 0x1E00 on and 1 off; the place, size and colour of the sun
+///   ([`sun_of`]) go to [`func_8000FCBC`]`(0, 0x44, ..)` and its size to
+///   [`func_8005D10C`]`(0, 0x46, _)`; the kind 0 has a second one first (1, 0x45,
+///   0x4E).
+/// - 1 or 4, unless the weather is 3: 80 (4: 60) records from 0x56 for what
+///   falls ([`falling`]); otherwise [`func_800117F0`]`()` (nothing falls).
+/// - all but 1, and 1 with the weather 3: ten pairs of records, `0x92 + k` with
+///   the sprite 0x80 and `0x9C + k` with 0x7F, the flags 0x1F00 on and 1 off,
+///   told to [`func_80010014`]`(k, _, _)`.
+///
+/// Frame (`sp - 0x70`): `s0`..`s2`, `ra` at `+0x28`..`+0x34`, restored; the callees'
+/// arguments at `+0x10`..`+0x1C`; the two records of a pair at `+0x3C`, `+0x40`,
+/// their count at `+0x4C`; the sun's size at `+0x54`, its place at `+0x5C`; a
+/// sprite at `+0x68`; `kind`, `weather` in their home slots. Leaves the scratch
+/// registers as the C does.
+///
+/// Domain: the callees' (the sprites fit on the heap: nothing checks).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8005D324(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    const SAVED: [(i32, usize); 4] = [(0x34, RA), (0x30, S2), (0x2C, S1), (0x28, S0)];
+    let players = li(0x800A_52BC);
+    g[SP] = addu(g[SP], (-0x70i64) as u64);
+    let (sp, kind, weather) = (g[SP], g[A0], g[A1]);
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    sw(m, sp, 0x70, kind);
+    sw(m, sp, 0x74, weather);
+    let (kind, weather) = (s32(kind as u32), s32(weather as u32));
+    g[V0] = lw(m, players, 0);
+    g[AT] = slt(g[V0], 2);
+    if g[AT] != 0 {
+        g[T6] = kind;
+        g[AT] = if kind == 7 { 5 } else { kind };
+        if kind != 7 && kind != 5 {
+            g[AT] = 5;
+            sun_made(m, ctx, kind, weather);
+            ctx.gpr[V0] = lw(m, players, 0);
+        }
+        let g = &mut ctx.gpr;
+        (g[T1], g[T2]) = (kind, weather);
+        if (g[V0] as i64) < 2 && (kind == 1 || kind == 4) && weather != 3 {
+            falling(m, ctx, kind, weather);
+        } else {
+            call(imports::func_800117F0, m, ctx);
+        }
+        let g = &mut ctx.gpr;
+        (g[T9], g[T1], g[AT]) = (kind, weather, 3);
+        if kind != 1 || weather == 3 {
+            flakes(m, ctx);
+        }
+    } else {
+        call(imports::func_80011928, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x70);
+}
+
+/// The record `id` (in `s0`) of [`func_8005D324`]: the sprite, if any, the flags
+/// `on` set and 1 cleared; the id in the C's registers `turn`.
+unsafe fn sky_record(m: &mut Mem, ctx: &mut RecompContext, id: u64, sprite: Option<u64>, on: u64, turn: [usize; 4]) {
+    ctx.gpr[S0] = id;
+    ctx.gpr[turn[0]] = id;
+    let steps: [(crate::recomp::RecompFn, Option<u64>); 3] = [(imports::func_8000A44C, sprite), (imports::func_8000AC34, Some(on)), (imports::func_8000AC60, Some(1))];
+    for ((f, what), r) in steps.into_iter().zip(&turn[1..]) {
+        if let Some(what) = what {
+            let g = &mut ctx.gpr;
+            (g[*r], g[A0], g[A1]) = (id, id, what);
+            call(f, m, ctx);
+        }
+    }
+}
+
+/// The sun of [`func_8005D324`], or both for the kind 0.
+unsafe fn sun_made(m: &mut Mem, ctx: &mut RecompContext, kind: u64, weather: u64) {
+    let sp = ctx.gpr[SP];
+    sprite_for(m, ctx, 0x1C, Some(S2), if kind == 0 { &[0x46, 0x4E] } else { &[0x46] });
+    ctx.gpr[T7] = kind;
+    sprite_for(m, ctx, 0x6D, Some(S2), &[0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D]);
+    ctx.gpr[T8] = kind;
+    if kind == 0 {
+        for id in 0x4F..0x56 {
+            (ctx.gpr[A0], ctx.gpr[A1]) = (id, ctx.gpr[S2]);
+            call(imports::func_8000A44C, m, ctx);
+        }
+    }
+    sprite_for(m, ctx, 0x56, Some(S2), if kind == 0 { &[0x44, 0x45] } else { &[0x44] });
+    ctx.gpr[T9] = kind;
+    for (first, rest, turn) in [(0x44, 0x46..0x4E, [T1, T1, T2, T3]), (0x45, 0x4E..0x56, [T5, T5, T6, T7])] {
+        if first == 0x45 && kind != 0 {
+            break;
+        }
+        for (f, bits) in [(imports::func_8000AC34 as crate::recomp::RecompFn, 0x1E00), (imports::func_8000AC60, 1)] {
+            (ctx.gpr[A0], ctx.gpr[A1]) = (first, bits);
+            call(f, m, ctx);
+        }
+        for id in rest {
+            ctx.gpr[S1] = id;
+            sky_record(m, ctx, id, None, 0x1E00, turn);
+            ctx.gpr[S1] = id + 1;
+        }
+        ctx.gpr[T4] = kind;
+    }
+    let place = addu(sp, 0x5C);
+    if kind == 0 {
+        let g = &mut ctx.gpr;
+        for (off, x) in [(0, -360.0f32), (4, 512.0), (8, 200.0)] {
+            sw(m, place, off, u64::from(x.to_bits()));
+        }
+        for (off, r, v) in [(0x1C, T3, 0xFF), (0x18, T2, 0xBE), (0x14, T1, 0xDC), (0x10, T9, 0xFF)] {
+            g[r] = v;
+            sw(m, sp, off, v);
+        }
+        (g[A0], g[A1], g[A2], g[A3]) = (1, 0x45, place, li(0x3F66_6667));
+        call(imports::func_8000FCBC, m, ctx);
+        let g = &mut ctx.gpr;
+        (g[A0], g[A1], g[A2]) = (1, 0x4E, li(0x3F66_6667));
+        call(imports::func_8005D10C, m, ctx);
+    }
+    let (at, size, [r, g_, b, a]) = sun_of(m, kind, weather);
+    for (k, x) in at.into_iter().enumerate() {
+        sw(m, place, 4 * k as i32, x);
+    }
+    let g = &mut ctx.gpr;
+    g[S0] = a;
+    for (off, v) in [(0x10, r), (0x14, g_), (0x18, b), (0x1C, a), (0x54, size)] {
+        sw(m, sp, off, v);
+    }
+    (g[A0], g[A1], g[A2], g[A3]) = (0, 0x44, place, size);
+    call(imports::func_8000FCBC, m, ctx);
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1], g[A2]) = (0, 0x46, size);
+    call(imports::func_8005D10C, m, ctx);
+}
+
+/// The place, size and colour of the sun of a track's `kind` in
+/// [`func_8005D324`]; on the kind 4 it is dimmer unless the weather is 3.
+fn sun_of(m: &Mem, kind: u64, weather: u64) -> ([u64; 3], u64, [u64; 4]) {
+    let rom = |a: u32| lw(m, li(a), 0);
+    let float = |x: f32| s32(x.to_bits());
+    let from = |a: u32| [rom(a), rom(a + 4), rom(a + 8)];
+    match kind {
+        0 => ([float(-220.0), float(512.0), float(260.0)], rom(0x800A_D010), [0xFF, 0xFD, 0xE1, 0xFF]),
+        1 => (from(0x800A_D014), rom(0x800A_D020), [0xCD, 0xF0, 0xFF, 0xFF]),
+        2 => ([0, float(512.0), float(230.0)], rom(0x800A_D024), [0xFF, 0xF4, 0xBE, 0xFF]),
+        3 => (from(0x800A_D028), rom(0x800A_D034), [0xFF, 0xDA, 0xCC, 0xFF]),
+        4 => {
+            let at = [rom(0x800A_D038), float(84.0), float(35.0)];
+            if weather == 3 {
+                (at, rom(0x800A_D03C), [0xFF, 0xE6, 0xB4, 0xFF])
+            } else {
+                (at, rom(0x800A_D040), [0x80, 0x73, 0x5A, 0x64])
+            }
+        }
+        6 => (from(0x800A_D044), rom(0x800A_D050), [0xF0, 0xF0, 0xFF, 0xFF]),
+        _ => ([0, float(512.0), float(230.0)], rom(0x800A_D054), [0xFF, 0xFF, 0xFF, 0xFF]),
+    }
+}
+
+/// What falls in [`func_8005D324`] on the kinds 1 and 4 (**guess**: snow and
+/// rain): the sprite 0x6D for the records from 0x56 on, 80 on the kind 1, 60 on
+/// 4, told to [`func_80011824`]; then by the weather the colour
+/// ([`func_80011778`]), the size ([`func_800117E4`]), the range
+/// ([`func_80011764`]) and how many ([`func_800117A4`]). On the kind 1 with the
+/// weather 2 the sun is dimmed to 0x80 ([`func_8000FCA4`]).
+unsafe fn falling(m: &mut Mem, ctx: &mut RecompContext, kind: u64, weather: u64) {
+    call(imports::func_80011814, m, ctx);
+    let size = |m: &mut Mem, ctx: &mut RecompContext, x: f32| {
+        ctx.fpr[12].set_fl(x);
+        call(imports::func_800117E4, m, ctx);
+    };
+    let count = |m: &mut Mem, ctx: &mut RecompContext, n: u64| {
+        ctx.gpr[A0] = n;
+        call(imports::func_800117A4, m, ctx);
+    };
+    let range = |m: &mut Mem, ctx: &mut RecompContext, near: f32, far: f32| {
+        ctx.fpr[12].set_fl(near);
+        ctx.fpr[14].set_fl(far);
+        call(imports::func_80011764, m, ctx);
+    };
+    size(m, ctx, 1.0);
+    count(m, ctx, 0);
+    sprite_for(m, ctx, 0x6D, Some(S2), &[]);
+    for id in 0x56..if kind == 1 { 0xA6 } else { 0x92 } {
+        let g = &mut ctx.gpr;
+        g[S1] = id;
+        let sprite = g[S2];
+        sky_record(m, ctx, id, Some(sprite), 0x1E00, if id < 0x92 { [T3, T4, T5, T6] } else { [T9, T1, T2, T3] });
+        (ctx.gpr[A0], ctx.gpr[A1]) = (id - 0x56, id);
+        call(imports::func_80011824, m, ctx);
+        ctx.gpr[S1] = id + 1;
+    }
+    let g = &mut ctx.gpr;
+    g[T4] = kind;
+    (g[A0], g[A1], g[A2], g[A3]) = if kind == 1 { (0xE6, 0xE6, 0xFF, 0xC8) } else { (0xFF, 0xFF, 0xFF, 0x28) };
+    call(imports::func_80011778, m, ctx);
+    if kind != 1 {
+        size(m, ctx, 7.0);
+        if weather != 0 {
+            range(m, ctx, 50.0, 1000.0);
+            count(m, ctx, 0x3C);
+        } else {
+            count(m, ctx, 0x14);
+            range(m, ctx, 10.0, 300.0);
+        }
+        return;
+    }
+    (ctx.gpr[T5], ctx.gpr[T6]) = (weather, weather);
+    if weather != 0 {
+        ctx.gpr[T7] = weather;
+    }
+    match weather {
+        0 => count(m, ctx, 0),
+        1 => {
+            range(m, ctx, 25.0, 45.0);
+            count(m, ctx, 0x14);
+        }
+        2 => {
+            range(m, ctx, 20.0, 60.0);
+            count(m, ctx, 0x28);
+            (ctx.gpr[A0], ctx.gpr[A1]) = (0, 0x80);
+            call(imports::func_8000FCA4, m, ctx);
+        }
+        _ => {}
+    }
+}
+
+/// The ten pairs of records of [`func_8005D324`].
+unsafe fn flakes(m: &mut Mem, ctx: &mut RecompContext) {
+    let sp = ctx.gpr[SP];
+    sprite_for(m, ctx, 0x7F, None, &[]);
+    let second = ctx.gpr[V0];
+    sw(m, sp, 0x68, second);
+    sprite_for(m, ctx, 0x80, Some(S2), &[]);
+    let first = ctx.gpr[S2];
+    sw(m, sp, 0x4C, 0xA);
+    for k in 0..0xA {
+        ctx.gpr[S1] = k;
+        for (id, off, sprite, turn) in [(0x92 + k, 0x40, first, [T3, T4, T5, T6]), (0x9C + k, 0x3C, second, [T7, T8, T9, T1])] {
+            sw(m, sp, off, id);
+            sky_record(m, ctx, id, Some(sprite), 0x1F00, turn);
+        }
+        let g = &mut ctx.gpr;
+        (g[A0], g[A1], g[A2]) = (k, 0x92 + k, 0x9C + k);
+        call(imports::func_80010014, m, ctx);
+        ctx.gpr[T2] = 0xA;
+    }
+    ctx.gpr[AT] = 0;
+}
+
+/// `func_8005DBAC(kind, weather)` (**guess**: the pictures of a race's display
+/// loaded): all records reset ([`func_8000A4D8`]), then the sprites for the records
+/// 0 to 0x42 and 0xA6 to 0xAB, as many as the players (`[0x800A52BC]`) need: with
+/// one the records 0 to 0xE ([`display_of_one`]), with more 0x13 to 0x17; the maps'
+/// pieces 0x23 to 0x2A only with more. The 23 pilots' pictures (`[0x800A320C + 0x34
+/// k]`) go to the records 0x2B on, the one of the first player's pilot
+/// (`[[[0x8011B1BC] + 0x18] + 0x2C]`) to 0x42 too, the second's to 0x43. Last the
+/// track's sun and what falls ([`func_8005D324`]) and `kind`, `weather` kept
+/// ([`func_8005D310`]).
+///
+/// Frame (`sp - 0x40`): `s0`..`s2`, `ra` at `+0x18`..`+0x24`, restored; the sprites
+/// 0x65, 0x4B at `+0x2C`, `+0x30`; the arguments in their home slots. Leaves the
+/// scratch registers as the C does.
+///
+/// Domain: the callees'; all fits on the heap.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8005DBAC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    const SAVED: [(i32, usize); 4] = [(0x24, RA), (0x18, S0), (0x1C, S1), (0x20, S2)];
+    let players = li(0x800A_52BC);
+    g[SP] = addu(g[SP], (-0x40i64) as u64);
+    let sp = g[SP];
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    sw(m, sp, 0x40, g[A0]);
+    sw(m, sp, 0x44, g[A1]);
+    call(imports::func_8000A4D8, m, ctx);
+    for (image, off) in [(0x4B, 0x30), (0x65, 0x2C)] {
+        sprite_for(m, ctx, image, None, &[]);
+        sw(m, sp, off, ctx.gpr[V0]);
+    }
+    let kept = |m: &Mem| [0x30, 0x2C].map(|off| lw(m, sp, off));
+    ctx.gpr[T6] = lw(m, players, 0);
+    ctx.gpr[AT] = slt(ctx.gpr[T6], 2);
+    if ctx.gpr[AT] == 0 {
+        sprite_for(m, ctx, 0xA6, Some(S2), &[0x15]);
+        let [_, second] = kept(m);
+        display_record(m, ctx, 0x16, second);
+        sprite_for(m, ctx, 0x63, None, &[0x13]);
+        sprite_for(m, ctx, 0x63, None, &[0x14]);
+        sprite_for(m, ctx, 0x69, None, &[]);
+        display_record(m, ctx, 0x17, 0);
+        ctx.gpr[S1] = 0x18;
+        display_flags(m, ctx, 0x15..0x18, T8);
+    } else {
+        display_of_one(m, ctx);
+    }
+    let sprite = ctx.gpr[S2];
+    display_record(m, ctx, 0x11, sprite);
+    let [first, second] = kept(m);
+    display_record(m, ctx, 0x12, second);
+    sprite_for(m, ctx, 0x63, None, &[0xF]);
+    sprite_for(m, ctx, 0x63, None, &[0x10]);
+    display_flags(m, ctx, 0x11..0x13, T9);
+    ctx.gpr[AT] = 0;
+    display_record(m, ctx, 0x18, second);
+    for (id, bits) in [(0x19, 0), (0x1A, 0x1800)] {
+        display_record(m, ctx, id, first);
+        pod_call(m, ctx, imports::func_8000AC34, &[id, bits]);
+    }
+    display_flags(m, ctx, 0x18..0x1B, T0);
+    ctx.gpr[AT] = 0;
+    for (image, id, flagged, bits) in [(0x13, 0xA6, 0xA6, 0x9200), (0x14, 0xA7, 0xA7, 0x9200), (0x15, 0xA8, 0xA8, 0x9200), (0x5C, 0xA9, 0xA6, 0x1200), (0x5D, 0xAA, 0xA7, 0x1200), (0x5E, 0xAB, 0xA8, 0x1200)] {
+        sprite_for(m, ctx, image, None, &[id]);
+        pod_call(m, ctx, imports::func_8000AC34, &[flagged, bits]);
+    }
+    // The pieces of the players' maps: turned round for the right side (4).
+    for (image, ids, turned, r) in [(0x2E, [0x1B, 0x1E, 0x23, 0x26], true, T1), (0x2F, [0x1C, 0x1F, 0x24, 0x27], true, T2), (0x30, [0x1D, 0x20, 0x25, 0x28], true, T3), (0x31, [0x21, 0x22, 0x29, 0x2A], false, T4)] {
+        ctx.gpr[A0] = image;
+        call(imports::func_80030154, m, ctx);
+        let sprite = ctx.gpr[V0];
+        ctx.gpr[S2] = sprite;
+        for (k, pair) in ids.chunks(2).enumerate() {
+            if k == 1 {
+                let g = &mut ctx.gpr;
+                g[r] = lw(m, players, 0);
+                g[AT] = slt(g[r], 2);
+                g[A0] = pair[0];
+                if g[AT] != 0 {
+                    break;
+                }
+            }
+            display_record(m, ctx, pair[0], sprite);
+            display_record(m, ctx, pair[1], sprite);
+            if turned {
+                pod_call(m, ctx, imports::func_8000AC34, &[pair[1], 4]);
+            }
+        }
+    }
+    pilots(m, ctx);
+    for f in [imports::func_8005D324 as crate::recomp::RecompFn, imports::func_8005D310] {
+        let args = [lw(m, sp, 0x40), lw(m, sp, 0x44)];
+        pod_call(m, ctx, f, &args);
+    }
+    let g = &mut ctx.gpr;
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x40);
+}
+
+/// The record `id` with the `sprite` ([`func_8000A44C`]).
+unsafe fn display_record(m: &mut Mem, ctx: &mut RecompContext, id: u64, sprite: u64) {
+    pod_call(m, ctx, imports::func_8000A44C, &[id, sprite]);
+}
+
+/// The flag 0x8000 of the records `ids` set, the counter in `s0`, the id in `r`.
+unsafe fn display_flags(m: &mut Mem, ctx: &mut RecompContext, ids: core::ops::Range<u64>, r: usize) {
+    for id in ids {
+        (ctx.gpr[S0], ctx.gpr[r]) = (id, id);
+        pod_call(m, ctx, imports::func_8000AC34, &[id, 0x8000]);
+        ctx.gpr[S0] = id + 1;
+    }
+}
+
+/// The display of a single player in [`func_8005DBAC`]: the records 0 to 0xE, the
+/// flag 0x8000 on but for the last.
+unsafe fn display_of_one(m: &mut Mem, ctx: &mut RecompContext) {
+    let first = addu(ctx.gpr[SP], 0x30);
+    sprite_for(m, ctx, 0x64, None, &[0]);
+    sprite_for(m, ctx, 0x64, None, &[1]);
+    sprite_for(m, ctx, 0x66, Some(S2), &[3, 0xA]);
+    pod_call(m, ctx, imports::func_8000AC34, &[0xA, 4]);
+    sprite_for(m, ctx, 0x67, None, &[2]);
+    sprite_for(m, ctx, 0x69, None, &[4]);
+    display_record(m, ctx, 5, 0);
+    display_record(m, ctx, 6, 0);
+    sprite_for(m, ctx, 0x6A, Some(S2), &[0xB, 0xC]);
+    sprite_for(m, ctx, 0x6B, Some(S2), &[7, 8]);
+    sprite_for(m, ctx, 0x6C, None, &[9]);
+    let sprite = lw(m, first, 0);
+    display_record(m, ctx, 0xD, sprite);
+    sprite_for(m, ctx, 0x4A, None, &[0xE]);
+    ctx.gpr[S1] = 0xE;
+    display_flags(m, ctx, 0..0xE, T7);
+    sprite_for(m, ctx, 0x68, Some(S2), &[]);
+}
+
+/// The pilots' pictures of [`func_8005DBAC`].
+unsafe fn pilots(m: &mut Mem, ctx: &mut RecompContext) {
+    ctx.gpr[S1] = li(0x800A_31E0);
+    for k in 0..23 {
+        let image = lw(m, ctx.gpr[S1], 0x2C);
+        ctx.gpr[S0] = k;
+        sprite_for(m, ctx, image, Some(S2), &[]);
+        ctx.gpr[T5] = (0x2B + k) << 16;
+        let sprite = ctx.gpr[S2];
+        display_record(m, ctx, 0x2B + k, sprite);
+        for (player, id, [record, own, this]) in [(0x8011_B1BC, 0x42, [T7, T8, T9]), (0x8011_B1C0, 0x43, [T0, T1, T2])] {
+            let g = &mut ctx.gpr;
+            g[V0] = lw(m, li(player), 0);
+            if g[V0] != 0 {
+                g[record] = lw(m, g[V0], 0x18);
+                g[this] = lw(m, g[S1], 0x2C);
+                g[A0] = id;
+                g[own] = lw(m, g[record], 0x2C);
+                if g[own] == g[this] {
+                    display_record(m, ctx, id, sprite);
+                }
+            }
+        }
+        let g = &mut ctx.gpr;
+        g[S0] = k + 1;
+        g[AT] = 0x17;
+        g[S1] = addu(g[S1], 0x34);
+    }
+}
+
+/// `func_8005E1A4(o, list, v)` (**guess**: a track's flight round it before the race
+/// made ready, and its fog): `o` holds the planet `[o + 0x1AC]` (0 to 7) and the
+/// course `[o + 0x1C0]`, and gets the number of the flight's spline ([`FLIGHTS`]) in
+/// `[o + 0x1B8]`, -1 if there is none; `[o + 0x130] = 0`. With one the spline is
+/// loaded ([`func_80030274`]) to `[o + 0x1A4]`, its size added to `[0x8011B1E4]`,
+/// and with the node flown to `n`, the word `+0xC`, `+0x10`, `+0x14` of `v` for the
+/// courses 0 to 2 and `+0xC` for 3,
+/// - `[o + 0x130] = 1`, the walker `o + 0x134` is put at the spline's start
+///   ([`func_8003B250`](crate::spline::func_8003B250)) and its place goes to `o +
+///   0x164` ([`func_8003B184`](crate::spline::func_8003B184));
+/// - of the animations `list` (ends with 0; or 0) those of the node (`[a + 0x124]`)
+///   run ([`func_80006E60`](crate::anim::func_80006E60)`(a, 0x30)`); the last of them
+///   is kept in `[o + 0x1A8]` and the walker's speed is then the spline's length less
+///   1 over the animation's `[a + 0x108]`, else 1.0;
+/// - the camera entry 5 stands at the walker's matrix ([`func_8000AEFC`]) and looks at
+///   the node ([`func_8000B02C`]);
+/// - how far one sees `[0x800A52C8] = 100.0`, `[0x800A52CC]` and the fog by the planet
+///   and course ([`fog_of`]): on or off ([`func_80038DBC`]), its start, end 0x3E8 and
+///   colour ([`func_80038DF8`], [`func_80086CC8`]); bit 1 of the halfword `[0x800D6980]`
+///   is set.
+///
+/// Frame (`sp - 0x60`): `s0` (`= o`), `ra` at `+0x20`, `+0x24`, restored; the walker's
+/// matrix, the walker at `+0x2C`, `+0x30`, the colour from `+0x38`, the start at
+/// `+0x44`, the heap's end from before at `+0x48`, `n` at `+0x50`, the animation at
+/// `+0x54`; the second and third arguments in their home slots. Leaves the scratch
+/// registers as the C does.
+///
+/// Domain: the callees'; the animation's length not 0 or NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8005E1A4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x60i64) as u64);
+    let (sp, o) = (g[SP], g[A0]);
+    sw(m, sp, 0x24, g[RA]);
+    sw(m, sp, 0x20, g[S0]);
+    sw(m, sp, 0x64, g[A1]);
+    g[S0] = o;
+    let (planet, course) = (lw(m, o, 0x1AC), lw(m, o, 0x1C0));
+    (g[T6], g[T7]) = (u64::MAX, planet);
+    // The C goes through the planets one by one, the planet in a register again
+    // after each.
+    let mut which = u64::MAX;
+    for (n, (splines, next)) in (0..).zip(FLIGHTS) {
+        if planet == n {
+            g[V1] = course;
+            for (k, &(r, spline)) in (0..).zip(splines) {
+                g[r] = spline;
+                if course == k {
+                    which = spline;
+                }
+            }
+        }
+        g[next] = planet;
+    }
+    sw(m, o, 0x1B8, which);
+    (g[V0], g[A0], g[A1], g[AT], g[T4]) = (1, 2, 3, 7, which);
+    sw(m, o, 0x130, 0);
+    if (which as i64) >= 0 {
+        sw(m, sp, 0x68, g[A2]);
+        call(imports::func_8002FAFC, m, ctx);
+        sw(m, sp, 0x48, ctx.gpr[V0]);
+        pod_call(m, ctx, imports::func_80030274, &[which]);
+        let spline = ctx.gpr[V0];
+        sw(m, o, 0x1A4, spline);
+        call(imports::func_8002FAFC, m, ctx);
+        let g = &mut ctx.gpr;
+        g[A0] = li(0x8011_B1E4);
+        g[T5] = lw(m, g[A0], 0);
+        g[T7] = lw(m, sp, 0x48);
+        g[A2] = lw(m, sp, 0x68);
+        g[T6] = addu(g[T5], g[V0]);
+        g[T8] = subu(g[T6], g[T7]);
+        sw(m, g[A0], 0, g[T8]);
+        g[V1] = course;
+        g[AT] = 3;
+        // (A course has a flight, so it is 0 to 3.)
+        g[A3] = lw(m, g[A2], [0xC, 0x10, 0x14, 0xC][course as usize]);
+        if course == 0 {
+            sw(m, sp, 0x50, g[A3]);
+        }
+        g[V0] = spline;
+        if spline != 0 {
+            g[T9] = 1;
+            if g[A3] != 0 {
+                flight(m, ctx);
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x24);
+    g[S0] = lw(m, sp, 0x20);
+    g[SP] = addu(sp, 0x60);
+}
+
+/// The splines of the flights round the tracks ([`func_8005E1A4`]) of the planets 0
+/// to 7 by the course, with the scratch registers the C has for them and the one it
+/// has the planet in after (the spline after the last).
+const FLIGHTS: [(&[(usize, u64)], usize); 8] = [
+    (&[(T8, 0x19), (T9, 0x2D)], T4),
+    (&[(T5, 0x11), (T6, 0x1E), (T7, 0x1F), (T8, 0x2E)], T9),
+    (&[(T4, 0x22), (T5, 0x52), (T6, 0x30)], T7),
+    (&[(T8, 0x24), (T9, 0x26), (T4, 0x28)], T5),
+    (&[(T6, 0x53), (T7, 0x58), (T8, 0x59), (T9, 0x2F)], T4),
+    (&[(T5, 0x38), (T6, 0x39), (T7, 0x54)], T8),
+    (&[(T9, 0x29), (T4, 0x2A), (T5, 0x2B)], T6),
+    (&[(T7, 0x23), (T8, 0x3B), (T9, 0x3E)], T4),
+];
+
+/// The flight of [`func_8005E1A4`] with the spline `v0` and the node `a3`.
+unsafe fn flight(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let (sp, o, spline, node) = (g[SP], g[S0], g[V0], g[A3]);
+    f[0].set_fl(0.0);
+    sw(m, o, 0x130, 1);
+    sw(m, o, 0x134, spline);
+    for off in [0x154, 0x158, 0x15C, 0x160, 0x138, 0x13C, 0x140] {
+        sw(m, o, off, 0);
+    }
+    sw(m, sp, 0x50, node);
+    let (walker, mat) = (addu(o, 0x134), addu(o, 0x164));
+    pod_call(m, ctx, imports::func_8003B250, &[walker, 0]);
+    ctx.fpr[0].set_fl(0.0);
+    sw(m, sp, 0x2C, mat);
+    sw(m, sp, 0x30, walker);
+    pod_call(m, ctx, imports::func_8003B184, &[walker, mat, 0]);
+    // The node's animations.
+    let mut last = 0;
+    let g = &mut ctx.gpr;
+    g[V0] = lw(m, sp, 0x64);
+    if g[V0] != 0 {
+        g[V1] = g[V0];
+        g[V0] = lw(m, g[V1], 0);
+        g[T4] = g[V0];
+        while ctx.gpr[V0] != 0 {
+            let g = &mut ctx.gpr;
+            let a = g[V0];
+            let mut at = g[V1];
+            g[T5] = lw(m, sp, 0x50);
+            g[T6] = lw(m, a, 0x124);
+            (g[A0], g[A1]) = (a, 0x30);
+            if g[T5] == g[T6] {
+                sw(m, sp, 0x5C, at);
+                sw(m, sp, 0x58, a);
+                call(imports::func_80006E60, m, ctx);
+                at = lw(m, sp, 0x5C);
+                last = lw(m, sp, 0x58);
+            }
+            let g = &mut ctx.gpr;
+            g[V0] = lw(m, at, 4);
+            g[V1] = addu(at, 4);
+        }
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[T0] = last;
+    let walker = lw(m, sp, 0x30);
+    if last != 0 {
+        g[T8] = lw(m, o, 0x1A4);
+        g[T9] = lw(m, g[T8], 4);
+        g[T4] = walker;
+        f[10].set_fl(1.0);
+        f[18].set_u32l(lw(m, last, 0x108) as u32);
+        f[6].set_u32l(g[T9] as u32);
+        f[8].set_fl(fpu::cvt_s_w(f[6].u32l(), fpu::NEAREST));
+        f[16].set_fl(f[8].fl() - f[10].fl());
+        f[4].set_fl(f[16].fl() / f[18].fl());
+    } else {
+        g[T7] = walker;
+        f[4].set_fl(1.0);
+    }
+    g[AT] = li(0x3F80_0000);
+    sw(m, walker, 4, u64::from(f[4].u32l()));
+    sw(m, sp, 0x54, last);
+    let mat = lw(m, sp, 0x2C);
+    pod_call(m, ctx, imports::func_8000AEFC, &[5, 2, mat, 0]);
+    let node = lw(m, sp, 0x50);
+    pod_call(m, ctx, imports::func_8000B02C, &[5, node, 2]);
+    let last = lw(m, sp, 0x54);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[0].set_u32l(lw(m, li(0x800A_D058), 0) as u32);
+    f[6].set_fl(100.0);
+    sw(m, o, 0x1A8, last);
+    let far = li(0x800A_52CC);
+    (g[T0], g[T1], g[T3]) = (1, far, 2);
+    sw(m, li(0x800A_52C8), 0, u64::from(f[6].u32l()));
+    sw(m, far, 0, u64::from(f[0].u32l()));
+    fog(m, ctx);
+    let g = &mut ctx.gpr;
+    let start = g[T2];
+    // (The C's last look at the planet, 7 with a distance of its own.)
+    g[AT] = if lw(m, o, 0x1AC) == 7 { li(0x800B_0000) } else { 7 };
+    g[A0] = u64::from(start != 0);
+    if start == 0 {
+        call(imports::func_80038DBC, m, ctx);
+    } else {
+        sw(m, sp, 0x44, start);
+        call(imports::func_80038DBC, m, ctx);
+        let [red, green, blue] = [0x40, 0x3C, 0x38].map(|off| lw(m, sp, off));
+        (ctx.gpr[T5], ctx.gpr[T6]) = (blue, 0xFF);
+        sw(m, sp, 0x14, 0xFF);
+        sw(m, sp, 0x10, blue);
+        let start = lw(m, sp, 0x44);
+        pod_call(m, ctx, imports::func_80038DF8, &[start, 0x3E8, red, green]);
+        pod_call(m, ctx, imports::func_80086CC8, &[red, green, blue]);
+    }
+    let g = &mut ctx.gpr;
+    g[V0] = li(0x800D_6960);
+    g[T7] = lh(m, g[V0], 0x20);
+    g[T8] = g[T7] | 2;
+    sh(m, g[V0], 0x20, g[T8]);
+}
+
+/// How far one sees on a track and its fog ([`flight`]).
+struct Fog {
+    /// The distance (a register and the address of the float, or the float).
+    far: Option<(usize, Far)>,
+    /// The fog's start (0: no fog) and its colour, blue, green, red.
+    start: u64,
+    colour: Option<[(usize, u64); 3]>,
+    /// The node `[0x8011AC80]` (**guess**: the sky's) is hidden, with this register.
+    hidden: Option<usize>,
+}
+
+/// A distance of [`Fog`].
+enum Far {
+    Rom(u32),
+    Is(f32),
+}
+
+/// The fog of the `course` on a `planet`.
+fn fog_of(planet: u64, course: u64) -> Fog {
+    use Far::{Is, Rom};
+    let fog = |far, start, colour| Fog { far, start, colour, hidden: None };
+    match (planet, course) {
+        (0, _) => fog(Some((8, Rom(0x800A_D05C))), 0x3E4, Some([(T7, 0xE5), (T6, 0xEA), (T5, 0xDC)])),
+        (1, 3) => fog(Some((10, Rom(0x800A_D060))), 0x3E4, Some([(T5, 0xC6), (T4, 0xB9), (T9, 0xAD)])),
+        (1, _) => fog(Some((16, Rom(0x800A_D064))), 0x3E4, Some([(T8, 0xE1), (T7, 0xD7), (T6, 0xD2)])),
+        (2, 0) => fog(Some((18, Rom(0x800A_D068))), 0, None),
+        (2, 1) => fog(Some((4, Rom(0x800A_D06C))), 0x3E4, Some([(T5, 0x78), (T4, 0x64), (T9, 0x78)])),
+        (2, 2) => fog(Some((6, Rom(0x800A_D070))), 0, None),
+        (3, _) => fog(Some((8, Rom(0x800A_D074))), 0x3E2, Some([(T8, 0x81), (T7, 0x81), (T6, 0x9A)])),
+        (4, 0) => fog(None, 0x3E4, Some([(T5, 0xC3), (T4, 0xB7), (T9, 0xCA)])),
+        (4, 1) => Fog { hidden: Some(T9), ..fog(Some((10, Is(1200.0))), 0x3E0, Some([(T8, 0xA7), (T7, 0x9A), (T6, 0x9B)])) },
+        (4, 2) => Fog { hidden: Some(T7), ..fog(Some((16, Rom(0x800A_D078))), 0x3DE, Some([(T6, 0x28), (T5, 0x36), (T4, 0x5A)])) },
+        (5, _) => {
+            let (far, start) = match course {
+                0 => (Some((18, Is(8000.0))), 0x3DE),
+                1 => (Some((4, Rom(0x800A_D07C))), 0x3E4),
+                2 => (Some((6, Is(4000.0))), 0x3E4),
+                _ => (None, 0),
+            };
+            fog(far, start, Some([(T4, 0xA), (T9, 0x37), (T8, 0xBE)]))
+        }
+        (6, _) => fog(Some((8, Rom(0x800A_D080))), 0, None),
+        (7, 0) => fog(Some((10, Rom(0x800A_D084))), 0, None),
+        (7, 1) => fog(Some((16, Rom(0x800A_D088))), 0, None),
+        (7, 2) => fog(Some((18, Rom(0x800A_D08C))), 0, None),
+        _ => fog(None, 0, None),
+    }
+}
+
+/// The fog of [`flight`]: the distance to `[0x800A52CC]`, the colour to the frame, the
+/// start left in `t2`.
+unsafe fn fog(m: &mut Mem, ctx: &mut RecompContext) {
+    let (sp, o) = (ctx.gpr[SP], ctx.gpr[S0]);
+    let (planet, course) = (lw(m, o, 0x1AC), lw(m, o, 0x1C0));
+    let far = ctx.gpr[T1];
+    let this = fog_of(planet, course);
+    ctx.gpr[T2] = this.start;
+    if matches!(planet, 2 | 4 | 5 | 7) {
+        ctx.gpr[V1] = course;
+    }
+    // The C's scratch registers as it goes through the planets.
+    for (planets, r, v) in [(0..2, T6, 0x9A), (2..3, T7, 0x81), (3..5, T8, 0xBE), (5..8, V0, planet)] {
+        if planets.contains(&planet) {
+            if planet == 4 && course != 3 {
+                ctx.gpr[T9] = 0xCA;
+            }
+            for ((r, v), off) in this.colour.into_iter().flatten().zip([0x38, 0x3C, 0x40]) {
+                ctx.gpr[r] = v;
+                sw(m, sp, off, v);
+            }
+            if let Some((r, v)) = &this.far {
+                let v = match v {
+                    Far::Rom(a) => lw(m, li(*a), 0) as u32,
+                    Far::Is(x) => x.to_bits(),
+                };
+                ctx.fpr[*r].set_u32l(v);
+                sw(m, far, 0, u64::from(v));
+            }
+            if let Some(r) = this.hidden {
+                ctx.gpr[A0] = lw(m, li(0x8011_AC80), 0);
+                if ctx.gpr[A0] != 0 {
+                    ctx.gpr[r] = 3;
+                    sw(m, sp, 0x10, 3);
+                    sw(m, sp, 0x44, this.start);
+                    let node = ctx.gpr[A0];
+                    pod_call(m, ctx, imports::func_800181BC, &[node, 2, (-4i64) as u64, 0x10]);
+                    let start = lw(m, sp, 0x44);
+                    (ctx.gpr[T0], ctx.gpr[T1], ctx.gpr[T2], ctx.gpr[T3]) = (1, far, start, 2);
+                }
+            }
+        }
+        ctx.gpr[r] = v;
+    }
+}
+
+/// `func_8005EA0C()` (**guess**: two models a race shows many times): the
+/// models 0x92 and 0x31 loaded, their animations started; the first's node to
+/// `[0x8011B1B0]`, the first child of the second's to `[0x8011B1B4]`.
+///
+/// QUIRK: neither is checked: without one the words at address 0 are taken.
+///
+/// Frame (`sp - 0x20`): `ra` at `+0x14`, restored; the model at `+0x18`.
+///
+/// Domain: the callees'; the second model's node a group.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8005EA0C(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x20i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x14, g[RA]);
+    for (id, to) in [(0x92, 0x8011_B1B0), (0x31, 0x8011_B1B4)] {
+        let model = model_of(m, ctx, id);
+        sw(m, sp, 0x18, model);
+        model_starts(m, ctx, model);
+        let g = &mut ctx.gpr;
+        g[if id == 0x92 { T6 } else { T8 }] = lw(m, sp, 0x18);
+        let node = lw(m, lw(m, sp, 0x18), 0);
+        if id == 0x92 {
+            g[T7] = node;
+            sw(m, li(to), 0, node);
+        } else {
+            g[V1] = node;
+            g[T9] = lw(m, node, 0x18);
+            g[T0] = lw(m, g[T9], 0);
+            sw(m, li(to), 0, g[T0]);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[AT] = li(0x8012_0000);
+    g[RA] = lw(m, sp, 0x14);
+    g[SP] = addu(sp, 0x20);
+}
+
+/// The nodes for a race's effects ([`func_8005EAC0`], [`func_8005EC18`]).
+struct Effect {
+    /// The elements' id, how many the pool gets, how many nodes are made.
+    id: u32,
+    pool: u64,
+    count: u64,
+    model: u64,
+    /// The group node, its children's list, the nodes (0x58 bytes each), each
+    /// one's child, and where the group is kept.
+    group: u32,
+    list: u32,
+    nodes: u32,
+    children: u32,
+    kept: u32,
+    /// What takes the list at the end.
+    told: crate::recomp::RecompFn,
+}
+
+/// The work of [`func_8005EAC0`] and [`func_8005EC18`].
+unsafe fn effect_nodes(m: &mut Mem, ctx: &mut RecompContext, e: &Effect) {
+    let g = &mut ctx.gpr;
+    const SAVED: [(i32, usize); 10] = [(0x44, RA), (0x20, S0), (0x24, S1), (0x28, S2), (0x2C, S3), (0x30, S4), (0x34, S5), (0x38, S6), (0x3C, S7), (0x40, FP)];
+    g[SP] = addu(g[SP], (-0x48i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x48, g[A0]);
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    g[S0] = li(e.id);
+    (g[A0], g[A1]) = (g[S0], e.pool);
+    call(imports::func_80030298, m, ctx);
+    ctx.gpr[A0] = ctx.gpr[S0];
+    call(imports::func_8003FC94, m, ctx);
+    let g = &mut ctx.gpr;
+    (g[S6], g[FP], g[S7]) = (li(e.nodes), 1, 0x58);
+    for i in 0..e.count {
+        let g = &mut ctx.gpr;
+        let place = addu(li(e.list), 4 * i);
+        (g[S2], g[S3], g[S5]) = (place, i, 4 * i);
+        let model = model_of(m, ctx, e.model);
+        ctx.gpr[S4] = model;
+        if model == 0 {
+            sw(m, place, 0, 0);
+            ctx.gpr[AT] = e.count;
+            continue;
+        }
+        let (node, child) = (addu(li(e.nodes), 0x58 * i), addu(li(e.children), 4 * i));
+        let g = &mut ctx.gpr;
+        (g[S0], g[S1]) = (node, child);
+        (g[T6], g[T7]) = (0x58 * i, li(e.children));
+        (g[A0], g[A1]) = (node, 0xD065);
+        call(imports::func_80018324, m, ctx);
+        sw(m, node, 0x14, 1);
+        sw(m, node, 0x18, child);
+        sw(m, place, 0, node);
+        let shape = lw(m, model, 0);
+        sw(m, child, 0, shape);
+        model_shown(m, ctx, node, false, T9);
+        ctx.gpr[AT] = e.count;
+    }
+    let g = &mut ctx.gpr;
+    g[S0] = li(e.group);
+    (g[A0], g[A1]) = (g[S0], 0x5064);
+    call(imports::func_80018324, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = li(e.list);
+    g[T0] = e.count;
+    sw(m, g[S0], 0x14, g[T0]);
+    sw(m, g[S0], 0x18, g[A0]);
+    sw(m, li(e.kept), 0, g[S0]);
+    call(e.told, m, ctx);
+    let g = &mut ctx.gpr;
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x48);
+}
+
+/// `func_8005EA70(o)` (**guess**: a track's triggers and moving things): the pool
+/// `"Trig"` gets 30 elements ([`func_80030298`](crate::pools::func_80030298)), all
+/// free ([`func_8003FC94`](crate::pools::func_8003FC94)); the moving things of the
+/// scene `[o + 0x1AC]` are loaded ([`func_8007E0EC`]`([o + 0x1AC], [o + 0x1C0], [o +
+/// 0x30])`), their root kept in `[0x8011AC90]`.
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`, restored; `o` in its home slot. Leaves the
+/// callees' registers and `at = 0x80120000`.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8005EA70(rdram: *mut u8, ctx: *mut RecompContext) {
+    const TRIG: u32 = 0x5472_6967;
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x18, g[A0]);
+    sw(m, sp, 0x14, g[RA]);
+    pod_call(m, ctx, imports::func_80030298, &[li(TRIG), 0x1E]);
+    pod_call(m, ctx, imports::func_8003FC94, &[li(TRIG)]);
+    let o = lw(m, sp, 0x18);
+    ctx.gpr[V0] = o;
+    let what = [0x1AC, 0x1C0, 0x30].map(|off| lw(m, o, off));
+    pod_call(m, ctx, imports::func_8007E0EC, &what);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x14);
+    g[AT] = li(0x8012_0000);
+    sw(m, li(0x8011_AC90), 0, g[V0]);
+    g[SP] = addu(sp, 0x18);
+}
+
+/// `func_8005EAC0(o)` (**guess**: a race's stones thrown up, id `"Toss"`): the
+/// pool gets 16 elements ([`func_80030298`](crate::pools::func_80030298)), all
+/// freed ([`func_8003FC94`](crate::pools::func_8003FC94)); then 16 times the
+/// model 0x12A is loaded and its node made the one child (`0x8011B840 + 4i`) of
+/// a hidden transform node `0x8011B2C0 + 0x58 i`, listed at `0x8011B280 + 4i` (0
+/// without a model), the children of the group node `0x8011B260`, kept in
+/// `[0x8011AC98]`; [`func_8007B41C`] gets the list.
+///
+/// QUIRK: `o` is not used, only written to its home slot.
+///
+/// Frame (`sp - 0x48`): `s0`..`s7`, `fp`, `ra` at `+0x20`..`+0x44`, restored.
+/// Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8005EAC0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let e = Effect { id: 0x546F_7373, pool: 16, count: 16, model: 0x12A, group: 0x8011_B260, list: 0x8011_B280, nodes: 0x8011_B2C0, children: 0x8011_B840, kept: 0x8011_AC98, told: imports::func_8007B41C };
+    effect_nodes(&mut mem, ctx, &e);
+}
+
+/// `func_8005EC18(o)` (**guess**: a race's smoke, id `"Smok"`): as
+/// [`func_8005EAC0`] with the model 0x93, the children `0x8011C700 + 4i`, the
+/// nodes `0x8011B940 + 0x58 i`, their list `0x8011B8A0`, the group `0x8011B880`
+/// kept in `[0x8011AC9C]`, and [`func_80065804`].
+///
+/// QUIRK: 40 nodes are made though the pool gets only 8 elements.
+///
+/// Frame, domain as [`func_8005EAC0`]'s.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8005EC18(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let e = Effect { id: 0x536D_6F6B, pool: 8, count: 40, model: 0x93, group: 0x8011_B880, list: 0x8011_B8A0, nodes: 0x8011_B940, children: 0x8011_C700, kept: 0x8011_AC9C, told: imports::func_80065804 };
+    effect_nodes(&mut mem, ctx, &e);
+}
+
+/// `func_8005ED70(o)` (**guess**: the model of a pod's explosion): the model
+/// 0x93 loaded and its animations started, though nothing keeps it (QUIRK);
+/// then the model 0x12E, if there: its animations' list to `[0x8011C7A4]`, put
+/// at their start ([`func_80073640`](crate::anim::func_80073640)); its node to
+/// `[0x8011C7A0]` and `[0x8011ACAC]` (0 without the model), hidden; the matrix
+/// `0x8011C7A8` made the identity.
+///
+/// QUIRK: `o` is not used, only written to its home slot.
+///
+/// Frame (`sp - 0x30`): `ra` at `+0x1C`, restored; the model at `+0x24`. Leaves
+/// the scratch registers as the C does.
+///
+/// Domain: the callees' (the model 0x12E has animations).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8005ED70(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x30i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x1C, g[RA]);
+    sw(m, sp, 0x30, g[A0]);
+    let (kept, node, list) = (li(0x8011_ACAC), li(0x8011_C7A0), li(0x8011_C7A4));
+    sw(m, kept, 0, 0);
+    let model = model_of(m, ctx, 0x93);
+    model_starts(m, ctx, model);
+    let model = model_of(m, ctx, 0x12E);
+    ctx.gpr[A0] = model;
+    if model != 0 {
+        sw(m, sp, 0x24, model);
+        let started = model_starts(m, ctx, model);
+        sw(m, list, 0, started);
+        let shape = lw(m, model, 0);
+        sw(m, node, 0, shape);
+        ctx.gpr[A0] = lw(m, list, 0);
+        call(imports::func_80073640, m, ctx);
+        let shape = lw(m, node, 0);
+        sw(m, kept, 0, shape);
+        model_shown(m, ctx, shape, false, T7);
+        ctx.gpr[A0] = li(0x8011_C7A8);
+        call(imports::func_80017874, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x1C);
+    g[SP] = addu(sp, 0x30);
+}
+
 /// `func_8005EE18(p)` (**guess**: read a level's light points): skips to
 /// the first word -1 at or after `p`. If the word after it is `"Data"`, the
 /// next word is a count `n` (signed), followed by `n` entries: `"LStr"` and
@@ -35306,6 +41111,139 @@ pub unsafe extern "C" fn func_8005F948(rdram: *mut u8, ctx: *mut RecompContext) 
     sw(m, g[A0], 4, u64::from(ctx.fpr[4].u32l()));
     g[RA] = lw(m, g[SP], 0x14);
     g[SP] = addu(g[SP], 0x20);
+}
+
+/// `func_8005FA38(o)` (**guess**: the posts and the sign at the start and the
+/// finish of a track): the matrix `o + 0x64` is copied to `+0xA4`. With the
+/// frame at the track's end kept ([`func_80080D08`]) `[o + 0x1C8] = 1`, the
+/// matrix also goes to `+0xE4`, the nodes `[o + 0x10]`..`[o + 0x18]` stand in a
+/// row across it ([`posts`]), `[o + 0x1C]`..`[o + 0x24]` across the kept frame
+/// and the sign on that. Without it `+0xA4` goes to `+0xE4`, all six stand across
+/// the first, the sign on it. The sign `[o + 0x28]` is 22 above, turned by 180
+/// degrees about z ([`func_80017824`](crate::math::func_80017824)), given the
+/// colour words (-1, -1, 0, 255, 0, 0) ([`func_8000EA4C`]) and shown.
+///
+/// Frame (`sp - 0x100`): `f20`, `f22` (64-bit) at `+0x28`, `+0x30`, `s0`..`s4`,
+/// `ra` at `+0x38..+0x4C`, restored; stack arguments at `+0x10..+0x18`; the
+/// sign's matrix at `+0x58`, the kept frame at `+0x98`, a post's way and pose at
+/// `+0xDC`, `+0xE8`. Meanwhile `f20 = 10.0`, `f22 = 0.0`, `s2 = o`, `s3` the
+/// pose.
+///
+/// Domain: the callees'; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8005FA38(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    const SAVED: [(i32, usize); 6] = [(0x38, S0), (0x3C, S1), (0x40, S2), (0x44, S3), (0x48, S4), (0x4C, RA)];
+    let copy = |m: &mut Mem, from: u64, to: u64| {
+        for off in (0..0x40).step_by(4) {
+            let v = lw(m, from, off);
+            sw(m, to, off, v);
+        }
+    };
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x100i64) as u64);
+    let sp = g[SP];
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    sd(m, sp, 0x30, ctx.fpr[22].u64);
+    sd(m, sp, 0x28, ctx.fpr[20].u64);
+    let o = g[A0];
+    let [first, second, third] = [0x64, 0xA4, 0xE4].map(|off| addu(o, off));
+    copy(m, first, second);
+    g[S2] = o;
+    g[S4] = addu(sp, 0x98);
+    g[A0] = g[S4];
+    call(imports::func_80080D08, m, ctx);
+    let g = &mut ctx.gpr;
+    g[S3] = addu(sp, 0xE8);
+    let kept = addu(sp, 0x98);
+    let sign = if g[V0] != 0 {
+        copy(m, first, third);
+        sw(m, o, 0x1C8, 1);
+        posts(m, ctx, first, 0..3, -10.0);
+        posts(m, ctx, kept, 3..6, -10.0);
+        kept
+    } else {
+        posts(m, ctx, first, 0..6, -25.0);
+        first
+    };
+    copy(m, sign, addu(sp, 0x58));
+    if sign == first {
+        copy(m, second, third);
+    }
+    let up = f32::from_bits(lw(m, sp, 0x90) as u32) + 22.0;
+    sw(m, sp, 0x90, u64::from(up.to_bits()));
+    let g = &mut ctx.gpr;
+    g[S0] = addu(sp, 0x58);
+    sw(m, sp, 0x10, u64::from(1.0f32.to_bits()));
+    sw(m, sp, 0x14, g[S0]);
+    (g[A0], g[A1], g[A2], g[A3]) = (g[S0], li(180.0f32.to_bits()), 0, 0);
+    call(imports::func_80017824, m, ctx);
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1]) = (lw(m, o, 0x28), g[S0]);
+    call(imports::func_80017BA8, m, ctx);
+    let g = &mut ctx.gpr;
+    for (off, v) in [(0x10, 0xFF), (0x14, 0), (0x18, 0)] {
+        sw(m, sp, off, v);
+    }
+    (g[A0], g[A1], g[A2], g[A3]) = (lw(m, o, 0x28), u64::MAX, u64::MAX, 0);
+    call(imports::func_8000EA4C, m, ctx);
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1], g[A2], g[A3]) = (lw(m, o, 0x28), 2, 3, 0x10);
+    if g[A0] != 0 {
+        g[T8] = 2;
+        node_shown(m, ctx, true);
+    }
+    let g = &mut ctx.gpr;
+    ctx.fpr[20].u64 = ld(m, sp, 0x28);
+    ctx.fpr[22].u64 = ld(m, sp, 0x30);
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x100);
+}
+
+/// The nodes `[o + 0x10 + 4 k]` of [`func_8005FA38`], `k` in `ks`, put in a row
+/// along the level part of row 0 of the matrix `at`, 10 apart from `from` on,
+/// all turned as it about its first angle only
+/// ([`func_80016F0C`](crate::math::func_80016F0C), [`func_80017D18`]).
+unsafe fn posts(m: &mut Mem, ctx: &mut RecompContext, at: u64, ks: core::ops::Range<u64>, from: f32) {
+    let sp = ctx.gpr[SP];
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1]) = (at, g[S3]);
+    call(imports::func_80016F0C, m, ctx);
+    let g = &mut ctx.gpr;
+    ctx.fpr[22].set_u32l(0);
+    ctx.fpr[20].set_fl(10.0);
+    if ks.end == 6 {
+        g[S4] = 0x18;
+    }
+    let float = |m: &Mem, off: i32| f32::from_bits(lw(m, sp, off) as u32);
+    let step = |m: &mut Mem, by: f32| {
+        for k in [0, 4, 8] {
+            let x = float(m, 0xDC + k) * by + float(m, 0xE8 + k);
+            sw(m, sp, 0xE8 + k, u64::from(x.to_bits()));
+        }
+    };
+    for (off, v) in [(0xDC, lw(m, at, 0)), (0xE0, lw(m, at, 4)), (0xE4, 0), (0xF8, 0), (0xFC, 0)] {
+        sw(m, sp, off, v);
+    }
+    step(m, from);
+    for k in ks {
+        let g = &mut ctx.gpr;
+        g[S0] = 4 * k;
+        g[S1] = addu(g[S2], g[S0]);
+        (g[A0], g[A1]) = (lw(m, g[S1], 0x10), g[S3]);
+        call(imports::func_80017D18, m, ctx);
+        step(m, 10.0);
+    }
+    let g = &mut ctx.gpr;
+    g[S0] = addu(g[S0], 4);
+    g[S1] = addu(g[S1], 4);
 }
 
 /// `func_80060668(p)` (**guess**: picks a view or HUD setting from a
@@ -35592,6 +41530,64 @@ pub unsafe extern "C" fn func_80060C6C(rdram: *mut u8, ctx: *mut RecompContext) 
     g[RA] = lw(m, g[SP], 0x1C);
     g[SP] = addu(g[SP], 0x20);
 }
+
+/// `func_80060D70(x0, .., x4)` (**guess**: a menu's keeper says one of five things;
+/// `x4` is a stack argument): [`func_800093B0`]`(2, 0, x0, .., x4)` with the bit 0x10
+/// (speech on, **guess**) of the first flag word ([`func_80009524`]) and without the
+/// bit 0x20 (something else asked for).
+///
+/// Frame (`sp - 0x28`): `ra` at `+0x24`, restored; the callee's arguments at `+0x10`;
+/// the own ones in their home slots. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80060D70(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x28i64) as u64);
+    let sp = g[SP];
+    for (off, r) in [(0x24, RA), (0x28, A0), (0x2C, A1), (0x30, A2), (0x34, A3)] {
+        sw(m, sp, off, g[r]);
+    }
+    if flagged(m, ctx, 0x10) {
+        let other = flagged(m, ctx, 0x20);
+        ctx.gpr[A0] = 2;
+        if !other {
+            let x = [0x28, 0x2C, 0x30, 0x34, 0x38].map(|off| lw(m, sp, off));
+            one_of(m, ctx, 2, 0, x, [T6, T7, T8]);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x24);
+    g[SP] = addu(sp, 0x28);
+}
+
+/// Who speaks for the pod `s0`: its pilot (`a1 = [[[s0 + 0x1E70] + 0x18]]`), or
+/// without the memory pak (`[0x80000318]`, below 8 MB) and the flags 0x120 of `[s0 +
+/// 0x60]` nobody (-1). `regs` hold the memory's size, the flags, those two bits, the
+/// two pointers.
+unsafe fn speaker(m: &mut Mem, g: &mut [u64; 32], regs: [usize; 5]) {
+    let [size, flags, bits, seat, pilot] = regs;
+    g[size] = lw(m, li(0x8000_0000), 0x318);
+    g[AT] = sltu(g[size], 0x80_0000);
+    if g[AT] != 0 {
+        g[flags] = lw(m, g[S0], 0x60);
+        g[bits] = g[flags] & 0x120;
+        g[A1] = u64::MAX;
+        if g[bits] == 0 {
+            return;
+        }
+    }
+    g[seat] = lw(m, g[S0], 0x1E70);
+    g[pilot] = lw(m, g[seat], 0x18);
+    g[A1] = lw(m, g[pilot], 0);
+}
+
+/// The places last frame, a halfword for each racer.
+const LAST_PLACES: u32 = 0x8011_C7E8;
 
 /// `func_80062C78(a0)`: empty, spills `a0` ([`spill_one`]).
 ///
@@ -36543,6 +42539,406 @@ pub unsafe extern "C" fn func_80063EF4(rdram: *mut u8, ctx: *mut RecompContext) 
     }
     g[RA] = lw(m, g[SP], 0x14);
     g[SP] = addu(g[SP], 0x30);
+}
+
+/// `func_80064034(w)` (**guess**: the lights and moving parts of a menu's
+/// scene, the element with the id `"Elmo"`). With `p = [0x8011A240]` a share
+/// from 0 to 1 and three switches after it:
+/// 1. [`elmo_light`]: the default light, `p` of the way (0 with `[0x8011A244]`
+///    clear) from one to the other;
+/// 2. `e` = the element ([`func_8003F800`]`("Elmo", 4)`, kept at `sp + 0x150`),
+///    `N = [e + 0x30]` its nodes. The first time (`[0x800A5B3C]` is -1) `w` goes
+///    there and the places of `N[2]`, `N[8]`, `N[5]`, `N[4]` ([`func_80064A48`])
+///    to `0x8011C800`, `+0x10`, `+0x20`, `+0x30`;
+/// 3. the angle `[0x800A5B40]` goes on by nine times the frame time, within a
+///    turn; it is 0 while `p` is;
+/// 4. [`elmo_flame`] for `N[2]` and `N[8]`, with the switches `[0x8011A244]` and
+///    `[0x8011A248]`: a clear one makes `p` 0;
+/// 5. [`elmo_door`] for `N[5]` and its light `N[6]`, open by `p` (0 with
+///    `[0x8011A248]` clear), and [`elmo_lift`]; without `N[5]` neither;
+/// 6. [`elmo_door`] for `N[4]` and `N[7]`, open by the float `[0x8011A24C]`.
+///
+/// QUIRK: a switch that made `p` 0 for the first flame leaves it 0 for the
+/// second.
+///
+/// Frame (`sp - 0x158`): `s0`, `ra` at `+0x28`, `+0x2C`, restored; `w` in its
+/// home slot; `p` at `+0xAC`, the doors' at `+0xB4` and `+0xB0`; the light's
+/// vectors from `+0x40`; a matrix at `+0x104`, another at `+0xC4`. Leaves the
+/// scratch registers as the C does.
+///
+/// Domain: the callees'; the element there; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80064034(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x158i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x2C, g[RA]);
+    sw(m, sp, 0x28, g[S0]);
+    sw(m, sp, 0x158, g[A0]);
+    elmo_light(m, ctx);
+    let share = lw(m, li(0x8011_A240), 0);
+    sw(m, sp, 0xAC, share);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[10].set_u32l(share as u32);
+    (g[A0], g[A1]) = (li(0x456C_6D6F), 4);
+    call(imports::func_8003F800, m, ctx);
+    let g = &mut ctx.gpr;
+    sw(m, sp, 0x150, g[V0]);
+    g[T9] = lw(m, li(0x800A_5B3C), 0);
+    g[T0] = lw(m, sp, 0x158);
+    if g[T9] == u64::MAX {
+        sw(m, li(0x800A_5B3C), 0, g[T0]);
+        for (at, k) in [(0x8011_C800, 2), (0x8011_C810, 8), (0x8011_C830, 4), (0x8011_C820, 5)] {
+            let g = &mut ctx.gpr;
+            (g[A0], g[A1], g[A2]) = (li(at), lw(m, sp, 0x150), k);
+            call(imports::func_80064A48, m, ctx);
+        }
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[0].set_u32l(lw(m, li(0x800A_5B40), 0) as u32);
+    f[2].set_fl(360.0);
+    f[16].set_fl(9.0);
+    f[18].set_u32l(lw(m, li(0x8012_0BF8), 0) as u32);
+    f[8].set_fl(0.0);
+    f[6].set_u32l(lw(m, sp, 0xAC) as u32);
+    f[4].set_fl(f[16].fl() * f[18].fl());
+    g[T1] = lw(m, sp, 0x150);
+    g[T2] = li(0x8012_0000);
+    g[A0] = addu(sp, 0x104);
+    f[0].set_fl(f[0].fl() + f[4].fl());
+    if f[2].fl() < f[0].fl() {
+        f[0].set_fl(f[0].fl() - f[2].fl());
+    }
+    if f[6].fl() == f[8].fl() {
+        f[0].set_fl(0.0);
+    }
+    g[V0] = lw(m, g[T1], 0x30);
+    sw(m, li(0x800A_5B40), 0, u64::from(f[0].u32l()));
+    elmo_flame(m, ctx, 2, 0x8011_A244);
+    ctx.fpr[0].set_u32l(lw(m, li(0x800A_5B40), 0) as u32);
+    ctx.gpr[T1] = li(0x8012_0000);
+    elmo_flame(m, ctx, 8, 0x8011_A248);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[T0] = lw(m, li(0x8011_A248), 0);
+    f[0].set_u32l(lw(m, li(0x8011_A240), 0) as u32);
+    if g[T0] != 0 {
+        sw(m, sp, 0xB4, u64::from(f[0].u32l()));
+    }
+    if elmo_door(m, ctx, [5, 6], 0x8011_C820, 0xB4) {
+        elmo_lift(m, ctx);
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[AT] = li(0x8012_0000);
+    f[4].set_u32l(lw(m, li(0x8011_A24C), 0) as u32);
+    sw(m, sp, 0xB0, u64::from(f[4].u32l()));
+    elmo_door(m, ctx, [4, 7], 0x8011_C830, 0xB0);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x2C);
+    g[S0] = lw(m, sp, 0x28);
+    g[SP] = addu(sp, 0x158);
+}
+
+/// The light of [`func_80064034`] ([`func_80086A20`], the default one): with
+/// `t = [0x8011A240]`, 0 with the word `[0x8011A244]` clear, each vector is `a
+/// (1 - t) + b t` ([`func_80015630`]):
+/// - ambient (`sp + 0x58`): from (80, 75, 50) to (20, 65, 40);
+/// - diffuse (`+0x4C`): from (235, 100, 0) to (255, 255, 200);
+/// - the direction (`+0x40`): from (0, -100, 400) to the menu's camera's
+///   (`0x80118E50` less `0x80118D90`) with 400 for its z.
+unsafe fn elmo_light(m: &mut Mem, ctx: &mut RecompContext) {
+    let sp = ctx.gpr[SP];
+    let mut t = f32::from_bits(lw(m, li(0x8011_A240), 0) as u32);
+    sw(m, sp, 0xB4, 0);
+    if lw(m, li(0x8011_A244), 0) == 0 {
+        t = 0.0;
+    }
+    let vectors: [(i32, [f32; 3]); 5] = [
+        (0x70, [255.0, 255.0, 200.0]),
+        (0x7C, [20.0, 65.0, 40.0]),
+        (0x88, [0.0, -100.0, 400.0]),
+        (0x94, [235.0, 100.0, 0.0]),
+        (0xA0, [80.0, 75.0, 50.0]),
+    ];
+    for (at, v) in vectors {
+        for (k, x) in v.into_iter().enumerate() {
+            sw(m, sp, at + 4 * k as i32, u64::from(x.to_bits()));
+        }
+    }
+    sw(m, sp, 0xAC, u64::from(t.to_bits()));
+    let g = &mut ctx.gpr;
+    g[S0] = addu(sp, 0x64);
+    (g[A0], g[A1], g[A2]) = (g[S0], li(0x8011_8E50), li(0x8011_8D90));
+    call(imports::func_8001535C, m, ctx);
+    let f = &mut ctx.fpr;
+    f[4].set_d(1.0);
+    f[6].set_d(f64::from(t));
+    f[8].set_d(f[4].d() - f[6].d());
+    let rest = fpu::cvt_s_d(f[8].d(), fpu::NEAREST);
+    sw(m, sp, 0x6C, u64::from(400.0f32.to_bits()));
+    sw(m, sp, 0x34, u64::from(rest.to_bits()));
+    for (out, a, b) in [(0x58, 0xA0, 0x7C), (0x4C, 0x94, 0x70), (0x40, 0x88, 0x64)] {
+        let g = &mut ctx.gpr;
+        sw(m, sp, 0x10, addu(sp, b));
+        (g[A0], g[A1], g[A2], g[A3]) = (addu(sp, out), s32(rest.to_bits()), addu(sp, a), s32(t.to_bits()));
+        call(imports::func_80015630, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1], g[A2], g[A3]) = (u64::MAX, addu(sp, 0x58), addu(sp, 0x4C), addu(sp, 0x40));
+    call(imports::func_80086A20, m, ctx);
+}
+
+/// A flame of [`func_80064034`], nothing without its node `N[k]`: the word
+/// `switch` clear makes `p = [sp + 0xAC]` 0. The node is turned by the angle,
+/// 1.5 times as big, and that times `(0.1, 0.1, 2 p)` below a half, else `(2 (p -
+/// 0.5), 2 (p - 0.5), 1)`, at its place (`0x8011C800` or `+0x10`);
+/// [`elmo_flicker`]; shown while `0 < p`, else hidden. The 0.1 and the speed of
+/// the texture are the first's `[0x800AD428]`, `[0x800AD42C]`, the second's 0.1
+/// and `[0x800AD430]`.
+unsafe fn elmo_flame(m: &mut Mem, ctx: &mut RecompContext, k: i32, switch: u32) {
+    let sp = ctx.gpr[SP];
+    let first = k == 2;
+    ctx.gpr[S0] = lw(m, ctx.gpr[V0], 4 * k);
+    if ctx.gpr[S0] == 0 {
+        return;
+    }
+    let float = |m: &Mem, a: u32| f32::from_bits(lw(m, li(a), 0) as u32);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let t = if first { T2 } else { T1 };
+    g[t] = lw(m, li(switch), 0);
+    if first {
+        f[2].set_fl(0.0);
+    }
+    if g[t] == 0 {
+        f[if first { 10 } else { 16 }].set_fl(0.0);
+        sw(m, sp, 0xAC, 0);
+    }
+    let angle = lw(m, li(0x800A_5B40), 0);
+    (g[A0], g[A1], g[A2], g[A3]) = (addu(sp, 0x104), angle, 0, 0);
+    call(imports::func_8001745C, m, ctx);
+    elmo_scale(m, ctx, [1.5; 3]);
+    let f = &mut ctx.fpr;
+    let p = f32::from_bits(lw(m, sp, 0xAC) as u32);
+    if first {
+        f[14].set_fl(0.5);
+        f[12].set_fl(p);
+    } else {
+        f[4].set_fl(0.5);
+        f[18].set_fl(p);
+        f[8].set_fl(p);
+    }
+    let size = if !(p < 0.5) {
+        if !first {
+            f[10].set_fl(0.5);
+        }
+        f[0].set_fl(p - 0.5);
+        f[2].set_fl(f[0].fl() + f[0].fl());
+        [f[2].fl(), f[2].fl(), 1.0]
+    } else {
+        let twice = if first { 16 } else { 6 };
+        f[twice].set_fl(p + p);
+        if first {
+            f[0].set_fl(float(m, 0x800A_D428));
+        }
+        let thin = if first { f[0].fl() } else { 0.1 };
+        [thin, thin, f[twice].fl()]
+    };
+    elmo_scale(m, ctx, size);
+    elmo_placed(m, ctx, if first { 0x8011_C800 } else { 0x8011_C810 });
+    let (regs, speed) = if first { ([18, 6, 4, 10, 8, 16], 0x800A_D42C) } else { ([16, 18, 4, 8, 6, 10], 0x800A_D430) };
+    let speed = float(m, speed);
+    elmo_flicker(m, ctx, regs, if first { [T4, T6] } else { [T3, T5] }, speed);
+    let f = &mut ctx.fpr;
+    let [zero, share] = if first { [8, 10] } else { [6, 8] };
+    f[zero].set_fl(0.0);
+    f[share].set_u32l(lw(m, sp, 0xAC) as u32);
+    let on = f[zero].fl() < f[share].fl();
+    let [put, scene] = match (first, on) {
+        (true, true) => [T7, T8],
+        (true, false) => [T9, T0],
+        (false, true) => [T6, T7],
+        (false, false) => [T8, T9],
+    };
+    elmo_shown(m, ctx, on, put);
+    ctx.gpr[scene] = lw(m, sp, 0x150);
+    ctx.gpr[V0] = lw(m, ctx.gpr[scene], 0x30);
+}
+
+/// The matrix `sp + 0x104` scaled in place ([`func_80017918`]).
+unsafe fn elmo_scale(m: &mut Mem, ctx: &mut RecompContext, size: [f32; 3]) {
+    let g = &mut ctx.gpr;
+    let at = addu(g[SP], 0x104);
+    sw(m, g[SP], 0x10, at);
+    g[A0] = at;
+    [g[A1], g[A2], g[A3]] = size.map(|x| s32(x.to_bits()));
+    call(imports::func_80017918, m, ctx);
+}
+
+/// The matrix `sp + 0x104`, its position the vector at `place`, given to the
+/// node `s0`.
+unsafe fn elmo_placed(m: &mut Mem, ctx: &mut RecompContext, place: u32) {
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1]) = (addu(g[SP], 0x134), li(place));
+    call(imports::func_80015288, m, ctx);
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1]) = (g[S0], addu(g[SP], 0x104));
+    call(imports::func_80017BA8, m, ctx);
+}
+
+/// The flicker of the node `s0` in [`func_80064034`]: its last colour byte is
+/// `8 + 24 r` for a random `r` below 1 ([`func_8000EA4C`]`(s0, 0, 0, 0, 0xFF, 0,
+/// _)`), and its texture ([`func_8000E8C4`]), if any, is scrolled by `speed`
+/// both ways ([`func_8003E0A0`]). The C's registers are `f` (the random number
+/// and 8, 2^31 and the byte, the first quotient's dividend and the sum, 24, the
+/// quotient, the product) and `t`.
+unsafe fn elmo_flicker(m: &mut Mem, ctx: &mut RecompContext, [v, p, c, k, q, s]: [usize; 6], [full, byte]: [usize; 2], speed: f32) {
+    call(imports::func_80082BE0, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[v].set_u32l(g[V0] as u32);
+    f[p].set_fl(2_147_483_648.0);
+    f[c].set_fl(fpu::cvt_s_w(f[v].u32l(), fpu::NEAREST));
+    f[k].set_fl(24.0);
+    g[AT] = li(0x4100_0000);
+    f[v].set_fl(8.0);
+    f[q].set_fl(f[c].fl() / f[p].fl());
+    f[s].set_fl(f[q].fl() * f[k].fl());
+    f[c].set_fl(f[s].fl() + f[v].fl());
+    f[p].set_u32l(fpu::trunc_w_s(f[c].fl()));
+    g[full] = 0xFF;
+    g[byte] = s32(f[p].u32l());
+    for (off, r) in [(0x10, full), (0x14, 0), (0x18, byte)] {
+        sw(m, g[SP], off, g[r]);
+    }
+    (g[A0], g[A1], g[A2], g[A3]) = (g[S0], 0, 0, 0);
+    call(imports::func_8000EA4C, m, ctx);
+    ctx.gpr[A0] = ctx.gpr[S0];
+    call(imports::func_8000E8C4, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = g[V0];
+    if g[V0] != 0 {
+        g[A1] = s32(speed.to_bits());
+        g[A2] = g[A1];
+        call(imports::func_8003E0A0, m, ctx);
+    }
+}
+
+/// The node `s0` shown or hidden, the C's `op` in `r`.
+unsafe fn elmo_shown(m: &mut Mem, ctx: &mut RecompContext, on: bool, r: usize) {
+    let g = &mut ctx.gpr;
+    g[A0] = g[S0];
+    g[r] = if on { 2 } else { 3 };
+    node_shown(m, ctx, on);
+}
+
+/// A door of [`func_80064034`] and its light, the nodes `N[k]` of `ks`; false
+/// (and nothing) without the first: it stands at `place`, its z less by `117 (1
+/// - q)` for `q` the float at `sp + open`. The light, if there, is hidden
+/// unless `0 < q`, else flickers ([`elmo_flicker`]).
+unsafe fn elmo_door(m: &mut Mem, ctx: &mut RecompContext, ks: [i32; 2], place: u32, open: i32) -> bool {
+    let sp = ctx.gpr[SP];
+    let [door, light] = ks;
+    ctx.gpr[S0] = lw(m, ctx.gpr[V0], 4 * door);
+    if ctx.gpr[S0] == 0 {
+        return false;
+    }
+    ctx.gpr[A0] = addu(sp, 0x104);
+    call(imports::func_80017874, m, ctx);
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1]) = (addu(sp, 0x134), li(place));
+    call(imports::func_80015288, m, ctx);
+    let last = door == 4;
+    // The C's registers: 1, `q`, 117, the difference, the place, the product
+    // and the new place.
+    let [one, share, far, less, z, down, at] = if last { [8, 6, 16, 10, 4, 18, 8] } else { [10, 16, 18, 4, 8, 6, 10] };
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[one].set_fl(1.0);
+    f[share].set_u32l(lw(m, sp, open) as u32);
+    g[AT] = li(0x42EA_0000);
+    f[far].set_fl(117.0);
+    f[less].set_fl(f[one].fl() - f[share].fl());
+    f[z].set_u32l(lw(m, sp, 0x13C) as u32);
+    f[down].set_fl(f[far].fl() * f[less].fl());
+    f[at].set_fl(f[z].fl() - f[down].fl());
+    sw(m, sp, 0x13C, u64::from(f[at].u32l()));
+    (g[A0], g[A1]) = (g[S0], addu(sp, 0x104));
+    call(imports::func_80017BA8, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let (scene, nodes, q, zero) = if last { (T0, T1, 16, 6) } else { (T1, T2, 18, 16) };
+    g[scene] = lw(m, sp, 0x150);
+    f[q].set_u32l(lw(m, sp, open) as u32);
+    g[nodes] = lw(m, g[scene], 0x30);
+    g[S0] = lw(m, g[nodes], 4 * light);
+    if g[S0] != 0 {
+        f[zero].set_fl(0.0);
+        if f[zero].fl() < f[q].fl() {
+            let (regs, t) = if last { ([10, 18, 4, 6, 8, 16], [T2, T4]) } else { ([4, 6, 8, 16, 10, 18], [T3, T5]) };
+            elmo_flicker(m, ctx, regs, t, f32::from_bits(0x3DE1_47AE));
+            elmo_shown(m, ctx, true, if last { T5 } else { T6 });
+        } else {
+            elmo_shown(m, ctx, false, if last { T6 } else { T7 });
+        }
+    }
+    true
+}
+
+/// What stands behind the first door of [`func_80064034`]: the pair of nodes
+/// `[e' + 0x30]` of the 28th element `"Elmo"` goes to the door's place in the
+/// scene ([`func_80082C80`] into `sp + 0xC4`), 10 higher, for a door quite open a
+/// quarter of the way to there from the vector `0x800A5080`
+/// ([`func_80033878`]); its size is `[e' + 0x94]` times the door's `q` (a
+/// quarter of it when quite open), and it turns by four times the angle
+/// ([`func_80033780`]).
+unsafe fn elmo_lift(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    let sp = g[SP];
+    (g[A0], g[A1]) = (li(0x456C_6D6F), 0x1C);
+    call(imports::func_8003F800, m, ctx);
+    let g = &mut ctx.gpr;
+    g[S0] = g[V0];
+    g[A0] = addu(sp, 0xC4);
+    call(imports::func_80017874, m, ctx);
+    let g = &mut ctx.gpr;
+    let nodes = lw(m, lw(m, sp, 0x150), 0x30);
+    (g[A0], g[A1], g[A2], g[A3]) = (lw(m, nodes, 0x14), addu(sp, 0xC4), lw(m, nodes, 0), addu(sp, 0xC4));
+    call(imports::func_80082C80, m, ctx);
+    let f = &mut ctx.fpr;
+    f[16].set_fl(10.0);
+    f[8].set_fl(1.0);
+    f[4].set_u32l(lw(m, sp, 0xB4) as u32);
+    f[10].set_u32l(lw(m, sp, 0xFC) as u32);
+    f[18].set_fl(f[10].fl() + f[16].fl());
+    sw(m, sp, 0xFC, u64::from(f[18].u32l()));
+    if f[4].fl() == f[8].fl() {
+        let at = addu(sp, 0xF4);
+        let g = &mut ctx.gpr;
+        sw(m, sp, 0x10, at);
+        (g[A0], g[A1], g[A2], g[A3]) = (at, li(0.75f32.to_bits()), li(0x800A_5080), li(0.25f32.to_bits()));
+        call(imports::func_80015630, m, ctx);
+        let f = &mut ctx.fpr;
+        f[18].set_fl(0.25);
+        f[16].set_u32l(lw(m, sp, 0xB4) as u32);
+        f[4].set_fl(f[16].fl() * f[18].fl());
+        sw(m, sp, 0xB4, u64::from(f[4].u32l()));
+    }
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1]) = (lw(m, g[S0], 0x30), addu(sp, 0xF4));
+    call(imports::func_80033878, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[8].set_u32l(lw(m, g[S0], 0x94) as u32);
+    f[6].set_u32l(lw(m, sp, 0xB4) as u32);
+    f[0].set_u32l(lw(m, li(0x800A_5B40), 0) as u32);
+    f[10].set_fl(f[8].fl() * f[6].fl());
+    g[AT] = li(0x4080_0000);
+    f[16].set_fl(4.0);
+    f[18].set_fl(f[0].fl() * f[16].fl());
+    (g[A0], g[A1], g[A2]) = (lw(m, g[S0], 0x30), s32(f[10].u32l()), s32(f[18].u32l()));
+    call(imports::func_80033780, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T9] = lw(m, sp, 0x150);
+    g[V0] = lw(m, g[T9], 0x30);
 }
 
 /// `func_80064A48(out, n, k)` (**guess**: a child node's position): the
@@ -42960,6 +49356,333 @@ pub unsafe extern "C" fn func_8006D0C0(rdram: *mut u8, ctx: *mut RecompContext) 
     }
 }
 
+/// `func_8006D150(o)` (**guess**: a computer pod steers): its grip `[o +
+/// 0x18C]` is `[0x800AD634]` with bit 4 of the flags `[o + 0x60]`, else
+/// `[0x800AD638]`; the way it looks ahead, `[o + 0x104]`, is kept within
+/// `[0x800AD63C]` and 2.0. The way through the next fork, `[o + 0xD4]`, is
+/// drawn ([`fork_drawn`]) and on some tracks set ([`fork_known`]). From its
+/// spline's place `a` here and `b` that far ahead
+/// ([`func_8003B184`](crate::spline::func_8003B184)): `[o + 0x2FC]`
+/// ([`func_8006D0C0`]; the flag: `[o + 0x1998]` below 1000, or bit 5 of `[o +
+/// 0x60]`, or bit 26 of `[o + 0x64]`), and for the next time the way ahead grows
+/// by `[0x800AD680]` if `|a - b|` squared is below `[o + 0x108]`, or shrinks by
+/// `[0x800AD684]` if above. Then it turns to `b` ([`steer_to`]).
+///
+/// Frame (`sp - 0xC8`): `s0` (`= o`), `ra` at `+0x18`, `+0x1C`, restored; `o +
+/// 0xAC` at `+0x34`; `[o + 0x50..] - b` at `+0x4C`, `b` in the pod's plane at
+/// `+0x58`, the way there at `+0x64`, `a` (then `b`) at `+0x70`, a cross product
+/// at `+0x7C`, a spline frame at `+0x88` (its place at `+0xB8`).
+///
+/// Domain: the callees'; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8006D150(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0xC8i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x1C, g[RA]);
+    sw(m, sp, 0x18, g[S0]);
+    g[S0] = g[A0];
+    let o = g[S0];
+    let base = li(0x800B_0000);
+    let float = |m: &Mem, a: u64, off: i32| f32::from_bits(lw(m, a, off) as u32);
+    let grip = lw(m, base, if lw(m, o, 0x60) & 0x10 != 0 { -0x29CC } else { -0x29C8 });
+    sw(m, o, 0x18C, grip);
+    let least = float(m, base, -0x29C4);
+    if float(m, o, 0x104) < least {
+        sw(m, o, 0x104, u64::from(least.to_bits()));
+    }
+    if 2.0 < float(m, o, 0x104) {
+        sw(m, o, 0x104, u64::from(2.0f32.to_bits()));
+    }
+    fork_drawn(m, ctx);
+    fork_known(m, o);
+    let g = &mut ctx.gpr;
+    sw(m, sp, 0x34, addu(o, 0xAC));
+    (g[A0], g[A1], g[A2]) = (addu(o, 0xAC), addu(sp, 0x88), 0);
+    call(imports::func_8003B184, m, ctx);
+    let to = |m: &mut Mem| {
+        for k in [0, 4, 8] {
+            let v = lw(m, sp, 0xB8 + k);
+            sw(m, sp, 0x70 + k, v);
+        }
+    };
+    to(m);
+    let g = &mut ctx.gpr;
+    (g[A0], g[A1], g[A2]) = (addu(o, 0xAC), addu(sp, 0x88), lw(m, o, 0x104));
+    call(imports::func_8003B184, m, ctx);
+    steer_far(m, ctx);
+    steer_to(m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x1C);
+    g[S0] = lw(m, sp, 0x18);
+    g[SP] = addu(sp, 0xC8);
+}
+
+/// The way through the next fork for [`func_8006D150`]: `[o + 0xD4] = trunc(2
+/// r)`, `r` the second random number. QUIRK: with the first below 0, which it
+/// never is, that less `[0x800AD640]`.
+unsafe fn fork_drawn(m: &mut Mem, ctx: &mut RecompContext) {
+    let mut twice = [0.0f32; 2];
+    for x in &mut twice {
+        call(imports::func_80082BE0, m, ctx);
+        *x = fpu::cvt_s_w(ctx.gpr[V0] as u32, fpu::NEAREST) / 2_147_483_648.0 * 2.0;
+    }
+    let [first, mut x] = twice;
+    if first < 0.0 {
+        x -= f32::from_bits(lw(m, li(0x800B_0000), -0x29C0) as u32);
+    }
+    sw(m, ctx.gpr[S0], 0xD4, s32(fpu::trunc_w_s(x)));
+}
+
+/// The ways through the forks that the computer's pods must take, for
+/// [`func_8006D150`]: on the track `[0x800A5B6C]` 1 to 6, with the place on the
+/// track `[o + 0xE0]` strictly within the bounds from `0x800AD648` on (tracks 1
+/// and 2 have more), `[o + 0xD4]` is 0, on 5 and 6 1. (On 1 also with `[o +
+/// 0xE8]` below `[0x800AD644]`.)
+unsafe fn fork_known(m: &mut Mem, o: u64) {
+    let float = |m: &Mem, a: u64, off: i32| f32::from_bits(lw(m, a, off) as u32);
+    let base = li(0x800B_0000);
+    let at = float(m, o, 0xE0);
+    let within = |m: &Mem, off: i32| float(m, base, off) < at && at < float(m, base, off + 4);
+    let track = lw(m, li(0x800A_0000), 0x5B6C) as i64;
+    let known = match track {
+        1 => float(m, o, 0xE8) < float(m, base, -0x29BC) || within(m, -0x29B8),
+        2 => within(m, -0x29B0) || within(m, -0x29A8),
+        3..=6 => within(m, -0x29A0 + 8 * (track as i32 - 3)),
+        _ => false,
+    };
+    if known {
+        sw(m, o, 0xD4, u64::from(track > 4));
+    }
+}
+
+/// [`func_8006D0C0`] for [`func_8006D150`], its flag set near the start (`([o +
+/// 0x1998] - 400) / 600` below 0) or with bit 5 of `[o + 0x60]` or bit 26 of `[o
+/// + 0x64]`; then the way looked ahead `[o + 0x104]` longer by `[0x800AD680]`
+/// while the two places `sp + 0x70` and `+0xB8` are nearer (squared) than `[o +
+/// 0x108]`, shorter by `[0x800AD684]` when farther. Leaves the C's registers.
+unsafe fn steer_far(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[T2] = lw(m, g[S0], 0x1998);
+    g[AT] = li(0x43C8_0000);
+    f[6].set_u32l(g[AT] as u32);
+    f[18].set_u32l(g[T2] as u32);
+    g[AT] = li(0x4416_0000);
+    f[10].set_u32l(g[AT] as u32);
+    f[4].set_fl(fpu::cvt_s_w(f[18].u32l(), fpu::NEAREST));
+    g[AT] = li(0x3FF0_0000);
+    f[6].set_u32h(g[AT] as u32);
+    g[A3] = 0;
+    g[A0] = g[S0];
+    g[A1] = addu(g[SP], 0xB8);
+    f[8].set_fl(f[4].fl() - f[6].fl());
+    f[6].set_u32l(0);
+    f[18].set_fl(f[8].fl() / f[10].fl());
+    f[4].set_d(f64::from(f[18].fl()));
+    // Near the start, or one of two flags.
+    if f[4].d() < f[6].d() {
+        g[A3] = 1;
+    }
+    if g[A3] == 0 {
+        g[A3] = lw(m, g[S0], 0x60);
+        g[T3] = g[A3] & 0x20;
+        g[A3] = sltu(0, g[T3]);
+        if g[A3] == 0 {
+            g[A3] = lw(m, g[S0], 0x64);
+            g[AT] = li(0x400_0000);
+            g[T5] = g[A3] & g[AT];
+            g[A3] = sltu(0, g[T5]);
+        }
+    }
+    g[A2] = addu(g[SP], 0x70);
+    call(imports::func_8006D0C0, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    // How far the two places are apart, squared.
+    f[8].set_u32l(lw(m, g[SP], 0x78) as u32);
+    f[10].set_u32l(lw(m, g[SP], 0xC0) as u32);
+    f[18].set_u32l(lw(m, g[SP], 0x70) as u32);
+    f[4].set_u32l(lw(m, g[SP], 0xB8) as u32);
+    f[0].set_fl(f[8].fl() - f[10].fl());
+    f[8].set_u32l(lw(m, g[SP], 0xBC) as u32);
+    f[6].set_u32l(lw(m, g[SP], 0x74) as u32);
+    f[2].set_fl(f[18].fl() - f[4].fl());
+    f[16].set_u32l(lw(m, g[S0], 0x108) as u32);
+    g[AT] = li(0x800B_0000);
+    f[12].set_fl(f[6].fl() - f[8].fl());
+    f[10].set_fl(f[2].fl() * f[2].fl());
+    f[18].set_fl(f[12].fl() * f[12].fl());
+    f[4].set_fl(f[10].fl() + f[18].fl());
+    f[6].set_fl(f[0].fl() * f[0].fl());
+    f[14].set_fl(f[6].fl() + f[4].fl());
+    if !(f[14].fl() < f[16].fl()) {
+        let farther = f[16].fl() < f[14].fl();
+        g[AT] = li(0x800B_0000);
+        if !farther {
+            return;
+        }
+        f[6].set_u32l(lw(m, g[S0], 0x104) as u32);
+        f[4].set_u32l(lw(m, g[AT], -0x297C) as u32);
+        f[8].set_fl(f[6].fl() - f[4].fl());
+        sw(m, g[S0], 0x104, u64::from(f[8].u32l()));
+    } else {
+        f[8].set_u32l(lw(m, g[S0], 0x104) as u32);
+        f[10].set_u32l(lw(m, g[AT], -0x2980) as u32);
+        f[18].set_fl(f[8].fl() + f[10].fl());
+        sw(m, g[S0], 0x104, u64::from(f[18].u32l()));
+    }
+}
+
+/// The turn `[o + 0x1F0]` of [`func_8006D150`] to the place `b = sp + 0x70`: `w`
+/// is the way from the pod's place to `b` brought into the plane of its up
+/// vector `[o + 0x194]`. If longer than `[0x800AD688]`, `s` the sine from its
+/// forward row `[o + 0x30]` to `w` about up: the turn is `[o + 0x74] u [o +
+/// 0x22C]` with `u = -s / [0x800AD690]` for `s` above `[0x800AD68C]`, `-s /
+/// [0x800AD69C]` below `[0x800AD698]`, else 0. In a sharp bend (`s` above
+/// `[0x800AD694]` or below `[0x800AD6A0]`) the grip `[o + 0x18C]` is taken by
+/// half of `1 - |s|`.
+unsafe fn steer_to(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[10].set_u32l(lw(m, g[SP], 0xB8) as u32);
+    f[18].set_u32l(lw(m, g[SP], 0xBC) as u32);
+    f[6].set_u32l(lw(m, g[SP], 0xC0) as u32);
+    sw(m, g[SP], 0x70, u64::from(f[10].u32l()));
+    sw(m, g[SP], 0x74, u64::from(f[18].u32l()));
+    sw(m, g[SP], 0x78, u64::from(f[6].u32l()));
+    f[4].set_u32l(lw(m, g[S0], 0x50) as u32);
+    g[A0] = addu(g[SP], 0x58);
+    g[A1] = addu(g[SP], 0x70);
+    f[8].set_fl(f[4].fl() - f[10].fl());
+    g[A3] = addu(g[S0], 0x194);
+    sw(m, g[SP], 0x4C, u64::from(f[8].u32l()));
+    f[4].set_u32l(lw(m, g[S0], 0x54) as u32);
+    f[10].set_fl(f[4].fl() - f[18].fl());
+    f[18].set_u32l(lw(m, g[SP], 0x4C) as u32);
+    sw(m, g[SP], 0x50, u64::from(f[10].u32l()));
+    f[8].set_u32l(lw(m, g[S0], 0x58) as u32);
+    f[4].set_fl(f[8].fl() - f[6].fl());
+    f[6].set_u32l(lw(m, g[SP], 0x50) as u32);
+    sw(m, g[SP], 0x54, u64::from(f[4].u32l()));
+    f[10].set_u32l(lw(m, g[S0], 0x194) as u32);
+    f[4].set_u32l(lw(m, g[S0], 0x198) as u32);
+    f[8].set_fl(f[18].fl() * f[10].fl());
+    f[18].set_fl(f[6].fl() * f[4].fl());
+    f[4].set_u32l(lw(m, g[SP], 0x54) as u32);
+    f[6].set_u32l(lw(m, g[S0], 0x19C) as u32);
+    f[10].set_fl(f[8].fl() + f[18].fl());
+    f[8].set_fl(f[6].fl() * f[4].fl());
+    f[0].set_fl(f[8].fl() + f[10].fl());
+    g[A2] = s32(f[0].u32l());
+    // The way there along the pod's up vector taken off.
+    call(imports::func_800155EC, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[18].set_u32l(lw(m, g[SP], 0x58) as u32);
+    f[6].set_u32l(lw(m, g[S0], 0x50) as u32);
+    f[8].set_u32l(lw(m, g[SP], 0x5C) as u32);
+    g[A0] = addu(g[SP], 0x64);
+    f[4].set_fl(f[18].fl() - f[6].fl());
+    f[6].set_u32l(lw(m, g[SP], 0x60) as u32);
+    sw(m, g[SP], 0x64, u64::from(f[4].u32l()));
+    f[10].set_u32l(lw(m, g[S0], 0x54) as u32);
+    f[18].set_fl(f[8].fl() - f[10].fl());
+    sw(m, g[SP], 0x68, u64::from(f[18].u32l()));
+    f[4].set_u32l(lw(m, g[S0], 0x58) as u32);
+    f[8].set_fl(f[6].fl() - f[4].fl());
+    sw(m, g[SP], 0x6C, u64::from(f[8].u32l()));
+    call(imports::func_800153C0, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[AT] = li(0x800B_0000);
+    f[10].set_u32l(lw(m, g[AT], -0x2978) as u32);
+    g[AT] = li(0x3F80_0000);
+    if !(f[10].fl() < f[0].fl()) {
+        return;
+    }
+    f[18].set_u32l(g[AT] as u32);
+    f[6].set_u32l(lw(m, g[SP], 0x64) as u32);
+    f[8].set_u32l(lw(m, g[SP], 0x68) as u32);
+    f[0].set_fl(f[18].fl() / f[0].fl());
+    f[18].set_u32l(lw(m, g[SP], 0x6C) as u32);
+    g[A0] = addu(g[SP], 0x7C);
+    g[A1] = addu(g[S0], 0x30);
+    g[A2] = addu(g[SP], 0x64);
+    f[4].set_fl(f[6].fl() * f[0].fl());
+    f[10].set_fl(f[8].fl() * f[0].fl());
+    f[6].set_fl(f[18].fl() * f[0].fl());
+    sw(m, g[SP], 0x64, u64::from(f[4].u32l()));
+    sw(m, g[SP], 0x68, u64::from(f[10].u32l()));
+    sw(m, g[SP], 0x6C, u64::from(f[6].u32l()));
+    call(imports::func_80015538, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    'turn: {
+        f[4].set_u32l(lw(m, g[SP], 0x7C) as u32);
+        f[8].set_u32l(lw(m, g[S0], 0x194) as u32);
+        f[18].set_u32l(lw(m, g[SP], 0x80) as u32);
+        f[6].set_u32l(lw(m, g[S0], 0x198) as u32);
+        f[10].set_fl(f[4].fl() * f[8].fl());
+        g[AT] = li(0x3F80_0000);
+        f[12].set_u32l(g[AT] as u32);
+        f[4].set_fl(f[18].fl() * f[6].fl());
+        f[6].set_u32l(lw(m, g[SP], 0x84) as u32);
+        f[18].set_u32l(lw(m, g[S0], 0x19C) as u32);
+        g[AT] = li(0x800B_0000);
+        f[2].set_u32l(0);
+        f[8].set_fl(f[10].fl() + f[4].fl());
+        f[10].set_fl(f[18].fl() * f[6].fl());
+        f[4].set_u32l(lw(m, g[AT], -0x2974) as u32);
+        g[AT] = li(0x800B_0000);
+        f[0].set_fl(f[10].fl() + f[8].fl());
+        if !(f[4].fl() < f[0].fl()) {
+            f[8].set_u32l(lw(m, g[AT], -0x2968) as u32);
+            g[AT] = li(0x800B_0000);
+            if !(f[0].fl() < f[8].fl()) {
+                break 'turn;
+            }
+            f[6].set_u32l(lw(m, g[AT], -0x2964) as u32);
+            g[AT] = li(0x800B_0000);
+            f[18].set_u32l(lw(m, g[AT], -0x2960) as u32);
+            f[4].set_fl(-f[0].fl());
+            g[AT] = li(0x3F00_0000);
+            let sharp = f[0].fl() < f[18].fl();
+            f[2].set_fl(f[4].fl() / f[6].fl());
+            if !sharp {
+                break 'turn;
+            }
+            f[10].set_fl(f[12].fl() + f[0].fl());
+            f[8].set_u32l(g[AT] as u32);
+            f[6].set_u32l(lw(m, g[S0], 0x18C) as u32);
+            f[4].set_fl(f[10].fl() * f[8].fl());
+            f[18].set_fl(f[6].fl() * f[4].fl());
+            sw(m, g[S0], 0x18C, u64::from(f[18].u32l()));
+        } else {
+            g[AT] = li(0x800B_0000);
+            f[6].set_u32l(lw(m, g[AT], -0x2970) as u32);
+            g[AT] = li(0x800B_0000);
+            f[10].set_u32l(lw(m, g[AT], -0x296C) as u32);
+            f[18].set_fl(-f[0].fl());
+            g[AT] = li(0x3F00_0000);
+            let sharp = f[10].fl() < f[0].fl();
+            f[2].set_fl(f[18].fl() / f[6].fl());
+            if !sharp {
+                break 'turn;
+            }
+            f[8].set_fl(f[12].fl() - f[0].fl());
+            f[4].set_u32l(g[AT] as u32);
+            f[6].set_u32l(lw(m, g[S0], 0x18C) as u32);
+            f[18].set_fl(f[8].fl() * f[4].fl());
+            f[10].set_fl(f[6].fl() * f[18].fl());
+            sw(m, g[S0], 0x18C, u64::from(f[10].u32l()));
+        }
+    }
+    f[10].set_u32l(lw(m, g[S0], 0x74) as u32);
+    f[6].set_u32l(lw(m, g[S0], 0x22C) as u32);
+    f[8].set_fl(f[10].fl() * f[2].fl());
+    f[4].set_fl(f[8].fl() * f[6].fl());
+    sw(m, g[S0], 0x1F0, u64::from(f[4].u32l()));
+}
+
 /// `func_8006D7F0(o)` (**guess**: steer away from the nearest `"Test"`
 /// element): `[o + 0x150] = 0.0`, then the nearest `"Test"` pool elements
 /// to `o + 0x50` with squared distance below 2500, at most 4, skipping `o`
@@ -43690,6 +50413,92 @@ unsafe fn wreck_sound(m: &mut Mem, ctx: &mut RecompContext, what: u64, channel: 
     call(imports::func_80008BC4, m, ctx);
 }
 
+/// `func_8006E1CC(o)` (**guess**: a computer pod's controls each frame): with
+/// `[0x800A5998]` it is sent `"Snap"`, 2 ([`func_8003F99C`]
+/// (crate::pools::func_8003F99C)); with the test switches bit 8 of `[0x8009B7D8]`
+/// and `[0x8009B7D0]`, [`func_8006C6D0`]`(o, 1)`, and by the buttons `[0x800D76F0]`
+/// `"Snap"`, -1 (bit 11) or 1 (else bit 10). Then, if the low four of the flags
+/// `[o + 0x60]` are 2: it steers ([`func_8006D150`]) and its throttle goes to 1.0,
+/// or 0.0 without bit 5 of `[o + 0x64]` ([`func_8006D9DC`]); with bit 14 of `[o +
+/// 0x60]` its grip `[o + 0x18C]` is 0.0 instead.
+///
+/// Frame (`sp - 0x50`): `s0` (`= o`), `ra` at `+0x18`, `+0x1C`, restored; the message
+/// at `+0x24`, `+0x28`. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8006E1CC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    const SNAP: u32 = 0x536E_6170;
+    g[T6] = lw(m, li(0x800A_5998), 0);
+    g[SP] = addu(g[SP], (-0x50i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x18, g[S0]);
+    let o = g[A0];
+    g[S0] = o;
+    sw(m, sp, 0x1C, g[RA]);
+    if g[T6] != 0 {
+        (g[T7], g[T8]) = (li(SNAP), 2);
+        sw(m, sp, 0x24, g[T7]);
+        sw(m, sp, 0x28, g[T8]);
+        g[A1] = addu(sp, 0x24);
+        call(imports::func_8003F99C, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[T9] = lw(m, li(0x8009_B7D8), 0);
+    g[T1] = li(0x800A_0000);
+    g[T0] = g[T9] & 0x100;
+    if g[T0] != 0 {
+        g[T1] = lw(m, li(0x8009_B7D0), 0);
+        g[A0] = o;
+        if g[T1] != 0 {
+            g[A1] = 1;
+            call(imports::func_8006C6D0, m, ctx);
+            let g = &mut ctx.gpr;
+            g[V0] = lw(m, li(0x800D_76F0), 0);
+            g[T2] = li(SNAP);
+            g[V1] = g[V0] & 0x800;
+            g[A0] = g[V0] & 0x400;
+            if g[V1] != 0 || g[A0] != 0 {
+                sw(m, sp, 0x24, g[T2]);
+                let (r, by) = if g[V1] == 0 { (T4, 1) } else { (T3, u64::MAX) };
+                g[r] = by;
+                sw(m, sp, 0x28, by);
+                (g[A0], g[A1]) = (o, addu(sp, 0x24));
+                call(imports::func_8003F99C, m, ctx);
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[T5] = lw(m, o, 0x60);
+    g[AT] = 2;
+    g[T6] = g[T5] & 0xF;
+    if g[T6] == 2 {
+        g[A0] = o;
+        call(imports::func_8006D150, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        g[T7] = lw(m, o, 0x60);
+        g[T8] = g[T7] & 0x4000;
+        if g[T8] == 0 {
+            g[T9] = lw(m, o, 0x64);
+            g[T0] = g[T9] & 0x20;
+            (g[A0], g[A1]) = (o, if g[T0] != 0 { li(1.0f32.to_bits()) } else { 0 });
+            call(imports::func_8006D9DC, m, ctx);
+        } else {
+            f[4].set_fl(0.0);
+            sw(m, o, 0x18C, 0);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x1C);
+    g[S0] = lw(m, sp, 0x18);
+    g[SP] = addu(sp, 0x50);
+}
+
 /// `func_8006E2FC(p, rgb, rgba, out)` (**guess**: a gauge's colours and
 /// fill by mode): first `rgb = (0, 0xFF, 0)`, `rgba = (0xFF, 0xFF, 0xFF,
 /// 0x64)` (bytes) and `*out = 0.0`; then by the mode `[p + 0x210]`:
@@ -44347,6 +51156,171 @@ const REST: [(i32, f32); 46] = [
     (0x268, 60.0),
     (0x19B0, 0.0),
 ];
+
+/// `func_80070764(o, engines)` (**guess**: a pod comes to grief): for a pod `o` of a
+/// player (bit 5 of `[o + 0x60]`) or with bit 26 of `[o + 0x64]`, not in it already (bit
+/// 14 there) and with none of the bits 12 to 14 of `[o + 0x60]`: bits 23 and 21 of `[o +
+/// 0x60]` go off, bit 14 of `[o + 0x64]` on, and `[o + 0x310]` (its time, **guess**) is
+/// random from 2.0 to 3.0. With bit 1 of `engines` the first engine is lost (bit 15
+/// on, its place `o + 0x3C0`), else with bit 0 the second (bit 16, `o + 0x400`): it
+/// bursts ([`func_80075648`]) with two puffs of smoke ([`func_80065810`]) and two
+/// sounds ([`crash_sound`]), and the pilot ([`speaker`]) says the thing 9. With
+/// neither the pilot says 13 or 14 ([`func_800093B0`]).
+///
+/// QUIRK: with both bits only the first engine is lost.
+///
+/// Frame (`sp - 0x98`): `s0` (`= o`), `ra` at `+0x30`, `+0x34`, restored; the callees'
+/// arguments from `+0x10`; a sound at `+0x44`; the engine's place at `+0x5C`, whether
+/// there is one at `+0x70`, the point (0, 0, 0) at `+0x78`; `engines` in its home slot.
+/// Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80070764(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x98i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x34, g[RA]);
+    sw(m, sp, 0x30, g[S0]);
+    sw(m, sp, 0x70, 0);
+    g[S0] = g[A0];
+    g[V0] = lw(m, g[S0], 0x60);
+    g[T6] = g[V0] & 0x20;
+    let mut can = g[T6] != 0;
+    if !can {
+        g[T7] = lw(m, g[S0], 0x64);
+        g[T8] = sll(g[T7], 5);
+        can = (g[T8] as i64) < 0;
+    }
+    if can {
+        g[T9] = lw(m, g[S0], 0x64);
+        (g[T1], g[T0]) = (g[V0] & 0x7000, g[T9] & 0x4000);
+        if g[T0] == 0 {
+            g[AT] = li(0xFF7F_0000);
+            if g[T1] == 0 {
+                engine_lost(m, ctx);
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x34);
+    g[S0] = lw(m, sp, 0x30);
+    g[SP] = addu(sp, 0x98);
+}
+
+/// What happens to the pod `s0` in [`func_80070764`].
+unsafe fn engine_lost(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    let (sp, o) = (g[SP], g[S0]);
+    g[T2] = g[V0] & li(0xFF7F_FFFF);
+    g[T4] = g[T2] & li(0xFFDF_FFFF);
+    sw(m, o, 0x60, g[T4]);
+    sw(m, sp, 0x9C, g[A1]);
+    call(imports::func_80082BE0, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[4].set_u32l(g[V0] as u32);
+    f[8].set_fl(2_147_483_648.0);
+    f[6].set_fl(fpu::cvt_s_w(f[4].u32l(), fpu::NEAREST));
+    f[16].set_fl(1.0);
+    f[4].set_fl(2.0);
+    f[10].set_fl(f[6].fl() / f[8].fl());
+    f[18].set_fl(f[10].fl() * f[16].fl());
+    f[6].set_fl(f[18].fl() + f[4].fl());
+    let engines = lw(m, sp, 0x9C);
+    g[T5] = lw(m, o, 0x64);
+    g[T6] = g[T5] | 0x4000;
+    sw(m, o, 0x64, g[T6]);
+    (g[T7], g[T8], g[T1]) = (engines & 2, 1, engines & 1);
+    sw(m, o, 0x310, u64::from(f[6].u32l()));
+    let first = g[T7] != 0;
+    if !first {
+        g[T2] = 1;
+    }
+    if first || g[T1] != 0 {
+        // The engine's place goes to `+0x5C`, where in the C to registers of its own.
+        let (part, place, bit, [old, new], [x, y, z]) = if first { (1, 0x3C0, 0x8000, [T9, T0], [8, 10, 16]) } else { (2, 0x400, 0x1_0000, [T3, T4], [18, 4, 6]) };
+        sw(m, sp, 0x70, 1);
+        g[old] = lw(m, o, 0x64);
+        g[new] = g[old] | bit;
+        sw(m, o, 0x64, g[new]);
+        for (k, r) in (0..).zip([x, y, z]) {
+            f[r].set_u32l(lw(m, o, place + 4 * k) as u32);
+            sw(m, sp, 0x5C + 4 * k, u64::from(f[r].u32l()));
+            sw(m, sp, 0x78 + 4 * k, 0);
+        }
+        f[0].set_fl(0.0);
+        pod_call(m, ctx, imports::func_80075648, &[o, part, addu(sp, 0x78), li(0.3f32.to_bits())]);
+    }
+    let g = &mut ctx.gpr;
+    g[T5] = lw(m, sp, 0x70);
+    if g[T5] != 0 {
+        let at = addu(sp, 0x5C);
+        for (size, by, r) in [(2.0f32, 1.0f32, 8), (2.2, 3.0, 10)] {
+            ctx.fpr[r].set_fl(by);
+            sw(m, sp, 0x10, u64::from(by.to_bits()));
+            pod_call(m, ctx, imports::func_80065810, &[3, 0, li(size.to_bits()), at]);
+        }
+        crash_sound(m, ctx, 0x800A_D804, 0x800A_D810, T6, [16, 18, 4, 6, 8], [10, 18, 16, 8, 4, 6]);
+        crash_sound(m, ctx, 0x800A_D820, 0x800A_D828, T7, [10, 16, 18, 4, 6], [8, 16, 10, 6, 18, 4]);
+        let g = &mut ctx.gpr;
+        speaker(m, g, [T8, T9, T0, T1, T2]);
+        let pilot = g[A1];
+        one_of(m, ctx, 1, pilot, [9; 5], [T3, T4, T5]);
+    } else {
+        speaker(m, g, [T6, T7, T8, T9, T0]);
+        let pilot = g[A1];
+        one_of(m, ctx, 1, pilot, [0xD, 0xE, 0xD, 0xE, 0xD], [T1, T2, T3]);
+    }
+}
+
+/// One of the crash sounds 0x34 (below the float `[parts]`), 0x35 (below `[parts + 4]`)
+/// and 0x36 by a random part of 1, at the engine's place ([`func_80008BC4`]`(_, 7,
+/// pitch, 1.0, sp + 0x5C, 0, 0, 10.0, 500.0)`), its pitch random: `[pitch + 8]` and up to
+/// `[pitch]` (doubles) more. The numbers go to the registers given.
+unsafe fn crash_sound(m: &mut Mem, ctx: &mut RecompContext, parts: u32, pitch: u32, r: usize, pick: [usize; 5], regs: [usize; 6]) {
+    let sp = ctx.gpr[SP];
+    let part = |m: &mut Mem, ctx: &mut RecompContext, [raw, float, whole]: [usize; 3]| {
+        call(imports::func_80082BE0, m, ctx);
+        let f = &mut ctx.fpr;
+        f[raw].set_u32l(ctx.gpr[V0] as u32);
+        f[whole].set_fl(2_147_483_648.0);
+        f[float].set_fl(fpu::cvt_s_w(f[raw].u32l(), fpu::NEAREST));
+        f[float].fl() / f[whole].fl()
+    };
+    let x = part(m, ctx, [pick[0], pick[1], pick[2]]);
+    let f = &mut ctx.fpr;
+    f[pick[3]].set_u32l(lw(m, li(parts), 0) as u32);
+    f[0].set_fl(x);
+    let mut sound = 0x34;
+    if !(x < f[pick[3]].fl()) {
+        f[pick[4]].set_u32l(lw(m, li(parts), 4) as u32);
+        sound = if x < f[pick[4]].fl() { 0x35 } else { 0x36 };
+    }
+    sw(m, sp, 0x44, sound);
+    let [a, whole, b, by, cut, wide] = regs;
+    let x = part(m, ctx, [a, b, whole]);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[by].u64 = ld(m, li(pitch), 0);
+    f[cut].set_fl(x);
+    f[b].u64 = ld(m, li(pitch), 8);
+    f[wide].set_d(f64::from(x));
+    f[a].set_d(f[wide].d() * f[by].d());
+    f[wide].set_fl(10.0);
+    f[by].set_fl(500.0);
+    f[whole].set_d(f[a].d() + f[b].d());
+    f[cut].set_fl(fpu::cvt_s_d(f[whole].d(), fpu::NEAREST));
+    g[AT] = li(0x43FA_0000);
+    g[r] = addu(sp, 0x5C);
+    for (off, v) in [(0x10, g[r]), (0x14, 0), (0x18, 0), (0x1C, u64::from(f[wide].u32l())), (0x20, u64::from(f[by].u32l()))] {
+        sw(m, sp, off, v);
+    }
+    let high = s32(f[cut].u32l());
+    pod_call(m, ctx, imports::func_80008BC4, &[sound, 7, high, li(1.0f32.to_bits())]);
+}
 
 /// `func_80071820(p, i, x)` (**guess**: charges one of six meters): `x` is
 /// a float passed in `a2`. Unless `[0x800A52D4] != 0`, or bit 14 or 13 of
@@ -45028,6 +52002,684 @@ const HIDE_SETS: [[(i32, usize); 5]; 2] = [
     [(8, T7), (0x18, T8), (0x2C, T9), (0xFC, T0), (0x110, T1)],
 ];
 
+/// `func_80073CD0(o, vol)` (**guess**: a pod's engine heard; the float `vol` in
+/// `a1`): first the sounds along the track ([`func_80009C0C`]) where the pod
+/// is ([`func_8008035C`]). Then, unless there are players (`n`, the index
+/// [`func_80051FF4`]) and the pod's record `[o + 0x1E70]` is none's
+/// ([`func_800520C8`], `i`; 0 without players), with everything silent while
+/// one of the bits 0x5800 of `[o + 0x60]` is set, and all pitches times `p =
+/// 0.75 + 0.5 (1 - (top - 50) / 23)`, `top` the float `[0x800A36BC + 60
+/// kind]`:
+/// - [`engine_gear`] gives the gear from the speed; its sound, for the first
+///   player 0xA2 + gear, else 0xA8 + gear, is at the middle of the two floats
+///   of `0x800A66A0 + 8 gear`, half as high again with bit 0x4000 of `[o +
+///   0x64]`; with 0x200 instead 0xA7 (0xAD) at 0.25;
+/// - the sound 0x72 once (the word `[0x800A669C]`) with bit 0x2000;
+/// - with one player, 0xA6 (0xAC) while `[o + 0x18C]` is above 0.5;
+/// - [`engine_boost`]: 0x7F and 0x80 as bit 0x200 of `[o + 0x60]` goes and
+///   comes;
+/// - a gear up: 0x7A, its pitch and loudness random. A gear down only takes
+///   two random numbers. (One is taken for the gear's sound as well, or two if
+///   the first is below `[0x800AD948]`.)
+///
+/// Frame (`sp - 0x98`): `ra` at `+0x2C`, restored; `o`, `vol` in their home
+/// slots; stack arguments from `+0x10`; the gear before at `+0x66` and after
+/// at `+0x64`. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'; `[o + 0x1E70]`, `[[o + 0x1E70] + 0x18]` pointers;
+/// the record's `[+0x2C]` not 0; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80073CD0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[SP] = addu(g[SP], (-0x98i64) as u64);
+    let sp = g[SP];
+    for (off, r) in [(0x2C, RA), (0x98, A0), (0x9C, A1)] {
+        sw(m, sp, off, g[r]);
+    }
+    sw(m, sp, 0x60, 0);
+    let o = lw(m, sp, 0x98);
+    let kind = lw(m, lw(m, lw(m, o, 0x1E70), 0x18), 0);
+    let top = f32::from_bits(lw(m, addu(li(0x800A_36BC), sll(subu(sll(kind, 4), kind), 2)), 0) as u32);
+    f[2].set_fl(50.0);
+    f[6].set_fl(0.75);
+    f[4].set_fl(top - f[2].fl());
+    f[10].set_fl(1.0);
+    f[8].set_fl(73.0 - f[2].fl());
+    f[16].set_fl(0.5);
+    f[0].set_fl(f[10].fl() - f[4].fl() / f[8].fl());
+    f[18].set_fl(f[0].fl() * f[16].fl());
+    f[12].set_fl(f[18].fl() + f[6].fl());
+    for off in [0x58, 0x3C] {
+        sw(m, sp, off, u64::from(f[12].u32l()));
+    }
+    g[A0] = addu(o, 0xAC);
+    call(imports::func_8008035C, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T2] = o;
+    g[A0] = lw(m, li(0x800A_59FC), 0);
+    g[A1] = lw(m, li(0x800A_5A00), 0);
+    g[A2] = s32(ctx.fpr[0].u32l());
+    g[A3] = lw(m, o, 0x1A0);
+    call(imports::func_80009C0C, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T3] = lw(m, o, 0x60);
+    g[T4] = g[T3] & 0x5800;
+    g[T5] = 1;
+    if g[T4] != 0 {
+        sw(m, sp, 0x60, 1);
+    }
+    let record = lw(m, o, 0x1E70);
+    sw(m, sp, 0x68, record);
+    call(imports::func_80051FF4, m, ctx);
+    let g = &mut ctx.gpr;
+    sw(m, sp, 0x6C, g[V0]);
+    g[A1] = 0;
+    if g[V0] != 0 {
+        g[A0] = record;
+        call(imports::func_800520C8, m, ctx);
+        ctx.gpr[A1] = ctx.gpr[V0];
+    }
+    if ctx.gpr[A1] as i64 >= 0 {
+        engine_sounds(m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x2C);
+    g[SP] = addu(sp, 0x98);
+}
+
+/// The sounds of [`func_80073CD0`] for the player `a1`.
+unsafe fn engine_sounds(m: &mut Mem, ctx: &mut RecompContext) {
+    engine_gear(m, ctx);
+    engine_runs(m, ctx);
+    engine_once(m, ctx);
+    engine_hard(m, ctx);
+    engine_boost(m, ctx);
+    engine_shift(m, ctx);
+}
+
+/// The sound of the engine in its gear (`v0`, from [`engine_gear`]) for
+/// [`func_80073CD0`]. The random numbers taken here change nothing in it.
+unsafe fn engine_runs(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    if g[T0] != g[T9] {
+        g[A0] = addu(g[A0], 0xA8);
+        g[T4] = sll(g[A0], 16);
+        g[A0] = sra(g[T4], 16);
+    } else {
+        g[A0] = addu(g[V0], 0xA2);
+        g[T2] = sll(g[A0], 16);
+        g[A0] = sra(g[T2], 16);
+    }
+    g[T6] = lh(m, g[SP], 0x64);
+    if (g[A0] as i64) >= 0 {
+        g[T8] = li(0x800A_66A0);
+        g[T7] = sll(g[T6], 3);
+        g[V0] = addu(g[T7], g[T8]);
+        f[6].set_u32l(lw(m, g[V0], 4) as u32);
+        f[4].set_u32l(lw(m, g[V0], 0) as u32);
+        g[AT] = li(0x3F00_0000);
+        f[10].set_u32l(g[AT] as u32);
+        f[8].set_fl(f[6].fl() + f[4].fl());
+        sw(m, g[SP], 0x74, g[A0]);
+        sw(m, g[SP], 0x30, g[T0]);
+        f[0].set_fl(f[8].fl() * f[10].fl());
+        sw(m, g[SP], 0x8C, u64::from(f[0].u32l()));
+        call(imports::func_80082BE0, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[16].set_u32l(g[V0] as u32);
+        g[AT] = li(0x4F00_0000);
+        f[6].set_u32l(g[AT] as u32);
+        f[18].set_fl(fpu::cvt_s_w(f[16].u32l(), fpu::NEAREST));
+        g[AT] = li(0x800B_0000);
+        f[8].set_u32l(lw(m, g[AT], -0x26B8) as u32);
+        g[A0] = lw(m, g[SP], 0x74);
+        g[T0] = lw(m, g[SP], 0x30);
+        f[0].set_u32l(lw(m, g[SP], 0x8C) as u32);
+        f[4].set_fl(f[18].fl() / f[6].fl());
+        if !(f[4].fl() < f[8].fl()) {
+            g[T9] = lw(m, g[SP], 0x98);
+        } else {
+            sw(m, g[SP], 0x74, g[A0]);
+            sw(m, g[SP], 0x30, g[T0]);
+            sw(m, g[SP], 0x8C, u64::from(f[0].u32l()));
+            call(imports::func_80082BE0, m, ctx);
+            let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+            g[A0] = lw(m, g[SP], 0x74);
+            g[T0] = lw(m, g[SP], 0x30);
+            f[0].set_u32l(lw(m, g[SP], 0x8C) as u32);
+            g[T9] = lw(m, g[SP], 0x98);
+        }
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[10].set_u32l(lw(m, g[SP], 0x3C) as u32);
+        g[AT] = li(0x3FC0_0000);
+        g[V0] = lw(m, g[T9], 0x64);
+        f[0].set_fl(f[0].fl() * f[10].fl());
+        g[T5] = lw(m, g[SP], 0x60);
+        g[T2] = g[V0] & 0x4000;
+        g[T3] = g[V0] & 0x200;
+        if g[T2] == 0 {
+            g[T4] = li(0x800A_0000);
+            if g[T3] != 0 {
+                g[T4] = addu(g[T4], 0x6670);
+                g[AT] = li(0x3E80_0000);
+                if g[T0] != g[T4] {
+                    g[A0] = 0xAD;
+                } else {
+                    g[A0] = 0xA7;
+                }
+                f[0].set_u32l(g[AT] as u32);
+            }
+        } else {
+            f[16].set_u32l(g[AT] as u32);
+            f[0].set_fl(f[0].fl() * f[16].fl());
+        }
+        g[A1] = 6;
+        if g[T5] == 0 {
+            g[AT] = li(0x41A0_0000);
+            f[18].set_u32l(g[AT] as u32);
+            g[T6] = lw(m, g[SP], 0x98);
+            g[AT] = li(0x43FA_0000);
+            f[6].set_u32l(g[AT] as u32);
+            g[A2] = s32(f[0].u32l());
+            g[T8] = 1;
+            g[T7] = addu(g[T6], 0x50);
+            sw(m, g[SP], 0x10, g[T7]);
+            sw(m, g[SP], 0x14, g[T8]);
+            g[A3] = lw(m, g[SP], 0x9C);
+            sw(m, g[SP], 0x18, 0);
+            sw(m, g[SP], 0x30, g[T0]);
+            sw(m, g[SP], 0x1C, u64::from(f[18].u32l()));
+            sw(m, g[SP], 0x20, u64::from(f[6].u32l()));
+            call(imports::func_80008BC4, m, ctx);
+            let g = &mut ctx.gpr;
+            g[T0] = lw(m, g[SP], 0x30);
+        }
+    }
+}
+
+/// The sound 0x72 of [`func_80073CD0`], once: the word `[0x800A669C]` is set.
+unsafe fn engine_once(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    g[T1] = lw(m, g[SP], 0x98);
+    g[T3] = li(0x800A_0000);
+    g[T9] = lw(m, g[T1], 0x64);
+    g[T2] = g[T9] & 0x2000;
+    if g[T2] == 0 {
+        g[T1] = lw(m, g[SP], 0x98);
+    } else {
+        g[T3] = lw(m, g[T3], 0x669C);
+        g[T4] = 1;
+        g[AT] = li(0x800A_0000);
+        if g[T3] != 0 {
+            g[T1] = lw(m, g[SP], 0x98);
+        } else {
+            sw(m, g[AT], 0x669C, g[T4]);
+            sw(m, g[SP], 0x30, g[T0]);
+            call(imports::func_80082BE0, m, ctx);
+            let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+            g[T5] = lw(m, g[SP], 0x60);
+            g[T0] = lw(m, g[SP], 0x30);
+            g[A0] = 0x72;
+            g[A1] = 7;
+            if g[T5] == 0 {
+                g[AT] = li(0x4120_0000);
+                f[4].set_u32l(g[AT] as u32);
+                g[T6] = lw(m, g[SP], 0x98);
+                g[AT] = li(0x43FA_0000);
+                f[8].set_u32l(g[AT] as u32);
+                g[T8] = 1;
+                g[T7] = addu(g[T6], 0x50);
+                sw(m, g[SP], 0x10, g[T7]);
+                sw(m, g[SP], 0x18, g[T8]);
+                g[A2] = li(0x3E80_0000);
+                g[A3] = lw(m, g[SP], 0x9C);
+                sw(m, g[SP], 0x14, 0);
+                sw(m, g[SP], 0x30, g[T0]);
+                sw(m, g[SP], 0x1C, u64::from(f[4].u32l()));
+                sw(m, g[SP], 0x20, u64::from(f[8].u32l()));
+                call(imports::func_80008BC4, m, ctx);
+                let g = &mut ctx.gpr;
+                g[T0] = lw(m, g[SP], 0x30);
+            }
+            let g = &mut ctx.gpr;
+            g[T1] = lw(m, g[SP], 0x98);
+        }
+    }
+}
+
+/// The single player's 0xA6 or 0xAC of [`func_80073CD0`], as loud as `vol`
+/// times `[0x800AD94C]`, 1.0 at most, times `[0x800AD950]` with bit 0x200 of `[o
+/// + 0x64]`. Leaves `t7 = [o + 0x60]`.
+unsafe fn engine_hard(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[AT] = li(0x3F00_0000);
+    f[10].set_u32l(g[AT] as u32);
+    f[16].set_u32l(lw(m, g[T1], 0x18C) as u32);
+    g[AT] = 1;
+    g[T9] = lw(m, g[SP], 0x6C);
+    if !(f[10].fl() < f[16].fl()) {
+        g[T7] = lw(m, g[T1], 0x60);
+    } else {
+        f[6].set_u32l(lw(m, g[SP], 0x9C) as u32);
+        if g[T9] == g[AT] {
+            g[V0] = lw(m, g[T1], 0x64);
+            g[T3] = li(0x800A_6670);
+            g[T2] = g[V0] & 0x200;
+            g[V0] = g[T2];
+            if g[T0] != g[T3] {
+                g[A0] = 0xAC;
+            } else {
+                g[A0] = 0xA6;
+            }
+            g[AT] = li(0x800B_0000);
+            f[18].set_u32l(lw(m, g[AT], -0x26B4) as u32);
+            g[AT] = li(0x3F80_0000);
+            f[4].set_u32l(g[AT] as u32);
+            f[2].set_fl(f[18].fl() * f[6].fl());
+            g[AT] = li(0x3F80_0000);
+            g[T4] = lw(m, g[SP], 0x60);
+            g[A1] = 6;
+            f[16].set_u32l(lw(m, g[SP], 0x3C) as u32);
+            g[T5] = addu(g[T1], 0x50);
+            g[T6] = 1;
+            if f[4].fl() < f[2].fl() {
+                f[2].set_u32l(g[AT] as u32);
+            }
+            g[AT] = li(0x800B_0000);
+            if g[V0] != 0 {
+                f[8].set_u32l(lw(m, g[AT], -0x26B0) as u32);
+                f[2].set_fl(f[2].fl() * f[8].fl());
+            }
+            g[AT] = li(0x800B_0000);
+            if g[T4] == 0 {
+                f[10].set_u32l(lw(m, g[AT], -0x26AC) as u32);
+                g[AT] = li(0x4120_0000);
+                f[6].set_u32l(g[AT] as u32);
+                f[18].set_fl(f[10].fl() * f[16].fl());
+                g[AT] = li(0x43FA_0000);
+                f[4].set_u32l(g[AT] as u32);
+                g[A3] = s32(f[2].u32l());
+                sw(m, g[SP], 0x10, g[T5]);
+                sw(m, g[SP], 0x14, g[T6]);
+                sw(m, g[SP], 0x18, 0);
+                g[A2] = s32(f[18].u32l());
+                sw(m, g[SP], 0x30, g[T0]);
+                sw(m, g[SP], 0x1C, u64::from(f[6].u32l()));
+                sw(m, g[SP], 0x20, u64::from(f[4].u32l()));
+                call(imports::func_80008BC4, m, ctx);
+                let g = &mut ctx.gpr;
+                g[T0] = lw(m, g[SP], 0x30);
+                g[T1] = lw(m, g[SP], 0x98);
+            }
+        }
+        let g = &mut ctx.gpr;
+        g[T7] = lw(m, g[T1], 0x60);
+    }
+}
+
+/// The change of gear in [`func_80073CD0`], from `[sp + 0x66]` to `+0x64`.
+unsafe fn engine_shift(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    g[T8] = lh(m, g[SP], 0x66);
+    g[T9] = lh(m, g[SP], 0x66);
+    g[T2] = lh(m, g[SP], 0x64);
+    g[AT] = slt(g[T7], g[T8]);
+    if g[AT] != 0 {
+        call(imports::func_80082BE0, m, ctx);
+        call(imports::func_80082BE0, m, ctx);
+        return;
+    }
+    let g = &mut ctx.gpr;
+    g[AT] = slt(g[T9], g[T2]);
+    if g[AT] == 0 {
+        return;
+    }
+    call(imports::func_80082BE0, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[4].set_u32l(g[V0] as u32);
+    g[AT] = li(0x4F00_0000);
+    f[10].set_u32l(g[AT] as u32);
+    f[8].set_fl(fpu::cvt_s_w(f[4].u32l(), fpu::NEAREST));
+    g[AT] = li(0x800B_0000);
+    f[6].u64 = ld(m, g[AT], -0x26A8);
+    g[AT] = li(0x800B_0000);
+    f[16].set_fl(f[8].fl() / f[10].fl());
+    f[8].u64 = ld(m, g[AT], -0x26A0);
+    f[18].set_d(f64::from(f[16].fl()));
+    f[4].set_d(f[18].d() * f[6].d());
+    f[18].set_u32l(lw(m, g[SP], 0x58) as u32);
+    f[10].set_d(f[4].d() + f[8].d());
+    f[16].set_fl(fpu::cvt_s_d(f[10].d(), fpu::NEAREST));
+    f[0].set_fl(f[16].fl() * f[18].fl());
+    sw(m, g[SP], 0x8C, u64::from(f[0].u32l()));
+    call(imports::func_80082BE0, m, ctx);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[6].set_u32l(g[V0] as u32);
+    g[AT] = li(0x4F00_0000);
+    f[8].set_u32l(g[AT] as u32);
+    f[4].set_fl(fpu::cvt_s_w(f[6].u32l(), fpu::NEAREST));
+    g[AT] = li(0x800B_0000);
+    f[18].u64 = ld(m, g[AT], -0x2698);
+    g[AT] = li(0x3FE0_0000);
+    f[4].set_u32h(g[AT] as u32);
+    g[T3] = lw(m, g[SP], 0x60);
+    f[10].set_fl(f[4].fl() / f[8].fl());
+    f[4].set_u32l(0);
+    g[T4] = lw(m, g[SP], 0x98);
+    f[0].set_u32l(lw(m, g[SP], 0x8C) as u32);
+    g[AT] = li(0x4120_0000);
+    g[A0] = 0x7A;
+    g[A1] = 6;
+    g[T6] = 1;
+    g[T5] = addu(g[T4], 0x50);
+    f[16].set_d(f64::from(f[10].fl()));
+    f[6].set_d(f[16].d() * f[18].d());
+    f[16].set_u32l(lw(m, g[SP], 0x9C) as u32);
+    f[8].set_d(f[6].d() + f[4].d());
+    f[10].set_fl(fpu::cvt_s_d(f[8].d(), fpu::NEAREST));
+    f[2].set_fl(f[10].fl() * f[16].fl());
+    if g[T3] != 0 {
+        return;
+    }
+    f[18].set_u32l(g[AT] as u32);
+    g[AT] = li(0x43FA_0000);
+    f[6].set_u32l(g[AT] as u32);
+    g[A2] = s32(f[0].u32l());
+    g[A3] = s32(f[2].u32l());
+    sw(m, g[SP], 0x10, g[T5]);
+    sw(m, g[SP], 0x14, 0);
+    sw(m, g[SP], 0x18, g[T6]);
+    sw(m, g[SP], 0x1C, u64::from(f[18].u32l()));
+    sw(m, g[SP], 0x20, u64::from(f[6].u32l()));
+    call(imports::func_80008BC4, m, ctx);
+}
+
+/// The gear `[0x8011C8A0 + 4i]` of [`func_80073CD0`]'s player `i = a1`, 0..=3:
+/// one down when the speed `[o + 0x1A0]` over the record's `[+0x2C]` is below
+/// the gear's float at `0x800A6688` less `[0x800AD944]` (at least 0), one up
+/// when it's above the next one more that. Unless the low four bits of `[o +
+/// 0x60]` are 2 it starts in gear 0 (and the words of the other sounds anew).
+/// Leaves `t0 = 0x800A6670 + 4i`.
+unsafe fn engine_gear(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[T1] = lw(m, g[SP], 0x98);
+    g[T7] = lw(m, g[SP], 0x68);
+    g[AT] = 2;
+    g[T8] = lw(m, g[T1], 0x60);
+    f[4].set_u32l(lw(m, g[T1], 0x1A0) as u32);
+    f[8].set_u32l(lw(m, g[T7], 0x2C) as u32);
+    g[T9] = g[T8] & 0xF;
+    f[2].set_fl(f[4].fl() / f[8].fl());
+    // The other words begin anew too.
+    if g[T9] != g[AT] {
+        g[V1] = sll(g[A1], 2);
+        g[AT] = li(0x8012_0000);
+        g[AT] = addu(g[AT], g[V1]);
+        sw(m, g[AT], -0x3760, 0);
+        g[AT] = li(0x3F80_0000);
+        f[10].set_u32l(g[AT] as u32);
+        g[AT] = li(0x800A_0000);
+        g[AT] = addu(g[AT], g[V1]);
+        sw(m, g[AT], 0x6670, u64::from(f[10].u32l()));
+        g[AT] = li(0x800A_0000);
+        sw(m, g[AT], 0x669C, 0);
+    }
+    g[T2] = li(0x8011_C8A0);
+    g[V1] = sll(g[A1], 2);
+    g[A0] = addu(g[V1], g[T2]);
+    g[V0] = lw(m, g[A0], 0);
+    g[T4] = li(0x800A_6688);
+    g[T3] = sll(g[V0], 2);
+    g[AT] = li(0x800B_0000);
+    g[A2] = addu(g[T3], g[T4]);
+    f[14].set_u32l(lw(m, g[AT], -0x26BC) as u32);
+    f[16].set_u32l(lw(m, g[A2], 0) as u32);
+    f[12].set_u32l(0);
+    g[T5] = li(0x800A_0000);
+    f[0].set_fl(f[16].fl() - f[14].fl());
+    g[T5] = addu(g[T5], 0x6670);
+    g[T9] = li(0x800A_0000);
+    g[T0] = addu(g[V1], g[T5]);
+    // The gear's bounds: `f0` below, `f12` above.
+    let mut slow = f[0].fl() < f[12].fl();
+    g[T9] = addu(g[T9], 0x6670);
+    if !slow {
+        slow = f[2].fl() < f[0].fl();
+    } else {
+        f[0].set_u32l(f[12].u32l());
+        slow = f[2].fl() < f[0].fl();
+    }
+    f[18].set_u32l(lw(m, g[A2], 4) as u32);
+    sh(m, g[SP], 0x66, g[V0]);
+    g[T6] = addu(g[V0], u64::MAX);
+    f[12].set_fl(f[18].fl() + f[14].fl());
+    if slow {
+        sw(m, g[A0], 0, g[T6]);
+        g[V0] = g[T6];
+    }
+    let fast = f[12].fl() < f[2].fl();
+    g[T7] = addu(g[V0], 1);
+    if fast {
+        sw(m, g[A0], 0, g[T7]);
+        g[V0] = g[T7];
+    }
+    if (g[V0] as i64) >= 0 {
+        g[AT] = slt(g[V0], 4);
+    } else {
+        sw(m, g[A0], 0, 0);
+        g[V0] = 0;
+        g[AT] = slt(g[V0], 4);
+    }
+    if g[AT] != 0 {
+        sh(m, g[SP], 0x64, g[V0]);
+    } else {
+        g[V0] = 3;
+        sw(m, g[A0], 0, g[V0]);
+        sh(m, g[SP], 0x64, g[V0]);
+    }
+    g[A0] = g[V0];
+}
+
+/// The float `t0` of [`func_80073CD0`]'s player: up by the double
+/// `[0x80120BF0]` to 1.0 at most while bit 0x200 of `[o + 0x60]` is clear, with
+/// the sound 0x7F as it leaves 0.0; down to 0.0 while it's set, with 0x80 as it
+/// leaves 1.0.
+unsafe fn engine_boost(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[AT] = li(0x3F80_0000);
+    g[T8] = g[T7] & 0x200;
+    if g[T8] == 0 {
+        f[2].set_u32l(0);
+        f[0].set_u32l(lw(m, g[T0], 0) as u32);
+        g[T4] = lw(m, g[SP], 0x60);
+        if f[2].fl() == f[0].fl() {
+            g[A0] = 0x7F;
+            if g[T4] == 0 {
+                g[AT] = li(0x3E80_0000);
+                f[4].set_u32l(g[AT] as u32);
+                f[8].set_u32l(lw(m, g[SP], 0x3C) as u32);
+                g[AT] = li(0x4120_0000);
+                f[16].set_u32l(g[AT] as u32);
+                f[10].set_fl(f[4].fl() * f[8].fl());
+                g[AT] = li(0x43FA_0000);
+                f[18].set_u32l(g[AT] as u32);
+                g[T5] = addu(g[T1], 0x50);
+                g[T6] = 1;
+                sw(m, g[SP], 0x18, g[T6]);
+                sw(m, g[SP], 0x10, g[T5]);
+                g[A2] = s32(f[10].u32l());
+                g[A1] = 6;
+                g[A3] = lw(m, g[SP], 0x9C);
+                sw(m, g[SP], 0x14, 0);
+                sw(m, g[SP], 0x30, g[T0]);
+                sw(m, g[SP], 0x1C, u64::from(f[16].u32l()));
+                sw(m, g[SP], 0x20, u64::from(f[18].u32l()));
+                call(imports::func_80008BC4, m, ctx);
+                let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+                g[T0] = lw(m, g[SP], 0x30);
+                f[0].set_u32l(lw(m, g[T0], 0) as u32);
+            }
+        }
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        g[AT] = li(0x8012_0000);
+        f[4].u64 = ld(m, g[AT], 0xBF0);
+        f[6].set_d(f64::from(f[0].fl()));
+        g[AT] = li(0x3F80_0000);
+        f[8].set_d(f[6].d() + f[4].d());
+        f[16].set_u32l(g[AT] as u32);
+        g[AT] = li(0x3F80_0000);
+        f[10].set_fl(fpu::cvt_s_d(f[8].d(), fpu::NEAREST));
+        sw(m, g[T0], 0, u64::from(f[10].u32l()));
+        f[18].set_u32l(lw(m, g[T0], 0) as u32);
+        if !(f[16].fl() < f[18].fl()) {
+            g[T7] = lh(m, g[SP], 0x64);
+            return;
+        }
+        f[6].set_u32l(g[AT] as u32);
+        sw(m, g[T0], 0, u64::from(f[6].u32l()));
+    } else {
+        f[0].set_u32l(lw(m, g[T0], 0) as u32);
+        f[8].set_u32l(g[AT] as u32);
+        g[T9] = lw(m, g[SP], 0x60);
+        if f[8].fl() == f[0].fl() {
+            g[A0] = 0x80;
+            if g[T9] == 0 {
+                g[AT] = li(0x3E80_0000);
+                f[10].set_u32l(g[AT] as u32);
+                f[16].set_u32l(lw(m, g[SP], 0x3C) as u32);
+                g[AT] = li(0x4120_0000);
+                f[6].set_u32l(g[AT] as u32);
+                f[18].set_fl(f[10].fl() * f[16].fl());
+                g[AT] = li(0x43FA_0000);
+                f[4].set_u32l(g[AT] as u32);
+                g[T2] = addu(g[T1], 0x50);
+                g[T3] = 1;
+                sw(m, g[SP], 0x18, g[T3]);
+                sw(m, g[SP], 0x10, g[T2]);
+                g[A2] = s32(f[18].u32l());
+                g[A1] = 6;
+                g[A3] = lw(m, g[SP], 0x9C);
+                sw(m, g[SP], 0x14, 0);
+                sw(m, g[SP], 0x30, g[T0]);
+                sw(m, g[SP], 0x1C, u64::from(f[6].u32l()));
+                sw(m, g[SP], 0x20, u64::from(f[4].u32l()));
+                call(imports::func_80008BC4, m, ctx);
+                let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+                g[T0] = lw(m, g[SP], 0x30);
+                f[0].set_u32l(lw(m, g[T0], 0) as u32);
+            }
+        }
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        g[AT] = li(0x8012_0000);
+        f[10].u64 = ld(m, g[AT], 0xBF0);
+        f[8].set_d(f64::from(f[0].fl()));
+        f[2].set_u32l(0);
+        f[16].set_d(f[8].d() - f[10].d());
+        f[18].set_fl(fpu::cvt_s_d(f[16].d(), fpu::NEAREST));
+        sw(m, g[T0], 0, u64::from(f[18].u32l()));
+        f[6].set_u32l(lw(m, g[T0], 0) as u32);
+        if !(f[6].fl() < f[2].fl()) {
+            g[T7] = lh(m, g[SP], 0x64);
+            return;
+        }
+        sw(m, g[T0], 0, u64::from(f[2].u32l()));
+    }
+    let g = &mut ctx.gpr;
+    g[T7] = lh(m, g[SP], 0x64);
+}
+
+/// `func_80074474(o)` (**guess**: a pod heard): with bit 5 of the flags `[o +
+/// 0x60]` or bit 26 of `[o + 0x64]` as an engine ([`func_80073CD0`]`(o, 0.7)`),
+/// and so with bit 8 of `[o + 0x60]` while the first of the players' words is
+/// free ([`func_80051FF4`]). Else, if the integer `[o + 0x1998]` is below
+/// `[0x800AD970]` (a double): one of the two sounds 0x9E and 0x9F by the pod's kind
+/// at its place ([`func_80008BC4`], priority 4, volume 0.25, kept, from 10 to
+/// 500), its pitch `[o + 0x1A0] [0x800AD978] + 0.5`, at most 1.0.
+///
+/// Frame (`sp - 0x38`): `s0` (`= o`), `ra` at `+0x30`, `+0x34`, restored; the call's
+/// stack arguments. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'; the pod's record `[o + 0x1E70]` there.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80074474(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x38i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x34, g[RA]);
+    sw(m, sp, 0x30, g[S0]);
+    let o = g[A0];
+    g[S0] = o;
+    g[V0] = lw(m, o, 0x60);
+    g[T6] = g[V0] & 0x20;
+    g[A1] = li(0.7f32.to_bits());
+    let mut engine = g[T6] != 0;
+    if !engine {
+        g[T7] = lw(m, o, 0x64);
+        g[T9] = g[V0] & 0x100;
+        g[T8] = sll(g[T7], 5);
+        engine = (g[T8] as i64) < 0;
+        if !engine && g[T9] != 0 {
+            call(imports::func_80051FF4, m, ctx);
+            engine = ctx.gpr[V0] == 0;
+        }
+    }
+    if engine {
+        (ctx.gpr[A0], ctx.gpr[A1]) = (o, li(0.7f32.to_bits()));
+        call(imports::func_80073CD0, m, ctx);
+    } else {
+        swing_by(m, ctx, o);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x34);
+    g[S0] = lw(m, sp, 0x30);
+    g[SP] = addu(sp, 0x38);
+}
+
+/// The sound of a pod passing in [`func_80074474`].
+unsafe fn swing_by(m: &mut Mem, ctx: &mut RecompContext, o: u64) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[T0] = lw(m, o, 0x1998);
+    f[8].u64 = ld(m, li(0x800A_D970), 0);
+    f[4].set_u32l(g[T0] as u32);
+    f[6].set_d(f64::from(f[4].u32l() as i32));
+    g[AT] = li(0x3F80_0000);
+    (g[A0], g[A1], g[A2]) = (o, 4, li(0.25f32.to_bits()));
+    (g[T6], g[T7]) = (addu(o, 0x50), 1);
+    if !(f[6].d() < f[8].d()) {
+        return;
+    }
+    f[2].set_fl(1.0);
+    f[16].set_u32l(lw(m, li(0x800A_D978), 0) as u32);
+    f[10].set_u32l(lw(m, o, 0x1A0) as u32);
+    f[18].set_fl(f[10].fl() * f[16].fl());
+    f[4].set_fl(0.5);
+    f[6].set_fl(10.0);
+    f[8].set_fl(500.0);
+    f[0].set_fl(f[18].fl() + f[4].fl());
+    g[T1] = lw(m, o, 0x1E70);
+    g[T2] = lw(m, g[T1], 0x18);
+    g[T3] = lw(m, g[T2], 0) & 1;
+    g[A0] = addu(g[T3], 0x9E);
+    g[T4] = sll(g[A0], 16);
+    if f[2].fl() < f[0].fl() {
+        f[0].set_fl(1.0);
+    }
+    g[A3] = s32(f[0].u32l());
+    let sp = g[SP];
+    for (off, v) in [(0x10, g[T6]), (0x14, 1), (0x18, 0), (0x1C, u64::from(f[6].u32l())), (0x20, u64::from(f[8].u32l()))] {
+        sw(m, sp, off, v);
+    }
+    call(imports::func_80008BC4, m, ctx);
+}
+
 /// `func_800745AC(o)` (**guess**: a pod's air brakes and the flaps of its
 /// steering): the brake `b = -15 [o + 0x2FC]` if that is negative and the
 /// speed `[o + 0x1A0]` is at least 100, else 0; the flaps' angle `x = [o +
@@ -45484,6 +53136,491 @@ pub unsafe extern "C" fn func_80074B08(rdram: *mut u8, ctx: *mut RecompContext) 
     g[RA] = lw(m, g[SP], 0x24);
     g[S0] = lw(m, g[SP], 0x20);
     g[SP] = addu(g[SP], 0x28);
+}
+
+/// `func_80074CDC(o)` (**guess**: a pod's engines, its cockpit and the cables
+/// between them swinging), nothing without the nodes `N = [o + 0x344]`:
+/// - four phases `[o + 0x199C..=0x19A8]` go on by the frame time;
+/// - the swing `[o + 0x19AC]` goes down by half the frame time above the speed
+///   (`[o + 0x1A0]`) 200, up below, within `[0x800AD998]`..1; bit 24 of `[o +
+///   0x60]` sets it to 1 before;
+/// - the drift `d = (o + 0x1D0) + (o + 0x1DC)` (three floats each), normalised if
+///   its square is above 0.5, else 0;
+/// - [`swing_engines`], [`swing_others`];
+/// - [`func_800745AC`]`(o)`, [`func_800747E4`]`(o)`;
+/// - [`swing_held`].
+///
+/// All moves are along the up rows of the matrices at `o + 0x350 + 0x40 k`
+/// (`+0x370`), of their positions (`+0x380`).
+///
+/// Frame (`sp - 0x90`): `s0` (`= o`) at `+0x18`, `ra` at `+0x1C`, restored;
+/// the squared length of `d` at `+0x44`, `d` at `+0x48`, the engines' heights at
+/// `+0x5C`, `+0x58`, a sine and cosine at `+0x74`, `+0x70`, the swing's size at
+/// `+0x7C`, the pod's kind at `+0x80`. Leaves the scratch registers as the C
+/// does.
+///
+/// Domain: the callees'; `[o + 0x344]` and, if that isn't 0, `[o + 0x1E70]`,
+/// `[[o + 0x1E70] + 0x18]` pointers; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80074CDC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x90i64) as u64);
+    sw(m, g[SP], 0x1C, g[RA]);
+    sw(m, g[SP], 0x18, g[S0]);
+    g[T6] = lw(m, g[A0], 0x344);
+    g[S0] = g[A0];
+    if g[T6] != 0 {
+        swing_times(m, ctx);
+        swing_drift(m, ctx);
+        swing_engines(m, ctx);
+        swing_others(m, ctx);
+        ctx.gpr[A0] = ctx.gpr[S0];
+        call(imports::func_800745AC, m, ctx);
+        ctx.gpr[A0] = ctx.gpr[S0];
+        call(imports::func_800747E4, m, ctx);
+        swing_held(m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x1C);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[SP] = addu(g[SP], 0x90);
+}
+
+/// The phases and the swing of [`func_80074CDC`]; the pod's kind to `sp +
+/// 0x80`.
+unsafe fn swing_times(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[T7] = lw(m, g[A0], 0x1E70);
+    g[V1] = li(0x8012_0BF0);
+    g[T8] = lw(m, g[T7], 0x18);
+    f[6].u64 = ld(m, g[V1], 0);
+    g[V0] = g[A0];
+    g[T9] = lw(m, g[T8], 0);
+    f[8].set_fl(fpu::cvt_s_d(f[6].d(), fpu::NEAREST));
+    sw(m, g[SP], 0x80, g[T9]);
+    f[4].set_u32l(lw(m, g[A0], 0x199C) as u32);
+    f[16].set_u32l(lw(m, g[A0], 0x19A0) as u32);
+    g[T1] = lw(m, g[A0], 0x60);
+    f[10].set_fl(f[4].fl() + f[8].fl());
+    f[8].set_u32l(lw(m, g[A0], 0x19A4) as u32);
+    g[T2] = sll(g[T1], 7);
+    sw(m, g[A0], 0x199C, u64::from(f[10].u32l()));
+    f[18].u64 = ld(m, g[V1], 0);
+    f[6].set_fl(fpu::cvt_s_d(f[18].d(), fpu::NEAREST));
+    f[4].set_fl(f[16].fl() + f[6].fl());
+    f[6].set_u32l(lw(m, g[A0], 0x19A8) as u32);
+    sw(m, g[A0], 0x19A0, u64::from(f[4].u32l()));
+    f[10].u64 = ld(m, g[V1], 0);
+    f[18].set_fl(fpu::cvt_s_d(f[10].d(), fpu::NEAREST));
+    f[16].set_fl(f[8].fl() + f[18].fl());
+    sw(m, g[A0], 0x19A4, u64::from(f[16].u32l()));
+    f[4].u64 = ld(m, g[V1], 0);
+    f[10].set_fl(fpu::cvt_s_d(f[4].d(), fpu::NEAREST));
+    f[8].set_fl(f[6].fl() + f[10].fl());
+    sw(m, g[A0], 0x19A8, u64::from(f[8].u32l()));
+    if (g[T2] as i64) < 0 {
+        g[AT] = li(0x3F80_0000);
+        f[18].set_u32l(g[AT] as u32);
+        sw(m, g[A0], 0x19AC, u64::from(f[18].u32l()));
+    }
+    g[AT] = li(0x4348_0000);
+    // The swing: less when fast, more when slow.
+    f[16].set_u32l(g[AT] as u32);
+    f[4].set_u32l(lw(m, g[S0], 0x1A0) as u32);
+    if !(f[16].fl() < f[4].fl()) {
+        f[10].u64 = ld(m, g[V1], 0);
+        g[AT] = li(0x3F00_0000);
+        f[14].set_u32l(g[AT] as u32);
+        f[8].set_fl(fpu::cvt_s_d(f[10].d(), fpu::NEAREST));
+        f[4].set_u32l(lw(m, g[S0], 0x19AC) as u32);
+        f[6].set_fl(f[14].fl() * f[8].fl());
+        f[18].set_fl(f[4].fl() + f[6].fl());
+        sw(m, g[S0], 0x19AC, u64::from(f[18].u32l()));
+    } else {
+        f[10].u64 = ld(m, g[V1], 0);
+        g[AT] = li(0x3F00_0000);
+        f[14].set_u32l(g[AT] as u32);
+        f[8].set_fl(fpu::cvt_s_d(f[10].d(), fpu::NEAREST));
+        f[6].set_u32l(lw(m, g[S0], 0x19AC) as u32);
+        f[18].set_fl(f[14].fl() * f[8].fl());
+        f[16].set_fl(f[6].fl() - f[18].fl());
+        sw(m, g[S0], 0x19AC, u64::from(f[16].u32l()));
+    }
+    'held: {
+        g[AT] = li(0x800B_0000);
+        f[2].set_u32l(lw(m, g[AT], -0x2668) as u32);
+        f[0].set_u32l(lw(m, g[S0], 0x19AC) as u32);
+        g[AT] = li(0x3F80_0000);
+        if !(f[0].fl() < f[2].fl()) {
+            f[12].set_u32l(g[AT] as u32);
+            if !(f[12].fl() < f[0].fl()) {
+                f[16].set_u32l(lw(m, g[S0], 0x1DC) as u32);
+                break 'held;
+            }
+            sw(m, g[S0], 0x19AC, u64::from(f[12].u32l()));
+        } else {
+            sw(m, g[S0], 0x19AC, u64::from(f[2].u32l()));
+        }
+        f[16].set_u32l(lw(m, g[S0], 0x1DC) as u32);
+    }
+}
+
+/// The drift `sp + 0x48` of [`func_80074CDC`]. Leaves the constants `f14 = 0.5`
+/// and, normalised, `f2 = [0x800AD99C]` (else the swing's least).
+unsafe fn swing_drift(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[10].set_u32l(lw(m, g[S0], 0x1D0) as u32);
+    g[A0] = addu(g[SP], 0x48);
+    f[8].set_fl(f[16].fl() + f[10].fl());
+    sw(m, g[SP], 0x48, u64::from(f[8].u32l()));
+    f[6].set_u32l(lw(m, g[S0], 0x1D4) as u32);
+    f[4].set_u32l(lw(m, g[S0], 0x1E0) as u32);
+    f[18].set_fl(f[4].fl() + f[6].fl());
+    f[4].set_u32l(lw(m, g[SP], 0x48) as u32);
+    sw(m, g[SP], 0x4C, u64::from(f[18].u32l()));
+    f[10].set_u32l(lw(m, g[S0], 0x1D8) as u32);
+    f[16].set_u32l(lw(m, g[S0], 0x1E4) as u32);
+    f[6].set_fl(f[4].fl() * f[4].fl());
+    f[18].set_u32l(lw(m, g[SP], 0x4C) as u32);
+    f[8].set_fl(f[16].fl() + f[10].fl());
+    f[16].set_fl(f[18].fl() * f[18].fl());
+    sw(m, g[SP], 0x50, u64::from(f[8].u32l()));
+    f[8].set_u32l(lw(m, g[SP], 0x50) as u32);
+    f[4].set_fl(f[8].fl() * f[8].fl());
+    f[10].set_fl(f[6].fl() + f[16].fl());
+    f[18].set_fl(f[4].fl() + f[10].fl());
+    let drifting = f[14].fl() < f[18].fl();
+    sw(m, g[SP], 0x44, u64::from(f[18].u32l()));
+    if !drifting {
+        f[6].set_u32l(0);
+        f[16].set_u32l(0);
+        f[8].set_u32l(0);
+        sw(m, g[SP], 0x48, u64::from(f[6].u32l()));
+        sw(m, g[SP], 0x4C, u64::from(f[16].u32l()));
+        sw(m, g[SP], 0x50, u64::from(f[8].u32l()));
+    } else {
+        sw(m, g[SP], 0x20, g[V0]);
+        call(imports::func_800154D0, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        g[AT] = li(0x800B_0000);
+        f[2].set_u32l(lw(m, g[AT], -0x2664) as u32);
+        g[V0] = lw(m, g[SP], 0x20);
+    }
+}
+
+/// The engines of [`func_80074CDC`]: each (`N[1]`, `N[2]`) up by the sine of
+/// its phase times a constant (`[0x800AD9A0]`; `[0x800AD9A8] [0x800AD9AC]`)
+/// turns, times the swing's size `s = [o + 0x19AC] f2`; then, for a drift
+/// against its first row (`+0x350`; the second: along it), along the drift by `l / (l + 30)`,
+/// `l` its length squared. The heights go to `sp + 0x5C`, `+0x58`, and `s` is anew
+/// `[o + 0x19AC] [0x800AD9A4]`.
+///
+/// QUIRK: without the first engine's node `sp + 0x5C`, without the second's
+/// `sp + 0x58` are whatever was in the frame, and [`swing_others`] reads them.
+unsafe fn swing_engines(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[0].set_u32l(lw(m, g[S0], 0x19AC) as u32);
+    g[AT] = li(0x800B_0000);
+    f[4].set_fl(f[0].fl() * f[2].fl());
+    sw(m, g[SP], 0x7C, u64::from(f[4].u32l()));
+    g[V1] = lw(m, g[S0], 0x344);
+    g[T3] = lw(m, g[V1], 4);
+    // The first engine.
+    if g[T3] != 0 {
+        f[10].set_u32l(lw(m, g[V0], 0x199C) as u32);
+        f[18].set_u32l(lw(m, g[AT], -0x2660) as u32);
+        g[AT] = li(0x43B4_0000);
+        f[16].set_u32l(g[AT] as u32);
+        f[6].set_fl(f[10].fl() * f[18].fl());
+        g[A1] = addu(g[SP], 0x74);
+        g[A2] = addu(g[SP], 0x70);
+        f[12].set_fl(f[6].fl() * f[16].fl());
+        call(imports::func_80014CC0, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[8].set_u32l(lw(m, g[SP], 0x7C) as u32);
+        f[4].set_u32l(lw(m, g[SP], 0x74) as u32);
+        g[V0] = addu(g[S0], 0x40);
+        g[A0] = addu(g[V0], 0x380);
+        f[10].set_fl(f[8].fl() * f[4].fl());
+        g[A1] = g[A0];
+        sw(m, g[SP], 0x24, g[A0]);
+        g[A3] = addu(g[V0], 0x370);
+        sw(m, g[SP], 0x28, g[V0]);
+        g[A2] = s32(f[10].u32l());
+        call(imports::func_800155EC, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        g[V0] = lw(m, g[SP], 0x28);
+        f[18].set_u32l(lw(m, g[SP], 0x48) as u32);
+        f[8].set_u32l(lw(m, g[SP], 0x4C) as u32);
+        f[6].set_u32l(lw(m, g[V0], 0x350) as u32);
+        f[4].set_u32l(lw(m, g[V0], 0x354) as u32);
+        g[A0] = lw(m, g[SP], 0x24);
+        f[16].set_fl(f[18].fl() * f[6].fl());
+        f[6].set_u32l(lw(m, g[V0], 0x358) as u32);
+        f[0].set_u32l(lw(m, g[SP], 0x44) as u32);
+        f[10].set_fl(f[8].fl() * f[4].fl());
+        f[8].set_u32l(lw(m, g[SP], 0x50) as u32);
+        g[AT] = li(0x41F0_0000);
+        f[4].set_fl(f[6].fl() * f[8].fl());
+        f[18].set_fl(f[16].fl() + f[10].fl());
+        f[10].set_u32l(0);
+        f[16].set_fl(f[4].fl() + f[18].fl());
+        if !(f[16].fl() < f[10].fl()) {
+            f[18].set_u32l(lw(m, g[SP], 0x7C) as u32);
+        } else {
+            f[6].set_u32l(g[AT] as u32);
+            g[A1] = g[A0];
+            g[A3] = addu(g[SP], 0x48);
+            f[8].set_fl(f[0].fl() + f[6].fl());
+            f[4].set_fl(f[0].fl() / f[8].fl());
+            g[A2] = s32(f[4].u32l());
+            call(imports::func_800155EC, m, ctx);
+            let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+            f[18].set_u32l(lw(m, g[SP], 0x7C) as u32);
+        }
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[16].set_u32l(lw(m, g[SP], 0x74) as u32);
+        g[AT] = li(0x800B_0000);
+        f[6].set_u32l(lw(m, g[AT], -0x265C) as u32);
+        f[10].set_fl(f[18].fl() * f[16].fl());
+        sw(m, g[SP], 0x5C, u64::from(f[10].u32l()));
+        f[0].set_u32l(lw(m, g[S0], 0x19AC) as u32);
+        g[V1] = lw(m, g[S0], 0x344);
+        f[8].set_fl(f[0].fl() * f[6].fl());
+        sw(m, g[SP], 0x7C, u64::from(f[8].u32l()));
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[AT] = li(0x800B_0000);
+    f[14].set_u32l(lw(m, g[AT], -0x2658) as u32);
+    g[AT] = li(0x800B_0000);
+    f[4].set_u32l(lw(m, g[AT], -0x2654) as u32);
+    g[T4] = lw(m, g[V1], 8);
+    g[T0] = 1;
+    f[2].set_fl(f[14].fl() * f[4].fl());
+    g[T5] = sll(g[T0], 2);
+    // The second.
+    if g[T4] != 0 {
+        g[T6] = addu(g[S0], g[T5]);
+        f[18].set_u32l(lw(m, g[T6], 0x199C) as u32);
+        g[AT] = li(0x43B4_0000);
+        f[10].set_u32l(g[AT] as u32);
+        f[16].set_fl(f[18].fl() * f[2].fl());
+        sw(m, g[SP], 0x88, g[T0]);
+        g[A1] = addu(g[SP], 0x74);
+        g[A2] = addu(g[SP], 0x70);
+        f[12].set_fl(f[16].fl() * f[10].fl());
+        call(imports::func_80014CC0, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[6].set_u32l(lw(m, g[SP], 0x7C) as u32);
+        f[8].set_u32l(lw(m, g[SP], 0x74) as u32);
+        g[V0] = addu(g[S0], 0x80);
+        g[A0] = addu(g[V0], 0x380);
+        f[4].set_fl(f[6].fl() * f[8].fl());
+        g[A1] = g[A0];
+        sw(m, g[SP], 0x24, g[A0]);
+        g[A3] = addu(g[V0], 0x370);
+        sw(m, g[SP], 0x28, g[V0]);
+        g[A2] = s32(f[4].u32l());
+        call(imports::func_800155EC, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        g[V0] = lw(m, g[SP], 0x28);
+        f[16].set_u32l(lw(m, g[SP], 0x48) as u32);
+        f[8].set_u32l(lw(m, g[SP], 0x4C) as u32);
+        f[10].set_u32l(lw(m, g[V0], 0x350) as u32);
+        f[4].set_u32l(lw(m, g[V0], 0x354) as u32);
+        f[18].set_u32l(0);
+        f[6].set_fl(f[16].fl() * f[10].fl());
+        g[A0] = lw(m, g[SP], 0x24);
+        g[T0] = lw(m, g[SP], 0x88);
+        f[16].set_fl(f[8].fl() * f[4].fl());
+        f[4].set_u32l(lw(m, g[SP], 0x50) as u32);
+        f[8].set_u32l(lw(m, g[V0], 0x358) as u32);
+        g[AT] = li(0x41F0_0000);
+        f[10].set_fl(f[6].fl() + f[16].fl());
+        f[6].set_fl(f[8].fl() * f[4].fl());
+        f[8].set_u32l(lw(m, g[SP], 0x44) as u32);
+        f[16].set_fl(f[6].fl() + f[10].fl());
+        if !(f[18].fl() < f[16].fl()) {
+            f[18].set_u32l(lw(m, g[SP], 0x7C) as u32);
+        } else {
+            f[4].set_u32l(g[AT] as u32);
+            g[A1] = g[A0];
+            g[A3] = addu(g[SP], 0x48);
+            f[6].set_fl(f[8].fl() + f[4].fl());
+            sw(m, g[SP], 0x88, g[T0]);
+            f[10].set_fl(f[8].fl() / f[6].fl());
+            g[A2] = s32(f[10].u32l());
+            call(imports::func_800155EC, m, ctx);
+            let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+            g[T0] = lw(m, g[SP], 0x88);
+            f[18].set_u32l(lw(m, g[SP], 0x7C) as u32);
+        }
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[16].set_u32l(lw(m, g[SP], 0x74) as u32);
+        g[AT] = li(0x800B_0000);
+        f[14].set_u32l(lw(m, g[AT], -0x2650) as u32);
+        f[4].set_fl(f[18].fl() * f[16].fl());
+        sw(m, g[SP], 0x58, u64::from(f[4].u32l()));
+        f[0].set_u32l(lw(m, g[S0], 0x19AC) as u32);
+        g[V1] = lw(m, g[S0], 0x344);
+    }
+}
+
+/// The other three of [`func_80074CDC`]: the cockpit (`N[5]`) up by its own
+/// phase's sine times `[o + 0x19AC] f14`; the parts `N[3]` and `N[4]` between the
+/// engines by a third-way mean of their heights `a = [sp + 0x5C]`, `b = [sp +
+/// 0x58]`: `(2 a + b) / 2`, `(2 b + a) / 2`.
+unsafe fn swing_others(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[8].set_fl(f[0].fl() * f[14].fl());
+    g[AT] = li(0x800B_0000);
+    f[6].set_u32l(lw(m, g[AT], -0x264C) as u32);
+    g[T0] = addu(g[T0], 1);
+    g[T8] = sll(g[T0], 2);
+    f[2].set_fl(f[14].fl() * f[6].fl());
+    g[T9] = addu(g[S0], g[T8]);
+    sw(m, g[SP], 0x7C, u64::from(f[8].u32l()));
+    g[T7] = lw(m, g[V1], 0x14);
+    if g[T7] == 0 {
+        g[T1] = lw(m, g[V1], 0xC);
+    } else {
+        f[10].set_u32l(lw(m, g[T9], 0x199C) as u32);
+        g[AT] = li(0x43B4_0000);
+        f[16].set_u32l(g[AT] as u32);
+        f[18].set_fl(f[10].fl() * f[2].fl());
+        g[A1] = addu(g[SP], 0x74);
+        g[A2] = addu(g[SP], 0x70);
+        f[12].set_fl(f[18].fl() * f[16].fl());
+        call(imports::func_80014CC0, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[4].set_u32l(lw(m, g[SP], 0x7C) as u32);
+        f[8].set_u32l(lw(m, g[SP], 0x74) as u32);
+        g[V0] = addu(g[S0], 0x140);
+        g[A0] = addu(g[V0], 0x380);
+        f[6].set_fl(f[4].fl() * f[8].fl());
+        g[A1] = g[A0];
+        g[A3] = addu(g[V0], 0x370);
+        g[A2] = s32(f[6].u32l());
+        call(imports::func_800155EC, m, ctx);
+        let g = &mut ctx.gpr;
+        g[V1] = lw(m, g[S0], 0x344);
+        g[T1] = lw(m, g[V1], 0xC);
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[10].set_u32l(lw(m, g[SP], 0x5C) as u32);
+    if g[T1] == 0 {
+        g[T2] = lw(m, g[V1], 0x10);
+    } else {
+        f[18].set_fl(f[10].fl() + f[10].fl());
+        f[16].set_u32l(lw(m, g[SP], 0x58) as u32);
+        g[AT] = li(0x3F00_0000);
+        f[8].set_u32l(g[AT] as u32);
+        f[4].set_fl(f[18].fl() + f[16].fl());
+        g[V0] = addu(g[S0], 0xC0);
+        g[A0] = addu(g[V0], 0x380);
+        g[A1] = g[A0];
+        f[6].set_fl(f[4].fl() * f[8].fl());
+        g[A3] = addu(g[V0], 0x370);
+        g[A2] = s32(f[6].u32l());
+        call(imports::func_800155EC, m, ctx);
+        let g = &mut ctx.gpr;
+        g[V1] = lw(m, g[S0], 0x344);
+        g[T2] = lw(m, g[V1], 0x10);
+    }
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[10].set_u32l(lw(m, g[SP], 0x58) as u32);
+    if g[T2] != 0 {
+        f[18].set_fl(f[10].fl() + f[10].fl());
+        f[16].set_u32l(lw(m, g[SP], 0x5C) as u32);
+        g[AT] = li(0x3F00_0000);
+        f[8].set_u32l(g[AT] as u32);
+        f[4].set_fl(f[18].fl() + f[16].fl());
+        g[V0] = addu(g[S0], 0x100);
+        g[A0] = addu(g[V0], 0x380);
+        g[A1] = g[A0];
+        f[6].set_fl(f[4].fl() * f[8].fl());
+        g[A3] = addu(g[V0], 0x370);
+        g[A2] = s32(f[6].u32l());
+        call(imports::func_800155EC, m, ctx);
+    }
+}
+
+/// The cockpit's place `p = o + 0x4C0` of [`func_80074CDC`] held to the pod's, not
+/// for the kind 0xE: when farther from `o + 0x50` than `r = 1.5 |R[kind]|` (the
+/// first floats of the 0x6C-byte records at `0x800A5CA4`), it goes the rest of
+/// the way toward it.
+unsafe fn swing_held(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[T3] = lw(m, g[S0], 0x1E70);
+    g[T6] = lw(m, g[SP], 0x80);
+    g[AT] = 0xE;
+    g[T4] = lw(m, g[T3], 0x18);
+    g[T7] = sll(g[T6], 3);
+    g[T7] = subu(g[T7], g[T6]);
+    g[T5] = lw(m, g[T4], 0);
+    g[T7] = sll(g[T7], 2);
+    g[T7] = subu(g[T7], g[T6]);
+    g[T7] = sll(g[T7], 2);
+    if g[T5] != g[AT] {
+        g[AT] = li(0x800A_0000);
+        g[AT] = addu(g[AT], g[T7]);
+        f[10].set_u32l(lw(m, g[AT], 0x5CA4) as u32);
+        g[AT] = li(0x3FC0_0000);
+        f[18].set_u32l(g[AT] as u32);
+        f[16].set_u32l(0);
+        g[V0] = addu(g[S0], 0x140);
+        f[0].set_fl(f[10].fl() * f[18].fl());
+        if !(f[0].fl() < f[16].fl()) {
+            f[2].set_u32l(f[0].u32l());
+        } else {
+            f[2].set_fl(-f[0].fl());
+        }
+        g[T8] = lw(m, g[S0], 0x344);
+        g[T9] = lw(m, g[T8], 0x14);
+        if g[T9] == 0 {
+            return;
+        }
+        f[4].set_u32l(lw(m, g[S0], 0x50) as u32);
+        f[8].set_u32l(lw(m, g[V0], 0x380) as u32);
+        g[A0] = addu(g[SP], 0x38);
+        f[6].set_fl(f[4].fl() - f[8].fl());
+        sw(m, g[SP], 0x38, u64::from(f[6].u32l()));
+        f[18].set_u32l(lw(m, g[V0], 0x384) as u32);
+        f[10].set_u32l(lw(m, g[S0], 0x54) as u32);
+        f[16].set_fl(f[10].fl() - f[18].fl());
+        f[10].set_u32l(lw(m, g[SP], 0x38) as u32);
+        sw(m, g[SP], 0x3C, u64::from(f[16].u32l()));
+        f[8].set_u32l(lw(m, g[V0], 0x388) as u32);
+        f[4].set_u32l(lw(m, g[S0], 0x58) as u32);
+        f[18].set_fl(f[10].fl() * f[10].fl());
+        f[16].set_u32l(lw(m, g[SP], 0x3C) as u32);
+        f[6].set_fl(f[4].fl() - f[8].fl());
+        g[S0] = addu(g[V0], 0x380);
+        f[4].set_fl(f[16].fl() * f[16].fl());
+        sw(m, g[SP], 0x40, u64::from(f[6].u32l()));
+        f[6].set_u32l(lw(m, g[SP], 0x40) as u32);
+        f[10].set_fl(f[6].fl() * f[6].fl());
+        f[8].set_fl(f[18].fl() + f[4].fl());
+        f[16].set_fl(f[2].fl() * f[2].fl());
+        f[0].set_fl(f[10].fl() + f[8].fl());
+        if !(f[16].fl() < f[0].fl()) {
+            return;
+        }
+        sw(m, g[SP], 0x2C, u64::from(f[2].u32l()));
+        call(imports::func_800154D0, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[2].set_u32l(lw(m, g[SP], 0x2C) as u32);
+        g[A0] = g[S0];
+        g[A1] = g[S0];
+        f[18].set_fl(f[0].fl() - f[2].fl());
+        g[A3] = addu(g[SP], 0x38);
+        g[A2] = s32(f[18].u32l());
+        call(imports::func_800155EC, m, ctx);
+    }
 }
 
 /// `func_8007531C(n)` (**guess**: collect a node tree's materials): with the
@@ -47564,6 +55701,357 @@ pub unsafe extern "C" fn func_80076B34(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x160);
 }
 
+/// `func_80077054(o)` (**guess**: a pod's parts put in their places for drawing,
+/// each frame): `A` is the pod's matrix (`o + 0x20`). With the test's switch
+/// `[0x800A5998]` the pod's flag `0x80000` is set. It is out of sight with one of
+/// the flags `0x84000`, or by the test's buttons (bit 8 of `[0x8009B7D8]`,
+/// `[0x8009B7D0]`, bit 12 of `[0x800D76F0]`). With `[0x800A6950]` (a list for the
+/// other players, **guess**) its player's number `i` is
+/// [`func_800520C8`]`([o + 0x1E70])`, -1 if there is none. Then [`pod_parts`] with
+/// a model `[o + 0x344]`, else [`pod_far`].
+///
+/// Frame (`sp - 0x1D8`): `s0`, `ra` at `+0x20`, `+0x24`, restored; `A` at `+0x13C`,
+/// what [`pod_parts`] keeps from `+0x34` to `+0x1C0`; out of sight, the number,
+/// whether there are second engines, whether the kind is 14 at `+0x8C`, `+0x88`,
+/// `+0x98`, `+0x9C`. Leaves the scratch registers as the C does.
+///
+/// Domain: the callees'; nothing NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80077054(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x1D8i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x20, g[S0]);
+    sw(m, sp, 0x24, g[RA]);
+    g[S0] = g[A0];
+    let o = g[S0];
+    sw(m, sp, 0x9C, 0);
+    sw(m, sp, 0x98, 0);
+    pod_call(m, ctx, imports::func_800156DC, &[addu(sp, 0x13C), addu(o, 0x20)]);
+    if lw(m, li(0x800A_5998), 0) != 0 {
+        let v = lw(m, o, 0x60) | 0x8_0000;
+        sw(m, o, 0x60, v);
+    }
+    let mut hidden = lw(m, o, 0x60) & 0x8_4000;
+    let g = &mut ctx.gpr;
+    (g[T1], g[T9]) = (lw(m, li(0x8009_B7D8), 0), hidden);
+    g[T2] = g[T1] & 0x100;
+    g[T3] = li(0x800A_0000);
+    if g[T2] != 0 {
+        g[T3] = lw(m, li(0x8009_B7D0), 0);
+        g[T4] = li(0x800D_0000);
+        if g[T3] != 0 {
+            g[T4] = lw(m, li(0x800D_76F0), 0);
+            g[T5] = g[T4] & 0x1000;
+            if g[T5] != 0 {
+                hidden = 1;
+            }
+        }
+    }
+    g[T0] = hidden;
+    g[T6] = lw(m, li(0x800A_6950), 0);
+    if g[T6] != 0 {
+        sw(m, sp, 0x8C, hidden);
+        call(imports::func_80051FF4, m, ctx);
+        let i = if ctx.gpr[V0] != 0 {
+            pod_call(m, ctx, imports::func_800520C8, &[lw(m, o, 0x1E70)]);
+            ctx.gpr[V0]
+        } else {
+            u64::MAX
+        };
+        sw(m, sp, 0x88, i);
+        ctx.gpr[T0] = hidden;
+    }
+    ctx.gpr[V1] = lw(m, o, 0x344);
+    if ctx.gpr[V1] != 0 {
+        pod_parts(m, ctx, hidden);
+    } else {
+        pod_far(m, ctx, hidden);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x24);
+    g[S0] = lw(m, sp, 0x20);
+    g[SP] = addu(sp, 0x1D8);
+}
+
+/// The vector at `sp + off` of [`func_80077054`] plus `by` (three words' bits)
+/// times the first three rows of the matrix `mat`, a row at a time.
+unsafe fn pod_moved(m: &mut Mem, ctx: &mut RecompContext, off: i32, by: [u64; 3], mat: u64) {
+    let at = addu(ctx.gpr[SP], off as u64);
+    for (k, x) in by.into_iter().enumerate() {
+        pod_call(m, ctx, imports::func_800155EC, &[at, at, x, addu(mat, 0x10 * k as u64)]);
+    }
+}
+
+/// The matrix `sp + off` of [`func_80077054`], a late one of the pod's, brought
+/// nearer to `A` by `by` and its axes made square again.
+unsafe fn pod_late(m: &mut Mem, ctx: &mut RecompContext, off: i32, by: f32) {
+    let sp = ctx.gpr[SP];
+    let row = |k: u64| addu(sp, off as u64 + 0x10 * k);
+    for k in 0..3 {
+        pod_call(m, ctx, imports::func_800155EC, &[row(k), row(k), s32(by.to_bits()), addu(sp, 0x13C + 0x10 * k)]);
+    }
+    pod_call(m, ctx, imports::func_80015538, &[row(0), row(1), row(2)]);
+    pod_call(m, ctx, imports::func_80015538, &[row(2), row(0), row(1)]);
+    for k in 0..3 {
+        pod_call(m, ctx, imports::func_800154D0, &[row(k)]);
+    }
+}
+
+/// The pod's last 18 matrices (`o + 0x19BC`, the last one's number `[o + 0x1E3C]`)
+/// in [`func_80077054`]: `A` is added.
+unsafe fn pod_kept(m: &mut Mem, ctx: &mut RecompContext) {
+    let (sp, o) = (ctx.gpr[SP], ctx.gpr[S0]);
+    let i = u64::from((lw(m, o, 0x1E3C) as u32).wrapping_add(1) % 18);
+    sw(m, o, 0x1E3C, i);
+    pod_call(m, ctx, imports::func_800156DC, &[addu(o, 0x19BC + 0x40 * i), addu(sp, 0x13C)]);
+}
+
+/// The two of [`pod_kept`]'s matrices that are `[o + 0x1E40]` and `[o + 0x1E44]`
+/// back, at `sp + 0xFC` and `sp + 0xBC`.
+unsafe fn pod_back(m: &mut Mem, ctx: &mut RecompContext) {
+    let (sp, o) = (ctx.gpr[SP], ctx.gpr[S0]);
+    for (to, back) in [(0xFC, 0x1E40), (0xBC, 0x1E44)] {
+        let mut i = subu(lw(m, o, 0x1E3C), lw(m, o, back));
+        while (i as i64) < 0 {
+            i = addu(i, 18);
+        }
+        pod_call(m, ctx, imports::func_800156DC, &[addu(sp, to), addu(addu(o, sll(i, 6)), 0x19BC)]);
+    }
+}
+
+/// [`func_80077054`] with a model `v = [o + 0x344]`: its nodes `v[0]` (unless
+/// `hidden`) and `v[0xEC]` are shown, `v[0]` in its first form, and `v[0]` goes to
+/// the list `0x800A6954` for the player (0 if out of sight). Then
+/// 1. `A` joins the last 18 matrices; unless `[o + 0x1998]` is 76 or more or the
+///    kind is 14, it does so twice (QUIRK: so they go back half as far as their
+///    number says), and the matrix 16 back, a tenth of `A` added, goes to `sp +
+///    0xFC` (nothing uses it) and the one 10 back, a fifth added, to `sp + 0xBC`:
+///    `B`; else `B = A`.
+/// 2. For the kind 14 `o + 0x490 = A` is all.
+/// 3. The cockpit (`o + 0x490`): `B` at `A`'s place moved along `A` by the kind's
+///    place `R` (`0x800A5CA0 + 0x6C kind`) and `[o + 0x164C]`, and upwards by 50
+///    times the gain of the speed along `A`'s second row; it swings behind that
+///    ([`pod_swing`]) and it is drawn towards the height `[o + 0x12C8]`, by 12 at
+///    most, less the faster the pod is, half of it (`[o + 0x19B4]`).
+/// 4. The engines (`o + 0x390`, `o + 0x3D0`; [`pod_engine`]).
+/// 5. [`func_80074CDC`]`(o)`.
+unsafe fn pod_parts(m: &mut Mem, ctx: &mut RecompContext, hidden: u64) {
+    let (sp, o) = (ctx.gpr[SP], ctx.gpr[S0]);
+    let at = |off: i32| addu(sp, off as u64);
+    let float = |m: &Mem, a: u64, off: i32| f32::from_bits(lw(m, a, off) as u32);
+    let word = |x: f32| s32(x.to_bits());
+    let v = lw(m, o, 0x344);
+    let n = lw(m, v, 0);
+    pod_node(m, ctx, n, hidden == 0, if hidden == 0 { T5 } else { T4 });
+    let flags = lw(m, o, 0x60);
+    if lw(m, li(0x800A_6950), 0) != 0 {
+        let listed = addu(li(0x800A_6954), sll(lw(m, sp, 0x88), 2));
+        let n = if flags & 0x8_4000 == 0x8_0000 { lw(m, lw(m, o, 0x344), 0) } else { 0 };
+        sw(m, listed, 0, n);
+    }
+    let v = lw(m, o, 0x344);
+    let mut slow = 1.0 - float(m, o, 0x1A0) * float(m, li(0x800A_DA6C), 0);
+    if lw(m, o, 0x60) & 0x600_0000 != 0 || slow < 0.0 {
+        slow = 0.0;
+    }
+    if 1.0 < slow {
+        slow = 1.0;
+    }
+    sw(m, sp, 0x90, word(slow * slow));
+    let n = lw(m, v, 0xEC);
+    pod_node(m, ctx, n, true, T5);
+    let v = lw(m, o, 0x344);
+    if lw(m, lw(m, lw(m, o, 0x1E70), 0x18), 0) == 14 {
+        sw(m, sp, 0x9C, 1);
+    }
+    if lw(m, v, 0xC) != 0 && lw(m, v, 0x10) != 0 {
+        sw(m, sp, 0x98, 1);
+    }
+    let n = lw(m, v, 0);
+    if n != 0 {
+        pod_call(m, ctx, imports::func_80017D48, &[n, 0]);
+    }
+    sw(m, o, 0x1E40, 0x10);
+    sw(m, o, 0x1E44, 0xA);
+    pod_kept(m, ctx);
+    if (lw(m, o, 0x1998) as i64) < 0x4C && lw(m, o, 0x344) != 0 && lw(m, sp, 0x9C) == 0 {
+        pod_back(m, ctx);
+        pod_kept(m, ctx);
+        pod_back(m, ctx);
+        pod_late(m, ctx, 0xFC, 0.1);
+        pod_late(m, ctx, 0xBC, 0.2);
+    } else {
+        pod_call(m, ctx, imports::func_800156DC, &[at(0xFC), at(0x13C)]);
+        pod_call(m, ctx, imports::func_800156DC, &[at(0xBC), at(0x13C)]);
+    }
+    let kind = lw(m, lw(m, lw(m, o, 0x1E70), 0x18), 0);
+    if lw(m, sp, 0x9C) != 0 {
+        pod_call(m, ctx, imports::func_800156DC, &[addu(o, 0x490), at(0x13C)]);
+        pod_call(m, ctx, imports::func_80074CDC, &[o]);
+        return;
+    }
+
+    let places = addu(li(0x800A_5CA0), s32((kind as u32).wrapping_mul(0x6C)));
+    sw(m, sp, 0x38, places);
+    pod_call(m, ctx, imports::func_80015288, &[at(0xB0), places]);
+    pod_call(m, ctx, imports::func_80015328, &[at(0xB0), at(0xB0), addu(o, 0x164C)]);
+    pod_call(m, ctx, imports::func_800156DC, &[at(0x17C), at(0xBC)]);
+    pod_call(m, ctx, imports::func_80015288, &[at(0x1AC), at(0x16C)]);
+    let by = [0xB0, 0xB4, 0xB8].map(|off| lw(m, sp, off));
+    pod_moved(m, ctx, 0x1AC, by, at(0x13C));
+    let along = |m: &Mem, a: u64, off: i32| [0, 4, 8].map(|k| float(m, a, off + k) * float(m, o, 0x194 + k));
+    let [x, y, z] = along(m, sp, 0x14C);
+    let speed = z + (x + y);
+    let up = (speed - float(m, o, 0x1E60)) * 50.0;
+    sw(m, sp, 0x78, word(speed));
+    pod_call(m, ctx, imports::func_800155EC, &[at(0x1AC), at(0x1AC), word(up), at(0x15C)]);
+    sw(m, o, 0x1E60, word(speed));
+    pod_swing(m, ctx);
+    let [x, y, z] = along(m, o, 0x1E54);
+    let turn = ((z + (x + y)) * -2.0).clamp(-50.0, 50.0);
+    sw(m, sp, 0x10, 0);
+    sw(m, sp, 0x14, at(0x17C));
+    pod_call(m, ctx, imports::func_80017824, &[at(0x17C), word(turn), word(1.0), 0]);
+    let height = float(m, sp, 0x1B4);
+    let down = ((float(m, o, 0x12C8) - height) * float(m, sp, 0x90)).clamp(-12.0, 12.0) * 0.5;
+    sw(m, sp, 0x1B4, word(height + down));
+    sw(m, o, 0x19B4, word(down));
+    pod_call(m, ctx, imports::func_800156DC, &[addu(o, 0x490), at(0x17C)]);
+
+    sw(m, sp, 0x34, addu(places, 0xC));
+    pod_engine(m, ctx, false);
+    pod_engine(m, ctx, true);
+    pod_call(m, ctx, imports::func_80074CDC, &[o]);
+}
+
+/// How the cockpit of [`pod_parts`] swings: `D` (`sp + 0x64`), its place from
+/// `A`'s, is followed by `[o + 0x1E48]` with the speed `w = [o + 0x1E54]`: `w` gains
+/// `20 dt` times the way still to go, is damped ([`func_80081700`]`(10, dt)`) and
+/// moves it for `dt` (the frame time as a float). Without bit 1 of `[o + 0x60]` it
+/// is at `D` at once, `w` 0. The cockpit goes there.
+unsafe fn pod_swing(m: &mut Mem, ctx: &mut RecompContext) {
+    let (sp, o) = (ctx.gpr[SP], ctx.gpr[S0]);
+    let at = |off: i32| addu(sp, off as u64);
+    let word = |x: f32| s32(x.to_bits());
+    let (from, speed) = (addu(o, 0x1E48), addu(o, 0x1E54));
+    let time = |m: &Mem| fpu::cvt_s_d(f64::from_bits(ld(m, li(FRAME_TIME), 0)), fpu::NEAREST);
+    pod_call(m, ctx, imports::func_8001535C, &[at(0x64), at(0x1AC), at(0x16C)]);
+    sw(m, sp, 0x34, from);
+    pod_call(m, ctx, imports::func_8001535C, &[at(0x58), at(0x64), from]);
+    pod_call(m, ctx, imports::func_800153C0, &[at(0x58)]);
+    let way = ctx.fpr[0].fl();
+    sw(m, sp, 0x7C, word(way));
+    pod_call(m, ctx, imports::func_800154D0, &[at(0x58)]);
+    sw(m, sp, 0x30, speed);
+    let gain = way * 20.0 * time(m);
+    pod_call(m, ctx, imports::func_800155EC, &[speed, speed, word(gain), at(0x58)]);
+    ctx.fpr[12].set_fl(10.0);
+    ctx.fpr[14].set_fl(time(m));
+    call(imports::func_80081700, m, ctx);
+    let kept = s32(ctx.fpr[0].u32l());
+    pod_call(m, ctx, imports::func_800155C0, &[speed, kept, speed]);
+    let dt = word(time(m));
+    pod_call(m, ctx, imports::func_800155EC, &[at(0x4C), from, dt, speed]);
+    if lw(m, o, 0x60) & 2 == 0 {
+        pod_call(m, ctx, imports::func_80015288, &[at(0x4C), at(0x64)]);
+        pod_call(m, ctx, imports::func_80015268, &[speed, 0, 0, 0]);
+    }
+    pod_call(m, ctx, imports::func_8001535C, &[at(0x1AC), at(0x1AC), at(0x64)]);
+    pod_call(m, ctx, imports::func_80015328, &[at(0x1AC), at(0x1AC), at(0x4C)]);
+    pod_call(m, ctx, imports::func_80015288, &[from, at(0x4C)]);
+}
+
+/// An engine of [`pod_parts`]: `A` rolled by `-[o + 0x204] / 2` degrees, moved
+/// along `A` by the kind's place `R + 0xC` (`x` the other way for the `right` one)
+/// and `[o + 0x161C]` (`+0x1628`), to `o + 0x390` (`+0x3D0`); with second engines
+/// further by `[0x800A6654]` for them, to `o + 0x410` (`+0x450`).
+unsafe fn pod_engine(m: &mut Mem, ctx: &mut RecompContext, right: bool) {
+    let (sp, o) = (ctx.gpr[SP], ctx.gpr[S0]);
+    let at = |off: i32| addu(sp, off as u64);
+    let minus = |x: u64| s32((-f32::from_bits(x as u32)).to_bits());
+    let own = lw(m, sp, 0x34);
+    pod_call(m, ctx, imports::func_80015288, &[at(0xB0), own]);
+    if right {
+        let x = minus(lw(m, sp, 0xB0));
+        sw(m, sp, 0xB0, x);
+    }
+    pod_call(m, ctx, imports::func_80015328, &[at(0xB0), at(0xB0), addu(o, if right { 0x1628 } else { 0x161C })]);
+    let roll = s32((-f32::from_bits(lw(m, o, 0x204) as u32) / 2.0).to_bits());
+    sw(m, sp, 0x1C0, roll);
+    pod_call(m, ctx, imports::func_800156DC, &[at(0x17C), at(0x13C)]);
+    sw(m, sp, 0x14, at(0x17C));
+    sw(m, sp, 0x10, 0);
+    pod_call(m, ctx, imports::func_80017824, &[at(0x17C), roll, 0, li(0x3F80_0000)]);
+    let by = [0xB0, 0xB4, 0xB8].map(|off| lw(m, sp, off));
+    pod_moved(m, ctx, 0x1AC, by, at(0x13C));
+    let to = if right { 0x3D0 } else { 0x390 };
+    pod_call(m, ctx, imports::func_800156DC, &[addu(o, to), at(0x17C)]);
+    let second = if right { T7 } else { T5 };
+    ctx.gpr[second] = lw(m, sp, 0x98);
+    if ctx.gpr[second] != 0 {
+        let mut by = [0, 4, 8].map(|k| lw(m, li(0x800A_6654), k));
+        if right {
+            by[0] = minus(by[0]);
+        }
+        pod_moved(m, ctx, 0x1AC, by, at(0x13C));
+        pod_call(m, ctx, imports::func_800156DC, &[addu(o, to + 0x80), at(0x17C)]);
+    }
+}
+
+/// [`func_80077054`] without a model: `A` at the size `[0x800ADA68]` goes to `o +
+/// 0x15D0`; the nodes `[o + 0x348]`, `[o + 0x34C]` (**guess**: the pod from far away)
+/// are hidden if it is out of sight with one of the flags `0x5800`, else shown;
+/// for the list they go to `0x800A6954`, `0x800A695C` by the player's number from
+/// 0 on, 0 if out of sight.
+unsafe fn pod_far(m: &mut Mem, ctx: &mut RecompContext, hidden: u64) {
+    let (sp, o) = (ctx.gpr[SP], ctx.gpr[S0]);
+    ctx.gpr[AT] = li(0x800B_0000);
+    let size = lw(m, li(0x800A_DA68), 0);
+    ctx.fpr[0].set_u32l(size as u32);
+    let mat = addu(sp, 0x13C);
+    sw(m, sp, 0x10, mat);
+    sw(m, sp, 0x8C, hidden);
+    pod_call(m, ctx, imports::func_80017918, &[addu(o, 0x15D0), size, size, size]);
+    let shown = hidden == 0 || lw(m, o, 0x60) & 0x5800 == 0;
+    let g = &mut ctx.gpr;
+    (g[T0], g[T8]) = (hidden, mat);
+    if hidden != 0 {
+        g[T9] = lw(m, o, 0x60);
+        g[T1] = g[T9] & 0x5800;
+    }
+    for (off, r) in if shown { [(0x348, T4), (0x34C, T5)] } else { [(0x348, T2), (0x34C, T3)] } {
+        let n = lw(m, o, off);
+        ctx.gpr[A0] = n;
+        if n != 0 {
+            pod_node(m, ctx, n, shown, r);
+        }
+    }
+    let g = &mut ctx.gpr;
+    (g[T6], g[T7]) = (lw(m, li(0x800A_6950), 0), lw(m, sp, 0x88));
+    if g[T6] == 0 || (g[T7] as i64) < 0 {
+        return;
+    }
+    g[T8] = lw(m, o, 0x60);
+    g[T9] = g[T8] & 0x8_4000;
+    let i = sll(g[T7], 2);
+    g[AT] = addu(li(0x800A_0000), i);
+    if g[T9] == 0x8_0000 {
+        g[V0] = i;
+        (g[T1], g[T2]) = (lw(m, o, 0x348), lw(m, o, 0x34C));
+        sw(m, addu(li(0x800A_6954), i), 0, g[T1]);
+        sw(m, addu(li(0x800A_695C), i), 0, g[T2]);
+    } else {
+        (g[V0], g[T3]) = (g[T7], i);
+        sw(m, addu(li(0x800A_6954), i), 0, 0);
+        sw(m, addu(li(0x800A_695C), i), 0, 0);
+    }
+}
+
 /// `func_80077C94(o, m, a, b, c, d, flag)` (a pod's exhaust puff, **guess**:
 /// a `"Toss"` element placed at a matrix, coloured by the track's planet
 /// and the surface, faded in with speed): `a`, `b` (floats in `a2`, `a3`),
@@ -49357,6 +57845,208 @@ unsafe fn flap_turn(m: &mut Mem, ctx: &mut RecompContext, e: &Flap) {
             }
         }
     }
+}
+
+/// `func_8007ACEC(o)` (**guess**: a pod drawn, each frame): all its model's parts are
+/// shown ([`func_80073470`]). Near (bit 11 of the flags `[o + 0x60]` clear) its parts
+/// are put in their places ([`func_80077054`]), for the kind 14 both engines at the
+/// cockpit; with a model `[o + 0x344]` come its engines ([`func_800784F8`]), flaps
+/// ([`func_80079824`]), fire ([`func_80076180`]`(o, 0, -1.0, -1.0)`) and sparks
+/// ([`func_80075BA8`]); its smoke ([`func_80076B34`]); with a model again the ground's
+/// height ([`func_80073834`]) and its marker ([`func_80075940`]); a computer pod's sign
+/// ([`func_80073714`]), its sound ([`func_80074474`]) and what a wreck lacks
+/// ([`func_80074B08`]). Then the model's nodes get their matrices ([`pod_nodes`]), or
+/// without a model the far nodes ([`pod_far_given`]). A pod that burns or falls (bits
+/// 13, 14) with a light `[o + 0x300]` (from 0 on) has it flicker ([`pod_glow`]).
+///
+/// Frame (`sp - 0x58`): `s0`, `s1` (`= o`), `ra` at `+0x14`..`+0x1C`, restored; what
+/// [`pod_nodes`] and [`pod_glow`] keep from `+0x24` to `+0x50`. Leaves the scratch
+/// registers as the C does.
+///
+/// Domain: the callees'; `4 [o + 0x30C]` fits an integer.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007ACEC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x58i64) as u64);
+    let (sp, o) = (g[SP], g[A0]);
+    sw(m, sp, 0x1C, g[RA]);
+    sw(m, sp, 0x18, g[S1]);
+    sw(m, sp, 0x14, g[S0]);
+    g[S1] = o;
+    call(imports::func_80073470, m, ctx);
+    let g = &mut ctx.gpr;
+    g[V0] = lw(m, o, 0x60);
+    g[T6] = g[V0] & 0x800;
+    if g[T6] == 0 {
+        pod_near(m, ctx);
+    }
+    ctx.gpr[S0] = lw(m, o, 0x344);
+    if ctx.gpr[S0] != 0 {
+        pod_nodes(m, ctx);
+    } else {
+        pod_far_given(m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[V0] = lw(m, o, 0x60);
+    (g[T1], g[T2]) = (g[V0] & 0x2000, g[V0] & 0x4000);
+    if g[T1] != 0 || g[T2] != 0 {
+        g[T3] = lw(m, o, 0x300);
+        g[AT] = li(0x437F_0000);
+        if (g[T3] as i64) >= 0 {
+            pod_glow(m, ctx);
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, sp, 0x1C);
+    g[S0] = lw(m, sp, 0x14);
+    g[S1] = lw(m, sp, 0x18);
+    g[SP] = addu(sp, 0x58);
+}
+
+/// All that a near pod does in [`func_8007ACEC`] before its nodes get their
+/// matrices.
+unsafe fn pod_near(m: &mut Mem, ctx: &mut RecompContext) {
+    let o = ctx.gpr[S1];
+    pod_call(m, ctx, imports::func_80077054, &[o]);
+    let g = &mut ctx.gpr;
+    g[T7] = lw(m, o, 0x1E70);
+    g[AT] = 0xE;
+    g[T8] = lw(m, g[T7], 0x18);
+    g[S0] = addu(o, 0x490);
+    g[T9] = lw(m, g[T8], 0);
+    if g[T9] == 14 {
+        for off in [0x390, 0x3D0] {
+            pod_call(m, ctx, imports::func_800156DC, &[addu(o, off), addu(o, 0x490)]);
+        }
+    }
+    let model = lw(m, o, 0x344);
+    ctx.gpr[T0] = model;
+    if model != 0 {
+        pod_call(m, ctx, imports::func_800784F8, &[o]);
+        pod_call(m, ctx, imports::func_80079824, &[o]);
+        pod_call(m, ctx, imports::func_80076180, &[o, 0, li(0xBF80_0000), li(0xBF80_0000)]);
+        pod_call(m, ctx, imports::func_80075BA8, &[o]);
+    }
+    pod_call(m, ctx, imports::func_80076B34, &[o]);
+    let model = lw(m, o, 0x344);
+    ctx.gpr[T1] = model;
+    if model != 0 {
+        pod_call(m, ctx, imports::func_80073834, &[o]);
+        pod_call(m, ctx, imports::func_80075940, &[o]);
+    }
+    for f in [imports::func_80073714 as crate::recomp::RecompFn, imports::func_80074474, imports::func_80074B08] {
+        pod_call(m, ctx, f, &[o]);
+    }
+}
+
+/// The nodes of a pod's model `v = s0 = [o + 0x344]` in [`func_8007ACEC`] get their
+/// matrices ([`func_80017BA8`]), if they are there: `v[0x14]` the cockpit's `o +
+/// 0x490`, `v[4]`, `v[8]` the engines' `o + 0x390`, `o + 0x3D0`, `v[0xC]`, `v[0x10]` the
+/// second engines' `o + 0x410`, `o + 0x450`, and `v[0xF8]`, `v[0xFC]`, `v[0x100]` those
+/// from `o + 0x12D0` on.
+unsafe fn pod_nodes(m: &mut Mem, ctx: &mut RecompContext) {
+    let (sp, o) = (ctx.gpr[SP], ctx.gpr[S1]);
+    for (node, mat, r) in [(0x14, 0x490, T3), (4, 0x390, T4), (8, 0x3D0, T5), (0xC, 0x410, T6), (0x10, 0x450, T7)] {
+        let n = lw(m, ctx.gpr[S0], node);
+        let g = &mut ctx.gpr;
+        g[r] = n;
+        if node == 0x10 {
+            g[A0] = n;
+        } else {
+            g[A1] = addu(o, mat);
+        }
+        if n != 0 {
+            pod_call(m, ctx, imports::func_80017BA8, &[n, addu(o, mat)]);
+            if node != 0x10 {
+                ctx.gpr[S0] = lw(m, o, 0x344);
+            }
+        }
+    }
+    ctx.gpr[V0] = 0xF8;
+    for k in 0x3E..0x41 {
+        let g = &mut ctx.gpr;
+        g[S0] = k;
+        g[T8] = lw(m, o, 0x344);
+        g[T0] = k << 6;
+        g[T9] = addu(g[T8], g[V0]);
+        let (n, mat) = (lw(m, g[T9], 0), addu(addu(o, g[T0]), 0x350));
+        (g[A0], g[A1]) = (n, mat);
+        if n != 0 {
+            sw(m, sp, 0x24, g[V0]);
+            call(imports::func_80017BA8, m, ctx);
+            ctx.gpr[V0] = lw(m, sp, 0x24);
+        }
+        let g = &mut ctx.gpr;
+        g[AT] = 0x41;
+        g[V0] = addu(g[V0], 4);
+    }
+    ctx.gpr[S0] = 0x41;
+}
+
+/// The nodes of a pod from far away in [`func_8007ACEC`]: `[o + 0x348]` gets the
+/// matrix `o + 0x15D0`; the word `+0x1C` of `[o + 0x34C]` ([`func_80017D48`]) is 1 if
+/// `[o + 0x1998]` (how far the pod is, **guess**) is above 100, else 0.
+unsafe fn pod_far_given(m: &mut Mem, ctx: &mut RecompContext) {
+    let o = ctx.gpr[S1];
+    let n = lw(m, o, 0x348);
+    if n != 0 {
+        pod_call(m, ctx, imports::func_80017BA8, &[n, addu(o, 0x15D0)]);
+    }
+    let g = &mut ctx.gpr;
+    g[A0] = lw(m, o, 0x34C);
+    if g[A0] != 0 {
+        g[T2] = lw(m, o, 0x1998);
+        g[AT] = slt(g[T2], 0x65);
+        g[A1] = u64::from(g[AT] == 0);
+        call(imports::func_80017D48, m, ctx);
+    }
+}
+
+/// A burning pod's light in [`func_8007ACEC`] ([`func_80086A20`](crate::render::func_80086A20)`([o
+/// + 0x300], _, _, _)`): from (0, 0, -1), its first colour `y (1, 1)` (two floats) and
+/// its second `(y, y, 255)`, where `y` is 255 times how far `x = 4 [o + 0x30C]` is past
+/// the integer below (for `x` below 0 `x - [0x800ADB54]`, towards 0).
+///
+/// QUIRK: the first colour's blue is the frame's word after them, `+0x38`: 255.
+unsafe fn pod_glow(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let (sp, o) = (g[SP], g[S1]);
+    f[12].set_fl(255.0);
+    f[2].set_fl(0.0);
+    f[4].set_fl(-1.0);
+    for (off, r) in [(0x3C, 12), (0x40, 12), (0x44, 12), (0x48, 2), (0x4C, 2), (0x50, 4)] {
+        sw(m, sp, off, u64::from(f[r].u32l()));
+    }
+    f[6].set_u32l(lw(m, o, 0x30C) as u32);
+    f[8].set_fl(4.0);
+    f[10].set_fl(0.0);
+    let x = f[6].fl() * f[8].fl();
+    let whole = if x < 0.0 {
+        f[16].set_u32l(lw(m, li(0x800A_DB54), 0) as u32);
+        f[18].set_fl(x - f[16].fl());
+        fpu::trunc_w_s(f[18].fl())
+    } else {
+        f[6].set_u32l(fpu::trunc_w_s(x));
+        f[6].u32l()
+    };
+    g[V0] = s32(whole);
+    f[8].set_u32l(whole);
+    sw(m, sp, 0x38, u64::from(f[12].u32l()));
+    f[4].set_u32l(f[12].u32l());
+    f[10].set_fl(fpu::cvt_s_w(whole, fpu::NEAREST));
+    f[0].set_fl(x - f[10].fl());
+    f[2].set_fl(f[0].fl() * f[12].fl());
+    for off in [0x30, 0x34, 0x40, 0x3C] {
+        sw(m, sp, off, u64::from(f[2].u32l()));
+    }
+    f[16].set_u32l(f[2].u32l());
+    f[18].set_u32l(f[2].u32l());
+    let light = lw(m, o, 0x300);
+    pod_call(m, ctx, imports::func_80086A20, &[light, addu(sp, 0x30), addu(sp, 0x3C), addu(sp, 0x48)]);
 }
 
 /// `func_8007AFE0(a0)`: empty, spills `a0` ([`spill_one`]).
@@ -52669,6 +61359,196 @@ pub unsafe extern "C" fn func_8007E0AC(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x18);
 }
 
+/// `func_8007E0EC(scene, _, track)` (**guess**: the moving things of a track or a
+/// menu loaded): the pods' records at `0x8011CA58` cleared (0xC8 bytes), `scene`
+/// kept in `[0x800A66D8]`, the two words before it 0, and the grid made if there
+/// is a mode `[0x800A5B5C]` ([`func_8007DA20`]). Then for the scenes 0 to 7 the
+/// scene's root ([`func_8007E0AC`], the answer; 0 for any other), its models
+/// ([`SCENE_MODELS`]), each into a place `k` of the lists of animations
+/// `0x8011C8F0` and nodes `0x8011C910`, and the triggers of `track`, if any
+/// ([`func_8007DED8`]). A model is one of
+/// - [`Thing::Moving`]: its animations are held ([`func_8007B744`]`(k)`), its node is
+///   hidden ([`func_800181BC`]) and is the root's next child;
+/// - [`Thing::Still`]: its node is also in the list `0x8011C930`, not drawn from the
+///   root; [`Thing::Sized`] too, at the size `[0x800ADC30]`;
+/// - [`Thing::Pair`]: likewise, but the first two children of its node are the
+///   nodes of the places `k + 1` and `k`.
+///
+/// QUIRK: the models aren't checked: without one the word at address 0 is
+/// taken.
+///
+/// Frame (`sp - 0x78`): `s0`, `s1`, `ra` at `+0x1C`..`+0x24`, restored; the answer
+/// at `+0x2C`, a matrix at `+0x30`; the arguments in their home slots. Leaves the
+/// scratch registers as the C does.
+///
+/// Domain: the callees'; the models loaded.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007E0EC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    const SAVED: [(i32, usize); 3] = [(0x24, RA), (0x20, S1), (0x1C, S0)];
+    g[SP] = addu(g[SP], (-0x78i64) as u64);
+    let sp = g[SP];
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    for (off, r) in [(0x78, A0), (0x7C, A1), (0x80, A2)] {
+        sw(m, sp, off, g[r]);
+    }
+    let (scene, track) = (lw(m, sp, 0x78), lw(m, sp, 0x80));
+    sw(m, sp, 0x2C, 0);
+    for off in (0..0xC8).step_by(4) {
+        sw(m, li(0x8011_CA58), off, 0);
+    }
+    (g[V0], g[V1]) = (li(0x8011_CB20), li(0x8011_CB20));
+    sw(m, li(0x800A_66D8), 0, scene);
+    sw(m, li(0x800A_66D4), 0, 0);
+    sw(m, li(0x800A_66D0), 0, 0);
+    (g[T6], g[T7]) = (scene, lw(m, li(0x800A_5B5C), 0));
+    if g[T7] != 0 {
+        call(imports::func_8007DA20, m, ctx);
+    }
+    ctx.gpr[T8] = scene;
+    // The C compares with each scene in turn, the scene in another register.
+    for (n, next) in [(1, Some(T2)), (2, Some(T0)), (3, Some(T1)), (4, Some(T5)), (5, Some(T1)), (6, Some(T8)), (7, Some(T5)), (0, None)] {
+        if n != 0 {
+            ctx.gpr[AT] = n;
+        }
+        // The list's address: from the scene 2 on set at once, else with the
+        // first thing kept.
+        if n == 2 {
+            ctx.gpr[S1] = li(0x8011_C910);
+        }
+        if n == scene {
+            call(imports::func_8007E0AC, m, ctx);
+            let root = ctx.gpr[V0];
+            sw(m, sp, 0x2C, root);
+            let (things, turn) = SCENE_MODELS[n as usize];
+            for &(k, model, thing) in things {
+                thing_loaded(m, ctx, k, model, thing);
+            }
+            ctx.gpr[turn] = track;
+            ctx.gpr[A0] = if n == 1 || track != 0 { track } else { ctx.gpr[A0] };
+            if track != 0 {
+                call(imports::func_8007DED8, m, ctx);
+            }
+        }
+        if let Some(r) = next {
+            ctx.gpr[r] = scene;
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[V0] = lw(m, sp, 0x2C);
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x78);
+}
+
+/// How a model comes into the scene of [`func_8007E0EC`], with the scratch
+/// registers the C has for it.
+#[derive(Clone, Copy)]
+enum Thing {
+    /// Registers: 3, the node, 4 times the root's children, one more; the
+    /// root's children counted through its address in `v1`.
+    Moving([usize; 4], bool),
+    Still(usize),
+    Sized(usize),
+    Pair,
+}
+
+/// The things `(k, model, _)` of the scenes 0 to 7 of [`func_8007E0EC`] and the
+/// register the track is tested in.
+const SCENE_MODELS: [(&[(u64, u64, Thing)], usize); 8] = [
+    (&[(0, 0xF7, Thing::Moving([T7, T8, T9, T0], false)), (1, 0xF6, Thing::Moving([T2, T3, T4, T5], false)), (2, 0x124, Thing::Still(T6))], T8),
+    (&[(0, 0xF9, Thing::Moving([T0, T1, T2, T3], true)), (1, 0xF6, Thing::Moving([T5, T6, T7, T8], true)), (2, 0xBF, Thing::Moving([T0, T1, T2, T3], true)), (3, 0xC0, Thing::Pair)], A0),
+    (&[(0, 0x97, Thing::Still(T3)), (1, 0x122, Thing::Moving([T6, T7, T8, T9], false))], A0),
+    (&[], A0),
+    (
+        &[
+            (0, 0x118, Thing::Moving([T3, T4, T5, T6], true)),
+            (1, 0x117, Thing::Moving([T8, T9, T0, T1], true)),
+            (3, 0x122, Thing::Moving([T3, T4, T5, T6], false)),
+            (2, 0x12D, Thing::Still(T7)),
+            (5, 0x127, Thing::Moving([T0, T1, T2, T3], false)),
+        ],
+        T4,
+    ),
+    (&[(0, 0x128, Thing::Still(T6)), (2, 0x12D, Thing::Sized(T8))], T0),
+    (&[(0, 0x123, Thing::Moving([T3, T4, T5, T6], false))], T7),
+    (&[(0, 0x125, Thing::Moving([T0, T1, T2, T3], false))], T4),
+];
+
+/// The `model` as the scene's thing `k` ([`func_8007E0EC`]).
+unsafe fn thing_loaded(m: &mut Mem, ctx: &mut RecompContext, k: u64, model: u64, thing: Thing) {
+    let sp = ctx.gpr[SP];
+    let own = addu(li(0x8011_C910), 4 * k);
+    let still = addu(li(0x8011_C930), 4 * k);
+    ctx.gpr[A0] = model;
+    call(imports::func_800305E8, m, ctx);
+    let head = ctx.gpr[V0];
+    (ctx.gpr[S0], ctx.gpr[A0]) = (head, head);
+    call(imports::func_80030964, m, ctx);
+    sw(m, addu(li(0x8011_C8F0), 4 * k), 0, ctx.gpr[V0]);
+    let base = li(0x8012_0000);
+    ctx.gpr[AT] = base;
+    match thing {
+        Thing::Moving([op, node, at, more], through) => {
+            ctx.gpr[A0] = k;
+            call(imports::func_8007B744, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A0] = lw(m, head, 0);
+            g[S1] = li(0x8011_C910);
+            sw(m, own, 0, g[A0]);
+            if g[A0] != 0 {
+                g[op] = 3;
+                sw(m, sp, 0x10, 3);
+                (g[A1], g[A2], g[A3]) = (2, (-4i64) as u64, 0x10);
+                call(imports::func_800181BC, m, ctx);
+            }
+            let g = &mut ctx.gpr;
+            let count = li(0x8011_C964);
+            if through {
+                g[V1] = li(0x8011_C950);
+            }
+            g[V0] = lw(m, count, 0);
+            (g[node], g[at], g[more]) = (lw(m, head, 0), sll(g[V0], 2), addu(g[V0], 1));
+            sw(m, addu(li(0x8011_C970), g[at]), 0, g[node]);
+            g[AT] = if through { addu(base, g[at]) } else { base };
+            sw(m, count, 0, g[more]);
+        }
+        Thing::Still(r) | Thing::Sized(r) => {
+            let node = lw(m, head, 0);
+            ctx.gpr[r] = node;
+            sw(m, own, 0, node);
+            sw(m, still, 0, node);
+            if let Thing::Sized(_) = thing {
+                let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+                f[0].set_u32l(lw(m, li(0x800A_DC30), 0) as u32);
+                let size = s32(f[0].u32l());
+                (g[A0], g[A1], g[A2], g[A3]) = (addu(sp, 0x30), size, size, size);
+                call(imports::func_80017520, m, ctx);
+                (ctx.gpr[A0], ctx.gpr[A1]) = (lw(m, own, 0), addu(sp, 0x30));
+                call(imports::func_80017BA8, m, ctx);
+            }
+        }
+        Thing::Pair => {
+            let g = &mut ctx.gpr;
+            for (off, [node, kids, kid]) in [(4, [T4, T5, T6]), (0, [T8, T9, T0])] {
+                g[node] = lw(m, head, 0);
+                g[kids] = lw(m, g[node], 0x18);
+                g[kid] = lw(m, g[kids], off);
+                let next = 4 - off;
+                sw(m, own, next, g[kid]);
+                sw(m, still, next, g[kid]);
+            }
+        }
+    }
+}
+
 /// `func_8007E988(o)` (**guess**: things that fall ahead of a pod): for each
 /// of eight, with the time left `T[i] = [0x800A66E0 + 4 i]` not above 0 (they
 /// are counted down elsewhere), a new one: `T[i] = 6 r + 2`; its place
@@ -53539,6 +62419,30 @@ unsafe fn camera_turn(m: &mut Mem, ctx: &mut RecompContext, out: u64, cam: i32, 
     }
 }
 
+/// `func_8007FD98(w, n, ids, next)`: [`func_8007F914`] with the same arguments
+/// (`n` a float).
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`, restored. Leaves `f12 = n` where the
+/// callee does.
+///
+/// Domain: the callee's.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8007FD98(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    f[12].set_u32l(g[A1] as u32);
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    g[A1] = s32(f[12].u32l());
+    call(imports::func_8007F914, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
+}
+
 /// `func_80080148(i)`: zeroes the ten words at `0x8011DCF8 + 40i` (two,
 /// then eight in the order `+4 +8 +C +0` per four) and the two floats at
 /// `0x80120408 + 8i` (0.0). The index is 32-bit (`multu` by 10, `sll`).
@@ -54284,6 +63188,103 @@ pub unsafe extern "C" fn func_80080A1C(rdram: *mut u8, ctx: *mut RecompContext) 
     g[RA] = lw(m, g[SP], 0x14);
     g[SP] = addu(g[SP], 0x20);
     g[V0] = g[V1];
+}
+
+/// `func_80080BEC(o, back)` (**guess**: where a pod is on the track, each
+/// frame; returns 1 when a lap is completed): its walker `w = o + 0xAC` goes
+/// along to it ([`func_80080498`]: `ahead`, `behind`), then what is kept of the
+/// place: the part before `[o + 0xF0]` and now `[o + 0xEC]` ([`func_80080408`]),
+/// `[o + 0xDC]` ([`func_80080350`]), `[o + 0xF8]` ([`func_8007F22C`]`(w, o + 0xF4)`),
+/// `[o + 0x100]` ([`func_8007F23C`]`(w, o + 0xFC)`); on another part `[o + 0x1EE4]` is
+/// 0. Then `way` = [`func_800807E0`]`(o)`, [`func_800808E0`]`(o)`, and the lap
+/// ([`func_80080A1C`]), checked if the pod went ahead or `way` is 1.
+///
+/// Going the wrong way: the halfword `[o + 0x10C]` counts the frames that went
+/// behind (0 after one that went ahead), the word `[o + 0x114]` the ones ahead
+/// since (up to 200; 0 again behind). The halfword `[o + 0x10E] = way`.
+///
+/// Frame (`sp - 0x38`): `s0` (`= o`), `ra` at `+0x18`, `+0x1C`, restored; `w` at
+/// `+0x20`, `way` at `+0x2C`, `behind` at `+0x30`, `ahead` at `+0x34`. Leaves the
+/// scratch registers as the C does.
+///
+/// Domain: the callees'.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80080BEC(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x38i64) as u64);
+    let sp = g[SP];
+    sw(m, sp, 0x1C, g[RA]);
+    sw(m, sp, 0x18, g[S0]);
+    let o = g[A0];
+    g[S0] = o;
+    (g[A2], g[A3]) = (addu(sp, 0x34), addu(sp, 0x30));
+    call(imports::func_80080498, m, ctx);
+    let walker = addu(o, 0xAC);
+    let part = lw(m, o, 0xEC);
+    sw(m, o, 0xF0, part);
+    sw(m, sp, 0x20, walker);
+    ctx.gpr[A0] = walker;
+    call(imports::func_80080408, m, ctx);
+    sw(m, o, 0xEC, ctx.gpr[V0]);
+    ctx.gpr[A0] = lw(m, sp, 0x20);
+    call(imports::func_80080350, m, ctx);
+    sw(m, o, 0xDC, u64::from(ctx.fpr[0].u32l()));
+    for (f, out, kept) in [(imports::func_8007F22C as crate::recomp::RecompFn, 0xF4, 0xF8), (imports::func_8007F23C, 0xFC, 0x100)] {
+        let g = &mut ctx.gpr;
+        (g[A0], g[A1]) = (lw(m, sp, 0x20), addu(o, out));
+        call(f, m, ctx);
+        sw(m, o, kept, ctx.gpr[V0]);
+    }
+    let g = &mut ctx.gpr;
+    (g[T7], g[T8]) = (lw(m, o, 0xEC), lw(m, o, 0xF0));
+    if g[T7] != g[T8] {
+        sw(m, o, 0x1EE4, 0);
+    }
+    g[A0] = o;
+    call(imports::func_800807E0, m, ctx);
+    sw(m, sp, 0x2C, ctx.gpr[V0]);
+    ctx.gpr[A0] = o;
+    call(imports::func_800808E0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A1] = u64::from(lw(m, sp, 0x34) != 0);
+    if g[A1] == 0 {
+        g[T0] = lw(m, sp, 0x2C) ^ 1;
+        g[A1] = u64::from(g[T0] == 0);
+    }
+    g[A0] = o;
+    call(imports::func_80080A1C, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T1] = lw(m, sp, 0x30);
+    g[V1] = g[V0];
+    if g[T1] != 0 {
+        g[T2] = lh(m, o, 0x10C);
+        sw(m, o, 0x114, 0);
+        g[T3] = addu(g[T2], 1);
+        sh(m, o, 0x10C, g[T3]);
+    }
+    g[T4] = lw(m, sp, 0x34);
+    if g[T4] != 0 {
+        sh(m, o, 0x10C, 0);
+        g[T5] = lw(m, sp, 0x30);
+        if g[T5] == 0 {
+            let since = lw(m, o, 0x114);
+            g[AT] = slt(since, 0xC8);
+            g[T6] = addu(since, 1);
+            if g[AT] != 0 {
+                sw(m, o, 0x114, g[T6]);
+            }
+        }
+    }
+    g[T7] = lw(m, sp, 0x2C);
+    sh(m, o, 0x10E, g[T7]);
+    g[V0] = g[V1];
+    g[RA] = lw(m, sp, 0x1C);
+    g[S0] = lw(m, sp, 0x18);
+    g[SP] = addu(sp, 0x38);
 }
 
 /// `func_80080D08(out)`: if the word `[0x800A6704] >= 0` (signed), copies
@@ -56080,6 +65081,125 @@ unsafe fn mesh_triangle(m: &mut Mem, ctx: &mut RecompContext) {
     call(imports::func_80083EFC, m, ctx);
 }
 
+/// `func_80084324(n, mat, corners, best, p, at, k)` (the nearest point of a
+/// shape's meshes, **guess**; the last three are stack arguments): for each child
+/// `c` of the node `n` (`[[n + 0x18] + 4i]`, `i < [n + 0x14]`): with `corners` 0
+/// the triangles of its display list ([`func_80084148`]`([c + 0x30], mat, best, p,
+/// at, k)`), else each of its `h[c + 0x3A]` corners (the halfwords x, y, z every
+/// 0x10 bytes from `[c + 0x34]`) through the matrix `mat`
+/// ([`func_80016CAC`](crate::math::func_80016CAC)): the squared distance to `p`
+/// ([`func_800153EC`](crate::math::func_800153EC)) below `[best]` goes there and the
+/// point to `at`.
+///
+/// Frame (`sp - 0x88`): `s0`..`s7`, `fp`, `ra` at `+0x20`..`+0x44`, restored; `4i` at
+/// `+0x50`, the point at `+0x5C`, the corner at `+0x68`. Leaves the scratch
+/// registers as the C does.
+///
+/// Domain: the callees'; `n`, its children and their corners in RDRAM; `[best]`
+/// not NaN.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80084324(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    const SAVED: [(i32, usize); 10] = [(0x44, RA), (0x40, FP), (0x3C, S7), (0x38, S6), (0x34, S5), (0x30, S4), (0x2C, S3), (0x28, S2), (0x24, S1), (0x20, S0)];
+    g[SP] = addu(g[SP], (-0x88i64) as u64);
+    let sp = g[SP];
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    sw(m, sp, 0x88, g[A0]);
+    sw(m, sp, 0x90, g[A2]);
+    let n = lw(m, sp, 0x88);
+    g[V1] = lw(m, n, 0x14);
+    (g[S5], g[FP], g[S7]) = (g[A3], g[A1], addu(sp, 0x68));
+    if g[V1] as i64 > 0 {
+        sw(m, sp, 0x50, 0);
+        (g[S6], g[S3], g[S2]) = (lw(m, sp, 0x98), addu(sp, 0x5C), lw(m, sp, 0x9C));
+        loop {
+            let g = &mut ctx.gpr;
+            g[T7] = n;
+            g[T9] = lw(m, sp, 0x50);
+            g[T1] = lw(m, sp, 0x90);
+            g[T8] = lw(m, n, 0x18);
+            (g[A1], g[A2]) = (g[FP], g[S5]);
+            g[T0] = addu(g[T8], g[T9]);
+            g[S4] = lw(m, g[T0], 0);
+            if g[T1] == 0 {
+                g[T8] = lw(m, sp, 0xA0);
+                (g[A0], g[A3]) = (lw(m, g[S4], 0x30), g[S6]);
+                sw(m, sp, 0x10, g[S2]);
+                sw(m, sp, 0x14, g[T8]);
+                call(imports::func_80084148, m, ctx);
+                ctx.gpr[T9] = n;
+            } else {
+                mesh_corners(m, ctx);
+                ctx.gpr[T7] = n;
+            }
+            let g = &mut ctx.gpr;
+            g[V1] = lw(m, n, 0x14);
+            g[V0] = sll(g[V1], 2);
+            g[T0] = lw(m, sp, 0x50);
+            g[T1] = addu(g[T0], 4);
+            g[AT] = slt(g[T1], g[V0]);
+            sw(m, sp, 0x50, g[T1]);
+            if g[AT] == 0 {
+                break;
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x88);
+}
+
+/// The corners of the child `s4` in [`func_80084324`].
+unsafe fn mesh_corners(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    g[T2] = lh(m, g[S4], 0x3A);
+    g[S0] = lw(m, g[S4], 0x34);
+    g[S1] = 0;
+    if g[T2] as i64 <= 0 {
+        return;
+    }
+    loop {
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        for (off, r, a, b) in [(0, T3, 4, 6), (2, T4, 8, 10), (4, T5, 16, 18)] {
+            g[r] = lh(m, g[S0], off);
+            f[a].set_u32l(g[r] as u32);
+            f[b].set_fl(fpu::cvt_s_w(f[a].u32l(), fpu::NEAREST));
+            sw(m, g[SP], 0x68 + 2 * off, u64::from(f[b].u32l()));
+        }
+        (g[A0], g[A1], g[A2]) = (g[S3], g[S7], g[FP]);
+        call(imports::func_80016CAC, m, ctx);
+        let g = &mut ctx.gpr;
+        (g[A0], g[A1]) = (g[S3], g[S6]);
+        call(imports::func_800153EC, m, ctx);
+        let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+        f[4].set_u32l(lw(m, g[S5], 0) as u32);
+        f[6].set_u32l(lw(m, g[SP], 0x5C) as u32);
+        if f[0].fl() < f[4].fl() {
+            sw(m, g[S2], 0, u64::from(f[6].u32l()));
+            for (off, r) in [(4, 8), (8, 10)] {
+                f[r].set_u32l(lw(m, g[SP], 0x5C + off) as u32);
+                sw(m, g[S2], off, u64::from(f[r].u32l()));
+            }
+            sw(m, g[S5], 0, u64::from(f[0].u32l()));
+        }
+        g[T6] = lh(m, g[S4], 0x3A);
+        g[S1] = addu(g[S1], 1);
+        g[S0] = addu(g[S0], 0x10);
+        g[AT] = slt(g[S1], g[T6]);
+        if g[AT] == 0 {
+            return;
+        }
+    }
+}
+
 /// `func_800844C8(n)` (**guess**: the last key below 20 of a node's weight
 /// list, the one [`func_800833B4`] writes): with `c` = the child count
 /// ([`func_80017DAC`]) and the floats `w[k] = [n + 0x1C + 4k]`, -1 in `v0`
@@ -56149,6 +65269,375 @@ pub unsafe extern "C" fn func_800844C8(rdram: *mut u8, ctx: *mut RecompContext) 
     g[RA] = lw(m, g[SP], 0x14);
     g[SP] = addu(g[SP], 0x18);
 }
+
+/// `func_800845A0(root, n, mat, seen, corners, best, p, at, k)` (the nearest point of
+/// the meshes in a node's tree, **guess**; the last five are stack arguments): from
+/// the node `n` down, with the matrix `mat` above it, the point nearest to `p` of the
+/// meshes below `root` ([`func_80084324`]`(_, matrix, corners, best, p, at, k)`):
+/// `seen` is nonzero there. Nothing for a node 0 or one with the flags `[n + 4]` 0
+/// ([`func_800182FC`]). By the node's type:
+/// - 0x3064: its meshes, if `seen`;
+/// - 0x5064: each child ([`func_800845A0`] itself);
+/// - 0xD064, 0xD065: each child, with the node's matrix ([`tree_matrix`]) before
+///   `mat`; meanwhile the node is on the stack `0x80120DA0` of `[0x800A6894] - 1`
+///   places, its height `[0x800A6898]` (nothing is kept while that is negative);
+/// - 0x5065: the child number `[n + 0x1C]`, all for -1, none for -2;
+/// - 0x5066: the child [`func_800844C8`] says, none for -1;
+/// - else (0xD066 too) nothing.
+///
+/// Frame (`sp - 0x110`): `s0`..`s7`, `fp`, `ra` at `+0x30`..`+0x54`, restored; the
+/// callees' arguments from `+0x10`; 4 times the number of children at `+0x60`, whether
+/// there is a matrix at `+0x68`; the node's matrix at `+0x78`, the one for the children
+/// at `+0xB8`; a count at `+0x108`; `root` and `seen` in their home slots. Leaves the
+/// scratch registers as the C does.
+///
+/// Domain: the callees'; the matrices not NaN; the tree in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800845A0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    const SAVED: [(i32, usize); 10] = [(0x54, RA), (0x30, S0), (0x34, S1), (0x38, S2), (0x3C, S3), (0x40, S4), (0x44, S5), (0x48, S6), (0x4C, S7), (0x50, FP)];
+    g[SP] = addu(g[SP], (-0x110i64) as u64);
+    let sp = g[SP];
+    for (off, r) in SAVED {
+        sw(m, sp, off, g[r]);
+    }
+    sw(m, sp, 0x110, g[A0]);
+    sw(m, sp, 0x11C, g[A3]);
+    (g[S7], g[S1]) = (g[A1], g[A2]);
+    if g[S7] != 0 {
+        tree(m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    for (off, r) in SAVED {
+        g[r] = lw(m, sp, off);
+    }
+    g[SP] = addu(sp, 0x110);
+}
+
+/// The node `s7` of [`func_800845A0`], with the matrix `s1`.
+unsafe fn tree(m: &mut Mem, ctx: &mut RecompContext) {
+    let (sp, n) = (ctx.gpr[SP], ctx.gpr[S7]);
+    let below = addu(sp, 0xB8);
+    pod_call(m, ctx, imports::func_800182FC, &[n, 2]);
+    if ctx.gpr[V0] == 0 {
+        return;
+    }
+    pod_call(m, ctx, imports::func_80017DA4, &[n]);
+    let g = &mut ctx.gpr;
+    let kind = g[V0];
+    (g[S0], g[FP]) = (kind, below);
+    g[T6] = lw(m, sp, 0x110);
+    if g[T6] == n {
+        g[T7] = 1;
+        sw(m, sp, 0x11C, 1);
+    }
+    let mat = g[S1];
+    pod_call(m, ctx, imports::func_800156DC, &[below, mat]);
+    let g = &mut ctx.gpr;
+    g[AT] = 0x3064;
+    g[T1] = lw(m, sp, 0x11C);
+    if kind == 0x3064 {
+        g[A2] = lw(m, sp, 0x120);
+        if g[T1] != 0 {
+            for (off, r, to) in [(0x128, S3, 0x10), (0x12C, S4, 0x14), (0x130, S5, 0x18)] {
+                g[r] = lw(m, sp, off);
+                sw(m, sp, to, g[r]);
+            }
+            let (corners, best) = (g[A2], lw(m, sp, 0x124));
+            pod_call(m, ctx, imports::func_80084324, &[n, below, corners, best]);
+        }
+        return;
+    }
+    g[T8] = kind & 0x8000;
+    g[AT] = match kind {
+        0x5064 => 0x5064,
+        0xD064 => 0xD065,
+        _ => 0xD066,
+    };
+    match kind {
+        0x5064 | 0xD064 | 0xD065 => tree_group(m, ctx),
+        0x5065 => {
+            pod_call(m, ctx, imports::func_80017DAC, &[n]);
+            let g = &mut ctx.gpr;
+            g[S6] = g[V0];
+            g[V1] = lw(m, n, 0x1C);
+            g[AT] = u64::MAX;
+            if g[V1] == (-2i64) as u64 {
+                return;
+            }
+            if g[V1] != u64::MAX {
+                g[T7] = lw(m, n, 0x18);
+                g[T8] = sll(g[V1], 2);
+                g[T9] = addu(g[T7], g[T8]);
+                let child = lw(m, g[T9], 0);
+                g[A1] = child;
+                if child != 0 {
+                    tree_args(m, ctx);
+                    tree_child(m, ctx, child);
+                }
+                return;
+            }
+            ctx.gpr[T0] = 0;
+            if (ctx.gpr[S6] as i64) <= 0 {
+                return;
+            }
+            tree_args(m, ctx);
+            ctx.gpr[S0] = 0;
+            loop {
+                let g = &mut ctx.gpr;
+                g[T5] = lw(m, n, 0x18);
+                g[T6] = addu(g[T5], g[S0]);
+                let child = lw(m, g[T6], 0);
+                (g[A0], g[A1], g[A2], g[A3]) = (lw(m, sp, 0x110), child, below, lw(m, sp, 0x11C));
+                if child != 0 {
+                    sw(m, sp, 0x108, g[T0]);
+                    tree_child(m, ctx, child);
+                    ctx.gpr[T0] = lw(m, sp, 0x108);
+                }
+                let g = &mut ctx.gpr;
+                g[T0] = addu(g[T0], 1);
+                g[S0] = addu(g[S0], 4);
+                if g[T0] == g[S6] {
+                    break;
+                }
+            }
+        }
+        0x5066 => {
+            pod_call(m, ctx, imports::func_800844C8, &[n]);
+            let g = &mut ctx.gpr;
+            g[AT] = u64::MAX;
+            if g[V0] != u64::MAX {
+                g[T2] = lw(m, n, 0x18);
+                g[T3] = sll(g[V0], 2);
+                g[T4] = addu(g[T2], g[T3]);
+                let child = lw(m, g[T4], 0);
+                g[A1] = child;
+                if child != 0 {
+                    tree_args(m, ctx);
+                    tree_child(m, ctx, child);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The five stack arguments of [`func_800845A0`] in `s1`..`s5`, where the C has them
+/// for its calls.
+unsafe fn tree_args(m: &mut Mem, ctx: &mut RecompContext) {
+    for (k, r) in (0..).zip([S1, S2, S3, S4, S5]) {
+        ctx.gpr[r] = lw(m, ctx.gpr[SP], 0x120 + 4 * k);
+    }
+}
+
+/// [`func_800845A0`] for a `child`, with the matrix `fp` and the arguments
+/// `s1`..`s5`.
+unsafe fn tree_child(m: &mut Mem, ctx: &mut RecompContext, child: u64) {
+    let sp = ctx.gpr[SP];
+    for (k, r) in (0..).zip([S1, S2, S3, S4, S5]) {
+        sw(m, sp, 0x10 + 4 * k, ctx.gpr[r]);
+    }
+    let (root, seen, mat) = (lw(m, sp, 0x110), lw(m, sp, 0x11C), ctx.gpr[FP]);
+    pod_call(m, ctx, imports::func_800845A0, &[root, child, mat, seen]);
+}
+
+/// The node `s7` of the type `s0` of [`func_800845A0`] with its children: with bit 15
+/// of the type (in `t8`) on the stack and its matrix before `s1`.
+unsafe fn tree_group(m: &mut Mem, ctx: &mut RecompContext) {
+    let height = li(0x800A_6898);
+    let (sp, n, moves) = (ctx.gpr[SP], ctx.gpr[S7], ctx.gpr[T8]);
+    sw(m, sp, 0x68, moves);
+    if moves != 0 {
+        let g = &mut ctx.gpr;
+        g[A3] = height;
+        let at = lw(m, height, 0);
+        g[T1] = li(0x800A_0000);
+        g[T4] = addu(at, 1);
+        if (at as i64) >= 0 {
+            g[T1] = lw(m, li(0x800A_6894), 0);
+            g[T3] = sll(at, 2);
+            g[T2] = addu(g[T1], u64::MAX);
+            if (at as i64) < g[T2] as i64 {
+                sw(m, addu(li(0x8012_0DA0), g[T3]), 0, n);
+            }
+            sw(m, height, 0, g[T4]);
+        }
+        tree_matrix(m, ctx);
+    }
+    pod_call(m, ctx, imports::func_80017DAC, &[n]);
+    ctx.gpr[S0] = 0;
+    if (ctx.gpr[V0] as i64) > 0 {
+        ctx.gpr[V0] = sll(ctx.gpr[V0], 2);
+        tree_args(m, ctx);
+        loop {
+            let g = &mut ctx.gpr;
+            g[T7] = lw(m, n, 0x18);
+            g[T8] = addu(g[T7], g[S0]);
+            let child = lw(m, g[T8], 0);
+            (g[A0], g[A1], g[A2], g[A3]) = (lw(m, sp, 0x110), child, g[FP], lw(m, sp, 0x11C));
+            if child != 0 {
+                sw(m, sp, 0x60, g[V0]);
+                tree_child(m, ctx, child);
+                ctx.gpr[V0] = lw(m, sp, 0x60);
+            }
+            let g = &mut ctx.gpr;
+            g[S0] = addu(g[S0], 4);
+            g[AT] = slt(g[S0], g[V0]);
+            if g[AT] == 0 {
+                break;
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[T9] = lw(m, sp, 0x68);
+    g[V0] = li(0x800A_0000);
+    if g[T9] != 0 {
+        g[V0] = lw(m, height, 0);
+        g[AT] = li(0x800A_0000);
+        g[T1] = addu(g[V0], u64::MAX);
+        if (g[V0] as i64) >= 0 {
+            sw(m, height, 0, g[T1]);
+        }
+    }
+}
+
+/// The matrix of the node `s7` of [`tree_group`] at `sp + 0x78`: its four rows of
+/// three floats at `n + 0x1C`; with bit 4 of the halfword `[n + 0xC]` turned about the
+/// point `c + 0x4C` instead of the origin. Then `fp` is that matrix before `s1`
+/// ([`func_80015724`](crate::math::func_80015724)).
+///
+/// QUIRK: `c` is the node itself only for the type 0xD065, else the frame's word
+/// `+0xFC` as it was.
+unsafe fn tree_matrix(m: &mut Mem, ctx: &mut RecompContext) {
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    let (sp, n) = (g[SP], g[S7]);
+    let own = addu(sp, 0x78);
+    let about = if g[S0] == 0xD065 { n } else { lw(m, sp, 0xFC) };
+    f[0].set_fl(0.0);
+    for row in 0..4 {
+        for k in 0..3 {
+            let v = lw(m, n, 0x1C + 0xC * row + 4 * k);
+            sw(m, own, 0x10 * row + 4 * k, v);
+        }
+    }
+    for (off, x) in [(0xC, 0.0f32), (0x1C, 0.0), (0x2C, 0.0), (0x3C, 1.0)] {
+        sw(m, own, off, u64::from(x.to_bits()));
+    }
+    g[T5] = lhu(m, n, 0xC);
+    g[T6] = g[T5] & 0x10;
+    if g[T6] != 0 {
+        let float = |m: &Mem, a: u64, off: i32| f32::from_bits(lw(m, a, off) as u32);
+        for k in [0, 4, 8] {
+            for row in 0..3 {
+                let x = float(m, own, 0x30 + k) + -float(m, about, 0x4C + 4 * row) * float(m, n, 0x1C + 0xC * row + k);
+                sw(m, own, 0x30 + k, u64::from(x.to_bits()));
+            }
+            let x = float(m, own, 0x30 + k) + float(m, about, 0x4C + k);
+            sw(m, own, 0x30 + k, u64::from(x.to_bits()));
+        }
+    }
+    g[V1] = if g[T6] != 0 { addu(n, 0x28) } else { addu(n, 0x1C) };
+    let (below, above) = (g[FP], g[S1]);
+    pod_call(m, ctx, imports::func_80015724, &[below, own, above]);
+}
+
+/// `func_80084A3C(n, root, p, places, way, place, normal)` (**guess**: where a point
+/// stands on the ground; the last three are stack arguments): the point nearest to
+/// the three floats `p` of the triangles below the node `n` ([`func_800845A0`]`(root, n, _,
+/// 0, 0, _, p, _, _)`, with the unit matrix) goes to `place`, its normal to `normal`, both
+/// in the coordinates of the mesh's node, and the nodes with matrices on the way
+/// down to it go to the list `way`, then a 0 ([`func_80083EFC`]). With nothing nearer than
+/// the float `[0x800ADD38]` (a squared distance) they are `p` itself and (0, 0, 1),
+/// and `way` is as it was.
+///
+/// Meanwhile `[0x80120D9C] = way`, the stack of nodes at `0x80120DA0` is empty
+/// (`[0x800A6898] = 0`) with room for `places`, at most 20 (`[0x800A6894]`), and the
+/// answer is at `0x80120D80`, `0x80120D90`.
+///
+/// QUIRK: only the upper bound of `places` is checked: with a negative one nothing is
+/// ever kept there.
+///
+/// Frame (`sp - 0x90`): `ra` at `+0x2C`, restored; the stack arguments at
+/// `+0x10`..`+0x20`; a normal at `+0x34`, a point at `+0x40`, the nearest distance at
+/// `+0x4C`, the matrix at `+0x50`; the arguments in their home slots (`places` as
+/// limited). Leaves the scratch registers as the C does.
+///
+/// Domain: the callee's.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80084A3C(rdram: *mut u8, ctx: *mut RecompContext) {
+    const NEAREST: u32 = 0x8012_0D80;
+    const NORMAL: u32 = 0x8012_0D90;
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    g[SP] = addu(g[SP], (-0x90i64) as u64);
+    let sp = g[SP];
+    g[T6] = lw(m, sp, 0xA0);
+    sw(m, li(0x800A_6898), 0, 0);
+    sw(m, li(0x8012_0D9C), 0, g[T6]);
+    for (off, r) in [(0x2C, RA), (0x90, A0), (0x94, A1), (0x98, A2), (0x9C, A3)] {
+        sw(m, sp, off, g[r]);
+    }
+    if (g[A3] as i64) > 0x14 {
+        g[T8] = 0x14;
+        sw(m, sp, 0x9C, 0x14);
+    }
+    g[T9] = lw(m, sp, 0x9C);
+    sw(m, li(0x800A_6894), 0, g[T9]);
+    g[T0] = lw(m, sp, 0x98);
+    // The answer, and the point and normal for the callee, to begin with.
+    for (k, r) in (0..).zip([4, 16, 18]) {
+        f[r].set_u32l(lw(m, g[T0], 4 * k) as u32);
+        sw(m, sp, 0x40 + 4 * k, u64::from(f[r].u32l()));
+    }
+    for (k, r) in (0..).zip([6, 8, 10]) {
+        f[r].set_fl(if k == 2 { 1.0 } else { 0.0 });
+        sw(m, sp, 0x34 + 4 * k, u64::from(f[r].u32l()));
+    }
+    (g[V0], g[V1]) = (li(NEAREST), li(NORMAL));
+    for (k, r) in (0..).zip([4, 16, 18]) {
+        sw(m, g[V0], 4 * k, u64::from(f[r].u32l()));
+    }
+    for (k, r) in (0..).zip([6, 8, 10]) {
+        sw(m, g[V1], 4 * k, u64::from(f[r].u32l()));
+    }
+    g[AT] = li(0x800B_0000);
+    f[4].set_u32l(lw(m, g[AT], -0x22C8) as u32);
+    sw(m, sp, 0x4C, u64::from(f[4].u32l()));
+    f[0].set_fl(0.0);
+    f[2].set_fl(1.0);
+    f[12].set_fl(0.0);
+    for k in 0..16 {
+        sw(m, sp, 0x50 + 4 * k, u64::from(if k % 5 == 0 { f[2].u32l() } else { 0 }));
+    }
+    (g[T1], g[T2], g[T3], g[T4]) = (addu(sp, 0x4C), g[T0], addu(sp, 0x40), addu(sp, 0x34));
+    for (off, v) in [(0x10, 0), (0x14, g[T1]), (0x18, g[T2]), (0x1C, g[T3]), (0x20, g[T4])] {
+        sw(m, sp, off, v);
+    }
+    let (root, n) = (lw(m, sp, 0x94), lw(m, sp, 0x90));
+    pod_call(m, ctx, imports::func_800845A0, &[root, n, addu(sp, 0x50), 0]);
+    let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
+    (g[V0], g[V1]) = (li(NEAREST), li(NORMAL));
+    (g[A0], g[A1]) = (lw(m, sp, 0xA4), lw(m, sp, 0xA8));
+    for (from, to, regs) in [(V0, A0, [16, 18, 6]), (V1, A1, [8, 10, 4])] {
+        for (k, r) in (0..).zip(regs) {
+            f[r].set_u32l(lw(m, g[from], 4 * k) as u32);
+            sw(m, g[to], 4 * k, u64::from(f[r].u32l()));
+        }
+    }
+    g[RA] = lw(m, sp, 0x2C);
+    g[SP] = addu(sp, 0x90);
+}
+
+/// The voice and the sound to follow: `[+0]` the sound's index (-1: none), `[+4]` its
+/// kind, `[+8]` the voice.
+const SAID_NEXT: u32 = 0x8009_ADE8;
 
 /// `func_80084BDC(out_p, out_d, path, p, d)` (a point and a direction
 /// through a path's matrix; `d` the stack argument `sp + 0x10`): `M` =

@@ -1,7 +1,8 @@
 //! A view at the end of its swing (func_800419B4), a menu's camera
 //! (func_800441E0) and figure (func_8004A5B4), the cameras at a scene's
-//! start (func_800865E8), a camera's view begun (func_80087080) and the
-//! nearest point of a mesh (func_80084148), game::misc. Recompiled C vs Rust
+//! start (func_800865E8), a camera's view begun (func_80087080), the
+//! nearest point of a mesh (func_80084148) and those over it: the ground
+//! under a point (func_80084324, func_800845A0, func_80084A3C), game::misc. Recompiled C vs Rust
 //! with the callees as C. The models replay the callees' C on a copy of the
 //! state in the same order with the same arguments (and the s registers the
 //! port holds), adding the functions' own loads and stores; whole RDRAM (and
@@ -638,20 +639,432 @@ fn func_80084148_order() {
     assert!(rf(&after, BEST) < 1.0e30);
 }
 
-/// Vertex numbers from 64 on: bytes from 0x80 on are unsigned.
-#[test]
-fn func_80084148_high() {
-    use Command::*;
-    let at = |v: [u32; 3]| v.map(|k| VERTICES[1] + 0x10 * k);
-    for (command, want) in [(One([64, 65, 66]), vec![at([64, 65, 66])]), (Two([67, 68, 69, 70, 71, 72]), vec![at([67, 68, 69]), at([70, 71, 72])])] {
-        let list = [Vertices(1), command];
-        let mut s = put_mesh(5, &list, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [0.0; 3], 1.0e30, 0, 2);
-        for a in (0..0x100).step_by(4) {
-            let v = word(&s, VERTICES[1] + a);
-            wr(&mut s, VERTICES[1] + 0x400 + a, v);
+// ---- func_80084324: the nearest point of a shape ----
+
+const SHAPE: u32 = 0x8030_5000;
+const CHILDREN: u32 = 0x8030_5100;
+const CHILD_LIST: u32 = 0x8030_5080;
+
+fn child(k: u32) -> u32 {
+    CHILDREN + 0x40 * k
+}
+
+#[derive(Clone, Debug)]
+struct Child {
+    list: Option<Vec<Command>>,
+    corners: usize,
+    count: i16,
+}
+
+fn a_child() -> BoxedStrategy<Child> {
+    (prop::option::weighted(0.9, prop::collection::vec(command(), 0..8)), 0usize..3, prop_oneof![1 => -2i16..1, 4 => 1i16..12]).prop_map(|(list, corners, count)| Child { list, corners, count }).boxed()
+}
+
+/// [`put_mesh`]'s vertices, matrix and point, with the shape's children.
+fn put_shape(seed: u64, children: &[Child], corners: u32, mat: [f32; 12], p: [f32; 3], best: f32, count: i32, first: usize) -> State {
+    let mut s = put_mesh(seed, &[], mat, p, best, count, first);
+    s.randomise_memory(seed ^ 0x4324, SHAPE, 0x300);
+    wr(&mut s, SHAPE + 0x14, children.len() as u32);
+    wr(&mut s, SHAPE + 0x18, CHILD_LIST);
+    for (k, c) in children.iter().enumerate() {
+        let k = k as u32;
+        let mut at = LIST + 0x100 * (k + 1);
+        wr(&mut s, CHILD_LIST + 4 * k, child(k));
+        wr(&mut s, child(k) + 0x30, if c.list.is_some() { at } else { 0 });
+        wr(&mut s, child(k) + 0x34, VERTICES[c.corners]);
+        wh(&mut s, child(k) + 0x3A, c.count as u16);
+        for c in c.list.iter().flatten() {
+            for v in words(c, seed as u32 & 0x00FF_FFFF) {
+                wr(&mut s, at, v);
+                at += 4;
+            }
         }
-        let (after, seen) = mesh_check(&s).unwrap();
-        assert_eq!(seen, want);
-        assert!(rf(&after, BEST) < 1.0e30);
+        wr(&mut s, at, 0xDF00_0000);
+    }
+    // What the frames of the mesh's walk and its inverse hold at first.
+    wr(&mut s, SP_AT - 0x88 - 0xA0 + 0x9C, VERTICES[first]);
+    for k in 0..16 {
+        wf(&mut s, SP_AT - 0x88 - 0x180 + 0x38 + 4 * k, k as f32);
+    }
+    for (r, v) in [(A0, SHAPE), (A1, MATRIX), (A2, corners), (A3, BEST)] {
+        s.ctx.gpr[r] = sext(v);
+    }
+    for (k, v) in [POINT, NEAR, NORMAL].into_iter().enumerate() {
+        wr(&mut s, SP_AT + 0x10 + 4 * k as u32, v);
+    }
+    s
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(768))]
+
+    /// Up to four children by their triangles or their corners.
+    #[test]
+    fn func_80084324(seed: u64, children in prop::collection::vec(a_child(), 0..5), corners in prop_oneof![1 => Just(0u32), 1 => any::<u32>()], part in prop::array::uniform9(-1.0f32..1.0), move_ in prop::array::uniform3(-100.0f32..100.0),
+                     p in prop::array::uniform3(-200.0f32..200.0), best in prop_oneof![1 => 0.0f32..1.0e5, 2 => Just(1.0e30f32)], count in 0i32..8, first in 0usize..3) {
+        let mat = std::array::from_fn(|k| if k < 9 { part[k] } else { move_[k - 9] });
+        let s = put_shape(seed, &children, corners, mat, p, best, count, first);
+        let after = run("func_80084324", misc::func_80084324, &s)?;
+        if corners != 0 {
+            // The nearest corner of all.
+            let mut want = (best, row(&s, NEAR));
+            for c in &children {
+                for i in 0..c.count.max(0) as u32 {
+                    let v = VERTICES[c.corners] + 0x10 * i;
+                    let h = |k: u32| f32::from((word(&s, v + 4 * (k / 2)) >> (16 * (1 - k % 2))) as i16);
+                    let q = [0, 1, 2].map(|j| h(0) * mat[j] + h(1) * mat[3 + j] + h(2) * mat[6 + j] + mat[9 + j]);
+                    let d = [0, 1, 2].map(|j| q[j] - p[j]).into_iter().map(|x| x * x).sum::<f32>();
+                    if d < want.0 {
+                        want = (d, q);
+                    }
+                }
+            }
+            prop_assert!((rf(&after, BEST) - want.0).abs() <= 1.0e-3 * want.0, "{:?} {}", want, rf(&after, BEST));
+            prop_assert!(want.0 < best || row(&after, NEAR) == want.1);
+        }
+    }
+}
+
+// ---- func_800845A0: the nearest point of a tree's meshes ----
+
+const TREE: u32 = 0x8031_0000;
+const PIVOT: u32 = 0x8030_4300;
+const HEIGHT: u32 = 0x800A_6898;
+const PLACES: u32 = 0x800A_6894;
+
+fn branch(k: usize) -> u32 {
+    TREE + 0x1000 * k as u32
+}
+
+#[derive(Clone, Debug)]
+struct Branch {
+    kind: u32,
+    /// The node before it that has it as a child.
+    under: usize,
+    /// A child 0 before it, and one after its own.
+    hole: bool,
+    shown: bool,
+    turned: bool,
+    /// Which children of a switch.
+    which: i32,
+    mat: [f32; 12],
+    about: [f32; 3],
+    /// The levels of a node of the type 0x5066.
+    levels: [f32; 8],
+    corners: Vec<(usize, i16)>,
+}
+
+fn a_branch() -> BoxedStrategy<Branch> {
+    (
+        prop_oneof![5 => Just(0x3064u32), 3 => Just(0x5064u32), 2 => Just(0x5065u32), 2 => Just(0x5066u32), 3 => Just(0xD064u32), 3 => Just(0xD065u32), 1 => Just(0xD066u32), 1 => 0u32..0x1_0000],
+        (any::<usize>(), prop::bool::weighted(0.2), prop::bool::weighted(0.9), any::<bool>(), prop_oneof![3 => Just(-1), 1 => Just(-2), 3 => 0i32..3]),
+        (prop::array::uniform12(-1.0f32..1.0), prop::array::uniform3(-60.0f32..60.0), prop::array::uniform3(-20.0f32..20.0)),
+        prop::array::uniform8(prop_oneof![1 => Just(-1.0f32), 4 => 0.0f32..19.0, 1 => 20.0f32..40.0]),
+        prop::collection::vec((0usize..3, -1i16..8), 0..3),
+    )
+        .prop_map(|(kind, (under, hole, shown, turned, which), (part, move_, about), levels, corners)| {
+            let mat = std::array::from_fn(|k| if k < 9 { part[k] } else { move_[k - 9] });
+            Branch { kind, under, hole, shown, turned, which, mat, about, levels, corners }
+        })
+        .boxed()
+}
+
+#[derive(Clone, Debug)]
+struct Tree {
+    seed: u64,
+    branches: Vec<Branch>,
+    /// The node whose meshes count (beyond the last: another).
+    root: usize,
+    seen: bool,
+    mat: [f32; 12],
+    p: [f32; 3],
+    best: f32,
+    height: i32,
+    places: i32,
+}
+
+/// The point (`w` 1) or direction (0) through the matrix.
+fn times(v: [f32; 3], m: &[f32; 12], w: f32) -> [f32; 3] {
+    [0, 1, 2].map(|j| v[0] * m[j] + v[1] * m[3 + j] + v[2] * m[6 + j] + w * m[9 + j])
+}
+
+/// `own`, then `above`.
+fn before(own: [f32; 12], above: &[f32; 12]) -> [f32; 12] {
+    let mut mat = [0.0; 12];
+    for r in 0..4 {
+        let v = times([own[3 * r], own[3 * r + 1], own[3 * r + 2]], above, if r == 3 { 1.0 } else { 0.0 });
+        mat[3 * r..3 * r + 3].copy_from_slice(&v);
+    }
+    mat
+}
+
+impl Tree {
+    /// The children of `k`, 0 for a hole.
+    fn children(&self, k: usize) -> Vec<Option<usize>> {
+        let mut v = vec![];
+        if self.branches[k].kind != 0x3064 {
+            for (i, b) in self.branches.iter().enumerate().skip(1) {
+                if self.parent(i) == k {
+                    if b.hole {
+                        v.push(None);
+                    }
+                    v.push(Some(i));
+                }
+            }
+            // One after them, too.
+            if self.branches[k].hole {
+                v.push(None);
+            }
+        }
+        v
+    }
+
+    fn parent(&self, i: usize) -> usize {
+        self.branches[i].under % i
+    }
+
+    /// Only the first node can turn about the frame's point.
+    fn turned(&self, k: usize) -> bool {
+        let b = &self.branches[k];
+        b.turned && (b.kind != 0xD064 || k == 0)
+    }
+
+    /// The matrix of the node `k`.
+    fn own(&self, k: usize) -> [f32; 12] {
+        let b = &self.branches[k];
+        let mut own = b.mat;
+        if self.turned(k) {
+            let to = times(b.about, &own, 0.0);
+            for j in 0..3 {
+                own[9 + j] += b.about[j] - to[j];
+            }
+        }
+        own
+    }
+
+    fn walk(&self, s: &State, k: usize, above: [f32; 12], seen: bool, best: &mut (f32, [f32; 3]), deep: usize, deepest: &mut usize) {
+        let b = &self.branches[k];
+        if !b.shown {
+            return;
+        }
+        let seen = seen || k == self.root;
+        let mut mat = above;
+        if b.kind == 0x3064 && seen {
+            for &(list, count) in &b.corners {
+                for i in 0..count.max(0) as u32 {
+                    let v = VERTICES[list] + 0x10 * i;
+                    let h = |k: u32| f32::from((word(s, v + 4 * (k / 2)) >> (16 * (1 - k % 2))) as i16);
+                    let q = times([h(0), h(1), h(2)], &mat, 1.0);
+                    let d = [0, 1, 2].map(|j| q[j] - self.p[j]).into_iter().map(|x| x * x).sum::<f32>();
+                    if d < best.0 {
+                        *best = (d, q);
+                    }
+                }
+            }
+        }
+        let children = self.children(k);
+        let level = b.levels.iter().skip(1).position(|&x| x == -1.0 || x >= 20.0).unwrap_or(7);
+        let children = match b.kind {
+            0x5064 => children,
+            0xD064 | 0xD065 => {
+                mat = before(self.own(k), &above);
+                *deepest = (*deepest).max(deep + 1);
+                children
+            }
+            0x5065 if b.which == -1 => children,
+            0x5065 if b.which >= 0 => children.get(b.which as usize).copied().into_iter().collect(),
+            0x5066 if b.levels[0] <= 20.0 => children.get(level).copied().into_iter().collect(),
+            _ => vec![],
+        };
+        let deep = deep + usize::from(b.kind & 0x8000 != 0);
+        for c in children.into_iter().flatten() {
+            self.walk(s, c, mat, seen, best, deep, deepest);
+        }
+    }
+}
+
+fn put_tree(t: &Tree) -> State {
+    let mut s = put_mesh(t.seed, &[], t.mat, t.p, t.best, t.height, 0);
+    wr(&mut s, PLACES, t.places as u32);
+    s.randomise_memory(t.seed ^ 0x45A0, 0x8012_0DA0, 0x40);
+    // The frame of the first node has the point to turn about.
+    wr(&mut s, SP_AT - 0x110 + 0xFC, PIVOT);
+    for (k, b) in t.branches.iter().enumerate() {
+        let n = branch(k);
+        s.randomise_memory(t.seed ^ k as u64, n, 0x60);
+        for i in 0..12 {
+            wf(&mut s, n + 0x1C + 4 * i, b.mat[i as usize]);
+        }
+        put3(&mut s, n + 0x4C, b.about);
+        if k == 0 {
+            put3(&mut s, if b.kind == 0xD064 { PIVOT + 0x4C } else { n + 0x4C }, b.about);
+        }
+        let turned = u16::from(t.turned(k)) << 4;
+        wh(&mut s, n + 0xC, t.seed as u16 & !0x10 | turned);
+        let children: Vec<u32> = if b.kind == 0x3064 {
+            for (i, &(list, count)) in (0..).zip(&b.corners) {
+                let c = n + 0x200 + 0x40 * i;
+                s.randomise_memory(t.seed ^ u64::from(c), c, 0x40);
+                wr(&mut s, c + 0x34, VERTICES[list]);
+                wh(&mut s, c + 0x3A, count as u16);
+            }
+            (0..b.corners.len() as u32).map(|i| n + 0x200 + 0x40 * i).collect()
+        } else {
+            t.children(k).into_iter().map(|c| c.map_or(0, branch)).collect()
+        };
+        for (a, v) in [(0, b.kind), (4, if b.shown { t.seed as u32 | 1 } else { 0 }), (0x14, children.len() as u32), (0x18, n + 0x100)] {
+            wr(&mut s, n + a, v);
+        }
+        for (i, c) in (0..).zip(children.iter().copied().chain([0; 4])) {
+            wr(&mut s, n + 0x100 + 4 * i, c);
+        }
+        if b.kind == 0x5065 {
+            wr(&mut s, n + 0x1C, b.which as u32);
+        }
+        if b.kind == 0x5066 {
+            for i in 0..8 {
+                wf(&mut s, n + 0x1C + 4 * i, b.levels[i as usize]);
+            }
+        }
+    }
+    let root = if t.root < t.branches.len() { branch(t.root) } else { PIVOT };
+    for (r, v) in [(A0, root), (A1, branch(0)), (A2, MATRIX), (A3, if t.seen { t.seed as u32 | 1 } else { 0 })] {
+        s.ctx.gpr[r] = sext(v);
+    }
+    for (k, v) in [t.seed as u32 | 2, BEST, POINT, NEAR, NORMAL].into_iter().enumerate() {
+        wr(&mut s, SP_AT + 0x10 + 4 * k as u32, v);
+    }
+    s
+}
+
+fn tree() -> BoxedStrategy<Tree> {
+    (
+        (any::<u64>(), prop::collection::vec(a_branch(), 1..9), prop_oneof![3 => Just(0usize), 2 => 0usize..9], prop::bool::weighted(0.2)),
+        (prop::array::uniform9(-1.0f32..1.0), prop::array::uniform3(-100.0f32..100.0), prop::array::uniform3(-200.0f32..200.0)),
+        (prop_oneof![1 => 0.0f32..1.0e5, 3 => Just(1.0e30f32)], prop_oneof![1 => -3i32..0, 4 => 0i32..4], 0i32..8),
+    )
+        .prop_map(|((seed, branches, root, seen), (part, move_, p), (best, height, places))| {
+            let mat = std::array::from_fn(|k| if k < 9 { part[k] } else { move_[k - 9] });
+            Tree { seed, branches, root, seen, mat, p, best, height, places }
+        })
+        .boxed()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(3072))]
+
+    /// Trees of up to eight nodes of all types, the nearest corner by hand.
+    #[test]
+    fn func_800845A0(t in tree()) {
+        let s = put_tree(&t);
+        let after = run("func_800845A0", misc::func_800845A0, &s)?;
+        let mut best = (t.best, row(&s, NEAR));
+        let mut deepest = 0;
+        t.walk(&s, 0, t.mat, t.seen, &mut best, 0, &mut deepest);
+        let got = rf(&after, BEST);
+        prop_assert!((got - best.0).abs() <= 1.0e-2 * best.0.max(1.0), "{:?} {}", best, got);
+        if best.0 >= t.best {
+            prop_assert_eq!(row(&after, NEAR), row(&s, NEAR));
+        }
+        // The stack is as high as before, its places used up to the last but one.
+        prop_assert_eq!(word(&after, HEIGHT), t.height as u32);
+        for k in 0..8 {
+            let kept = word(&after, 0x8012_0DA0 + 4 * k) != word(&s, 0x8012_0DA0 + 4 * k);
+            let used = t.height >= 0 && (t.height..t.height + deepest as i32).contains(&(k as i32)) && (k as i32) < t.places - 1;
+            prop_assert_eq!(kept, used, "{}", k);
+        }
+    }
+}
+
+// ---- func_80084A3C: where a point stands ----
+
+const PLACE_TO: u32 = 0x8030_4140;
+const NORMAL_TO: u32 = 0x8030_4150;
+const FARTHEST: u32 = 0x800A_DD38;
+
+/// The tree's meshes with display lists: their corners' vertices, one or two
+/// triangles for each of the corners.
+fn put_ground(t: &Tree, places: u32) -> State {
+    let mut s = put_tree(t);
+    for k in 0..t.branches.len() {
+        for (i, &(list, count)) in (0..).zip(&t.branches[k].corners) {
+            let (c, at) = (branch(k) + 0x200 + 0x40 * i, branch(k) + 0x300 + 0x80 * i);
+            wr(&mut s, c + 0x30, if count < 0 { 0 } else { at });
+            let pick = |n: u32| std::array::from_fn(|j| (t.seed.rotate_left(5 * (j as u32 + 3 * n) + k as u32) & 31) as u8);
+            let mut commands = vec![Command::Vertices(list)];
+            commands.extend((0..count.max(0) as u32).map(|n| if n % 3 == 2 {
+                let [a, b] = [pick(2 * n), pick(2 * n + 1)];
+                Command::Two([a[0], a[1], a[2], b[0], b[1], b[2]])
+            } else {
+                Command::One(pick(2 * n))
+            }));
+            let all = commands.iter().flat_map(|c| words(c, 0x12_3456)).chain([0xDF00_0000, 0]);
+            for (j, v) in (0..).zip(all) {
+                wr(&mut s, at + 4 * j, v);
+            }
+        }
+    }
+    s.randomise_memory(t.seed ^ 0x4A3C, 0x8012_0D80, 0x60);
+    s.randomise_memory(t.seed ^ 0x4A3D, KEPT, 0x80);
+    s.randomise_memory(t.seed ^ 0x4A3E, PLACE_TO, 0x20);
+    // The frame of the first node has the point to turn about.
+    wr(&mut s, SP_AT - 0x90 - 0x110 + 0xFC, PIVOT);
+    let root = if t.root < t.branches.len() { branch(t.root) } else { PIVOT };
+    for (r, v) in [(A0, branch(0)), (A1, root), (A2, POINT), (A3, places)] {
+        s.ctx.gpr[r] = sext(v);
+    }
+    for (k, v) in [KEPT, PLACE_TO, NORMAL_TO].into_iter().enumerate() {
+        wr(&mut s, SP_AT + 0x10 + 4 * k as u32, v);
+    }
+    s
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(3072))]
+
+    /// Trees as above, with room for any number of nodes on the way.
+    #[test]
+    fn func_80084A3C(t in tree(), places in prop_oneof![4 => 8u32..40, 2 => 0u32..5, 1 => any::<u32>()]) {
+        let s = put_ground(&t, places);
+        let after = run("func_80084A3C", misc::func_80084A3C, &s)?;
+        prop_assert_eq!((word(&after, HEIGHT), word(&after, PLACES)), (0, (places as i32).min(20) as u32));
+        let (place, normal) = (row(&after, PLACE_TO), row(&after, NORMAL_TO));
+        prop_assert_eq!([place, normal], [0x8012_0D80, 0x8012_0D90].map(|a| row(&after, a)));
+        // Nothing near.
+        let best = rf(&after, SP_AT - 0x90 + 0x4C);
+        if best == rf(&s, FARTHEST) {
+            prop_assert_eq!((place, normal), (t.p, [0.0, 0.0, 1.0]));
+            prop_assert_eq!(word(&after, KEPT), word(&s, KEPT));
+            return Ok(());
+        }
+        // Without room for them all the list has words that nothing wrote.
+        if (places as i32) <= 9 {
+            return Ok(());
+        }
+        // The nodes with matrices on the way down, then 0.
+        let way: Vec<u32> = (0..).map(|i| word(&after, KEPT + 4 * i)).take_while(|&n| n != 0).collect();
+        prop_assert!(way.len() <= 8);
+        let way: Vec<usize> = way.iter().map(|&n| ((n - TREE) / 0x1000) as usize).collect();
+        for (i, &k) in way.iter().enumerate() {
+            prop_assert!(matches!(t.branches[k].kind, 0xD064 | 0xD065));
+            let mut up = k;
+            while i > 0 && up != way[i - 1] {
+                prop_assert!(up > 0, "{:?}", way);
+                up = t.parent(up);
+            }
+        }
+        // The place is one in the last node's own coordinates: back through the
+        // matrices it is as far from the point as kept.
+        let mut mat = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        for &k in &way {
+            mat = before(t.own(k), &mat);
+        }
+        let m = |i: usize, j: usize| mat[3 * i + j];
+        let det = m(0, 0) * (m(1, 1) * m(2, 2) - m(1, 2) * m(2, 1)) - m(0, 1) * (m(1, 0) * m(2, 2) - m(1, 2) * m(2, 0)) + m(0, 2) * (m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0));
+        if det.abs() > 0.1 {
+            let q = times(place, &mat, 1.0);
+            let far = [0, 1, 2].map(|j| q[j] - t.p[j]).into_iter().map(|x| x * x).sum::<f32>();
+            prop_assert!((far - best).abs() <= 1.0e-2 * best.max(10.0), "{} {}", far, best);
+        }
     }
 }

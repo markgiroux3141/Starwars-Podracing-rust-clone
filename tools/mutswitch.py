@@ -197,7 +197,7 @@ env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(work, 'target'), CARGO_PROF
 def build(src):
     """The test executable, dropping mutants that don't compile."""
     bad = set()
-    for _ in range(6):
+    for _ in range(12):
         text, mutants = generate(src, bad)
         write(module, text)
         r = subprocess.run(['cargo', 'test', '-p', 'difftest', '--test', spec['test'], '--no-run', '--message-format=json'],
@@ -219,8 +219,10 @@ def build(src):
                         break
         if not new - bad:
             sys.exit(r.stderr[-6000:] + '\n'.join((x.get('message') or {}).get('rendered', '') or '' for x in msgs if x.get('reason') == 'compiler-message')[-6000:])
+        print(f'{len(new - bad)} do not compile: {sorted(new - bad)[:8]}', file=sys.stderr)
+        last = '\n'.join((x.get('message') or {}).get('rendered', '') or '' for x in msgs if x.get('reason') == 'compiler-message' and (x.get('message') or {}).get('level') == 'error')
         bad |= new
-    sys.exit('still not compiling')
+    sys.exit('still not compiling\n' + last[-3000:])
 
 
 def run(k, filters, limit):

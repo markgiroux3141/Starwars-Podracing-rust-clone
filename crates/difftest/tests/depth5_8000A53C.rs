@@ -339,3 +339,72 @@ fn func_80052A08_states() {
     let after = go(&Setup { state: 2, flags: 0x20, ..c });
     assert_eq!(seen(&after, 1), (FULL, 7, 100.0));
 }
+
+// ---- func_800530CC: a race's start ----
+
+const POD_TABLE: u32 = 0x8011_B1B8;
+const TABLE_AT: u32 = 0x8031_0000;
+const PODS: u32 = 0x8031_4000;
+const START_TIMES: [u32; 2] = [0x800A_CE64, 0x800A_CE68];
+const START_AT: u32 = 0x8009_B8C8;
+
+#[derive(Clone, Debug)]
+struct Start {
+    setup: Setup,
+    count: i32,
+    there: Vec<bool>,
+    flags: Vec<[u32; 2]>,
+    cameras: bool,
+}
+
+/// The pool of the cameras' elements, and what takes their messages.
+const CAMERA_POOL: u32 = 0x8030_3000;
+const TOLD: u32 = 0x8005_F31C;
+
+fn start() -> BoxedStrategy<Start> {
+    (setup(), prop_oneof![1 => -2i32..1, 5 => 1i32..13], prop::collection::vec(prop::bool::weighted(0.8), 12), prop::collection::vec(prop::array::uniform2(any::<u32>()), 12), any::<bool>()).prop_map(|(setup, count, there, flags, cameras)| Start { setup, count, there, flags, cameras }).boxed()
+}
+
+fn put_start(seed: u64, c: &Start) -> State {
+    let mut s = put_setup(seed, &c.setup);
+    s.randomise_memory(seed ^ 0x30CC, TABLE_AT, 0x88 * 13);
+    s.randomise_memory(seed ^ 0x30CD, RECORDS - 0x10, 0x40);
+    wr(&mut s, POD_TABLE, TABLE_AT);
+    for (k, (&there, f)) in c.there.iter().zip(&c.flags).enumerate() {
+        let k = k as u32;
+        wr(&mut s, TABLE_AT + 0x88 * k + 0x84, if there { PODS + 0x100 * k } else { 0 });
+        wr(&mut s, PODS + 0x100 * k + 0x60, f[0]);
+        wr(&mut s, PODS + 0x100 * k + 0x64, f[1]);
+    }
+    wr(&mut s, MENU + 0x1BC, c.count as u32);
+    let d = CAMERA_POOL + 0x40;
+    for (a, v) in [(0x800A_2170, CAMERA_POOL), (CAMERA_POOL, if c.cameras { d } else { 0 }), (CAMERA_POOL + 4, 0), (d, u32::from_be_bytes(*b"cMan")), (d + 8, 1), (d + 0xC, 0x68), (d + 0x10, d + 0x40), (d + 0x24, TOLD), (d + 0x40, u32::from_be_bytes(*b"cMan")), (d + 0x44, 0), (START_AT, 0)] {
+        wr(&mut s, a, v);
+    }
+    s
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(768))]
+
+    /// Any flags; up to twelve pods, some missing.
+    #[test]
+    fn func_800530CC(seed: u64, c in start()) {
+        let s = put_start(seed, &c);
+        let after = run("func_800530CC", misc::func_800530CC, &s)?;
+        let on = c.setup.flags & 0x20 != 0;
+        prop_assert_eq!(word(&after, MENU + 8), if on { c.setup.flags & !0xF0F } else { c.setup.flags & !0xF | 0xF00 });
+        prop_assert_eq!(word(&after, MENU + 0xC), if on { (-1.0f32).to_bits() } else { word(&s, START_TIMES[1]) });
+        prop_assert_eq!(word(&after, START_AT), word(&s, START_TIMES[0]));
+        // The camera is told (a bit of its element, and the message).
+        let e = CAMERA_POOL + 0x80;
+        prop_assert_eq!([word(&after, e + 0x14), word(&after, e + 0x18)], if c.cameras { [word(&s, e + 0x14) | 1, SP_AT - 0x40] } else { [word(&s, e + 0x14), word(&s, e + 0x18)] });
+        for (k, f) in c.flags.iter().enumerate() {
+            let a = PODS + 0x100 * k as u32;
+            let want = if c.there[k] && (k as i32) < c.count { [f[0] & !0xF | 1, f[1] & !0x1000] } else { *f };
+            prop_assert_eq!([word(&after, a + 0x60), word(&after, a + 0x64)], want);
+        }
+        // The picture's last colour is cleared.
+        prop_assert_eq!(word(&after, AFTER), if on { word(&s, AFTER) } else { 0 });
+    }
+}

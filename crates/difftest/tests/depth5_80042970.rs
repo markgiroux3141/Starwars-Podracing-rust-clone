@@ -976,3 +976,21 @@ fn func_8007F914_fork() {
     }
     assert_eq!((word(&after, TOTAL), word(&after, LAST)), (word(&s, TOTAL), 9));
 }
+
+// ---- func_8007FD98: the same by another name ----
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// func_8007F914's cases, the steps' high half anything.
+    #[test]
+    fn func_8007FD98(seed: u64, wk in chained(), ids in ids(), c in way()) {
+        let wk = Walk { speed: wk.speed.abs(), ..wk };
+        let mut s = put_parts(seed, &wk, &ids, &c);
+        prop_assume!(wk.idx[0] < N - 1);
+        let same = run("func_8007F914", misc::func_8007F914, &s)?;
+        s.ctx.gpr[A1] ^= seed << 32;
+        let after = run("func_8007FD98", misc::func_8007FD98, &s)?;
+        prop_assert_eq!(&same.rdram.as_words()[..(SP_AT as usize & 0x7F_FFFF) / 4 - 0x400], &after.rdram.as_words()[..(SP_AT as usize & 0x7F_FFFF) / 4 - 0x400]);
+    }
+}

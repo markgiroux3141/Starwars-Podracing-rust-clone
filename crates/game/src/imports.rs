@@ -41,6 +41,7 @@ recomp_imports! {
     func_8000787C, // volume word from a float
     func_80007A44, // slot +0x18 clear
     func_80007CE4, // handle lookup
+    func_80007D44,
     func_80007F5C, // handle length
     func_80008718, // special sound id
     func_80008750, // store byte 0x8009A324
@@ -49,10 +50,24 @@ recomp_imports! {
     func_80008B68, // sound request at least 1.0
     func_80008BC4, // a sound at a point with its own range
     func_80008C58, // sound at a point
+    func_80008F58,
+    func_80008F6C,
+    func_80009134,
+    func_800091B0,
+    func_80009278,
+    func_800092B0,
+    func_800092EC,
+    func_800093B0,
+    func_80009524,
+    func_8000953C,
+    func_8000955C,
+    func_80009704,
     func_80009744, // mode parameters
+    func_80009C0C, // the sounds along a track
     func_80009FA0, // draw a sprite record
     func_8000A330, // the listed sprites of a class drawn
     func_8000A44C, // record init
+    func_8000A4D8,
     func_8000A920, // record or global on/off
     func_8000AA04, // record +0/+2 halfwords
     func_8000AA78, // record +4/+6 halfwords
@@ -69,7 +84,9 @@ recomp_imports! {
     func_8000B02C, // entry +0xC/+0x10
     func_8000B1B0, // entry select
     func_8000B254, // a node's transform as a matrix
+    func_8000B318,
     func_8000B98C, // nearer selected entry's matrix
+    func_8000BB78,
     func_8000C5F0, // push current id
     func_8000C6C8, // float clamp-add
     func_8000C724, // int clamp-add
@@ -87,16 +104,27 @@ recomp_imports! {
     func_8000EEE0, // HUD record scaled and faded
     func_8000F0DC, // HUD marker fading by counter and centre distance, eight satellites
     func_8000F5A0, // depth probes
+    func_8000FCA4,
+    func_8000FCBC,
     func_8000FD74, // 2x8 table entry
     func_8000FE1C, // what is drawn reset
     func_8000FE78, // what is drawn reset
     func_8000FEAC, // marker word and triple
     func_8000FEF0, // what is drawn reset
     func_8000FF54, // light triple k
+    func_80010014,
     func_80010040, // what is drawn reset
     func_8001004C, // decode a handle
     func_800116E8, // listed records off
+    func_80011764,
+    func_80011778,
+    func_800117A4,
+    func_800117E4,
+    func_800117F0,
+    func_80011814,
+    func_80011824,
     func_80011838, // what is drawn reset
+    func_80011928,
     func_80011940, // comp_decompress
     func_80011CDC, // rom_read
     func_80011D60, // rom_read_small
@@ -167,6 +195,8 @@ recomp_imports! {
     func_80017BA8, // 4x4 to node transform
     func_80017C18, // node transform to 4x4
     func_80017C98, // node transform to 4x4 (same code)
+    func_80017D18, // a node's transform from six floats
+    func_80017D48, // a node's form
     func_80017D58, // node float k
     func_80017DA4, // node type word
     func_80017DAC, // [o + 0x14]
@@ -180,6 +210,7 @@ recomp_imports! {
     func_80017EF4, // [o]
     func_80017F20, // returns 4
     func_80017F28, // RECORDS_170 + 0x170 k
+    func_80017F64,
     func_80017FD0, // a node's world matrix
     func_80018114, // [o + 0x168] = v
     func_8001811C, // field by selector
@@ -188,8 +219,11 @@ recomp_imports! {
     func_80018324, // node header init
     func_800183A8, // [o + 4] (second)
     func_80018450, // empty (two arguments)
+    func_80018470,
+    func_80018480,
     func_8001F464, // bit 1 of [0x80113688]
     func_80028D60, // a camera turned to its target
+    func_80029494, // the boxes of an object's models
     func_80029A3C, // profile record reset
     func_80029C24, // part prices and affordability
     func_8002AFFC, // the menu's camera pointed at a place
@@ -202,26 +236,40 @@ recomp_imports! {
     func_8002F054, // [0x800A26F4]
     func_8002F060, // f0 = [0x800D7740]
     func_8002F144, // pause sound
+    func_8002F1CC,
     func_8002FAC4, // heap_set_cursor
     func_8002FAFC, // heap_cursor
     func_8002FC58, // heap_free
     func_8002FC80, // heap_check
+    func_8002FDF8,
+    func_8002FEE4,
     func_8002FF38, // sprite_load
+    func_80030154,
+    func_80030174,
+    func_80030274,
+    func_80030298,
     func_80030328, // texture_read
     func_800304AC, // texture_get
+    func_800305E8,
     func_80030964, // start a block's animations
+    func_80030A7C,
+    func_80030B90,
+    func_80030C08,
+    func_80030C98,
     func_800314DC, // channel set
     func_80031560, // channel start (self-call for all four)
     func_800315D8, // channel +0xC = 0 (self-call)
     func_80031640, // channel +8 = 0 (self-call)
     func_80031924, // stop channel
     func_800319F4, // start channel entry
+    func_80031AB0,
     func_80031BBC, // stop channel
     func_800320E0, // stats normalised
     func_800321F0, // stat update
     func_80032F2C, // stats from parts
     func_800334F4, // ease toward a clamped ratio
     func_80033590, // a point on a node pair
+    func_80033780, // a part turned and scaled in place
     func_80033878, // place a node pair
     func_80033B94, // object +0x114 or 0
     func_80033DD0, // ring of 256 x 32 bytes
@@ -298,6 +346,23 @@ recomp_imports! {
     func_8004110C, // save a pose
     func_80041214, // save a pose by [o+0x80]
     func_80041258, // a view's swing round its pod
+    func_800419B4,
+    func_800419EC,
+    func_80041D14,
+    func_80041F40,
+    func_80042970,
+    func_80042BB8,
+    func_80042EEC,
+    func_800454A8,
+    func_80045588,
+    func_80045634,
+    func_80045694,
+    func_80045C88,
+    func_80045DA0,
+    func_80045E80,
+    func_80045F60,
+    func_80046670,
+    func_80048F74, // a group's objects ordered for drawing
     func_8004E034, // cosine ease
     func_8004E488, // mask bits set/clear
     func_8004FE30, // choose slot
@@ -306,13 +371,21 @@ recomp_imports! {
     func_80051994, // swap two player table words
     func_800519C0, // racer stats with a part changed
     func_80051FF4, // first zero of four words
+    func_800520C8, // the player with a record
     func_80052134, // progress figure
     func_800521C0, // progress figure
+    func_80052A08,
     func_80053220, // menu buttons pressed
+    func_8005D10C,
+    func_8005D310,
+    func_8005D324,
     func_8005EEFC, // root
     func_80060C6C, // show or hide a node by flag bit 2
+    func_80062EC8,
+    func_80064A48, // a child node's position
     func_80064A88, // the row's way there stepped
     func_80064E90, // hide and free
+    func_80065804,
     func_80065810, // start a Smok element
     func_80065C50, // set position
     func_80065C74, // set vector
@@ -321,22 +394,43 @@ recomp_imports! {
     func_80065CD0, // two angles
     func_80065E54, // pitch and roll toward the ground (guess)
     func_80067718, // engine flame (guess)
+    func_8006C6D0,
+    func_8006D0C0, // whether a way is too far
+    func_8006D150,
+    func_8006D9DC,
     func_8006DB1C, // engine pitch with a gear (guess)
     func_80071820, // charge a meter
+    func_80073470,
     func_800735BC, // run object list
     func_80073640, // stop object list
     func_800736AC, // any object of a list stopped or finished
+    func_80073714,
+    func_80073834,
     func_800738D4, // a part stretched between two points
     func_80073C58, // float clamp
+    func_80073CD0,
+    func_80074474,
+    func_800745AC, // a pod's air brakes and flaps
+    func_800747E4, // a pod's part and engine spinning
+    func_80074B08,
+    func_80074CDC,
     func_8007531C, // material collect (self)
     func_80075490, // material hand-out (self)
     func_800755FC, // share materials
     func_80075648, // a flash at a pod part
+    func_80075940,
     func_80075A3C, // a point pushed out of a slab between two planes
+    func_80075BA8,
     func_80075FC4, // a beam between two pods' points
+    func_80076180, // the fire of a pod's engines
+    func_80076B34,
+    func_80077054,
     func_80077C94, // a pod's puff of dust
+    func_800784F8,
     func_80079714, // a value that follows a target
+    func_80079824,
     func_8007B34C, // start a Toss element
+    func_8007B41C,
     func_8007B430, // first textured material (self)
     func_8007B544, // set a tree's animations (self)
     func_8007B6CC, // object list: bit 28 set, restarted
@@ -351,18 +445,26 @@ recomp_imports! {
     func_8007C4C8, // Trig element of an object
     func_8007D310, // transform node listed
     func_8007D3CC, // set up the track's triggers by kind (guess)
+    func_8007DA20,
     func_8007DBA4, // grid cell mask of a box
     func_8007DED8, // set up a node tree's triggers and grid masks (guess)
+    func_8007E0AC,
+    func_8007E0EC,
     func_8007EE40, // getter [0x800A6700]
     func_8007EE4C, // a walker made on a spline
     func_8007EE98, // a walker set to a segment
     func_8007F22C, // a cleared output
     func_8007F23C, // a cleared output
     func_8007F24C, // a walker moved to a point
+    func_8007F914,
     func_80080350, // zero
     func_8008035C, // spline walker value
     func_80080408, // the track's part at a walker
     func_80080498, // a pod's walker moved to the pod
+    func_800807E0,
+    func_800808E0,
+    func_80080A1C,
+    func_80080D08, // the kept frame of the spline's end
     func_800811DC, // 64-bit tick count
     func_80081530, // n bytes equal
     func_80081700, // 1 - r / (r + a)
@@ -388,6 +490,10 @@ recomp_imports! {
     func_800834F0, // tube geometry under a node tree (self-recursive)
     func_80083D80, // first box in world space (self)
     func_80083EFC, // the nearest point of a triangle
+    func_80084148,
+    func_80084324,
+    func_800844C8,
+    func_800845A0,
     func_80085F78, // camera record +0x154
     func_80085FB0, // perspective matrix (guess)
     func_80086178, // viewport from a rectangle
@@ -401,6 +507,7 @@ recomp_imports! {
     func_80086B8C, // a light's second light from floats
     func_80086CC8, // three halfwords at 0x801488B8
     func_80086EB4, // a camera's commands
+    func_80087754,
     func_80087814, // queue a screen rectangle
     func_80087E80, // osRecvMesg (difftest::mq double)
     func_80087FC0, // alHeapDBAlloc
@@ -409,6 +516,7 @@ recomp_imports! {
     func_800880E0, // osCreateMesgQueue
     func_800883E0, // osAiGetLength (a double)
     func_80089290, // bank patching
+    func_80089384,
     func_800894D0, // sound player record allocate
     func_8008A360, // osViSwapBuffer
     func_8008A750, // cosf

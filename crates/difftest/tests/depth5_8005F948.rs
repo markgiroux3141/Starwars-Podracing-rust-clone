@@ -760,3 +760,128 @@ fn func_800807E0_ways() {
     // No segment: the walker stays, the part there is taken.
     assert_eq!(go(b, a, 0, Part { segment: 0, ..good }), (1, 0x1000 + 45, 4));
 }
+
+// ---- func_80080BEC: a pod's place on the track, each frame ----
+
+const PROGRESS: u32 = 0x8012_0408;
+const TIME: u32 = 0x8012_0BF0;
+/// Not negative: every part counts for the lap.
+const LAPS: u32 = 0x800A_6704;
+
+#[derive(Clone, Debug)]
+struct Place {
+    now: u32,
+    kept: u32,
+    flags: [u32; 2],
+    i: u32,
+    near: [f32; 3],
+    moved: [f32; 3],
+    /// `+0xE0`, `+0xE4`, `+0xE8`; the timer.
+    progress: [f32; 3],
+    timer: f32,
+    behind: i16,
+    ahead: i32,
+    laps: u32,
+    dt: f64,
+    pairs: Vec<[f32; 2]>,
+}
+
+fn place() -> BoxedStrategy<Place> {
+    let at = || prop_oneof![9 => (0u32..8).prop_map(part_at), 1 => Just(0u32)];
+    let share = || prop_oneof![1 => Just(0.0f32), 1 => 0.95f32..1.0, 1 => 0.0f32..0.05, 3 => 0.0f32..1.0];
+    (
+        (at(), at(), prop::array::uniform2(any::<u32>()), prop::bool::weighted(0.5)),
+        (0u32..N, prop::array::uniform3(-3.0f32..3.0), prop::array::uniform3(-9.0f32..9.0)),
+        (prop::array::uniform3(share()), 0.0f32..20.0, any::<i16>(), prop_oneof![2 => 0i32..12, 1 => 190i32..205, 1 => any::<i32>()]),
+        (prop_oneof![1 => Just(0u32), 1 => Just(u32::MAX)], 0.0f64..0.05, prop::collection::vec((share(), 0.0f32..0.2).prop_map(|(a, b)| [a, b]), 24)),
+    )
+        .prop_map(|((now, kept, flags, on), (i, near, moved), (progress, timer, behind, ahead), (laps, dt, pairs))| Place {
+            now,
+            kept,
+            flags: [flags[0], if on { flags[1] & !(1 << 29) } else { flags[1] | 1 << 29 }],
+            i,
+            near,
+            moved,
+            progress,
+            timer,
+            behind,
+            ahead,
+            laps,
+            dt,
+            pairs,
+        })
+        .boxed()
+}
+
+fn put_place(s: &mut State, seed: u64, c: &Place) {
+    let q = row(s, pt(c.i) + 0x10);
+    let p = [0, 1, 2].map(|k| q[k] + c.near[k]);
+    put_pod(s, seed, c.now, c.kept, c.flags[1], p, [0, 1, 2].map(|k| p[k] - c.moved[k]));
+    wr(s, POD + 0x60, c.flags[0]);
+    put3(s, POD + 0xE0, c.progress);
+    wf(s, POD + 0x110, c.timer);
+    wh(s, POD + 0x10C, c.behind as u16);
+    wr(s, POD + 0x114, c.ahead as u32);
+    wr(s, POD + 0x1EE4, seed as u32 | 1);
+    wr(s, LAPS, c.laps);
+    s.rdram.mem().write_f64(TIME, c.dt);
+    for (i, p) in c.pairs.iter().enumerate() {
+        wf(s, PROGRESS + 8 * i as u32, p[0]);
+        wf(s, PROGRESS + 8 * i as u32 + 4, p[1]);
+    }
+}
+
+fn place_check(s: &State) -> Result<State, TestCaseError> {
+    let after = run("func_80080BEC", misc::func_80080BEC, s)?;
+    let old = |a: u32| word(s, POD + a);
+    let new = |a: u32| word(&after, POD + a);
+    // The way it went, by what the function's frame holds.
+    let [way, behind, ahead] = [0x2C, 0x30, 0x34].map(|k| word(&after, SP_AT - 0x38 + k));
+    prop_assert_eq!(low_half(&after, POD + 0x10E), way as i16);
+    let count = low_half(s, POD + 0x10C);
+    prop_assert_eq!(low_half(&after, POD + 0x10C), if ahead != 0 { 0 } else { count.wrapping_add(i16::from(behind != 0)) });
+    let since = old(0x114) as i32;
+    prop_assert_eq!(new(0x114) as i32, if behind != 0 { 0 } else if ahead != 0 && since < 200 { since + 1 } else { since });
+    prop_assert!(after.ctx.gpr[V0] <= 1);
+    Ok(after)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    /// Chains, the pod near one of the points, any parts, counts and
+    /// progress.
+    #[test]
+    fn func_80080BEC(seed: u64, mut wk in chained(), ids in ids(), fork in prop_oneof![2 => Just(0u32), 1 => 1u32..8], parts in prop::collection::vec(part(), 8), table in table(), c in place(), steps in steps()) {
+        wk.speed *= 0.1;
+        let mut s = placed(seed, &wk, &ids, fork);
+        put_steps(&mut s, steps);
+        put_parts(&mut s, seed, &parts);
+        put_table(&mut s, &table);
+        put_place(&mut s, seed, &c);
+        place_check(&s)?;
+    }
+}
+
+/// On the straight track from point 4 to 7, back to 2, and staying; the parts
+/// there and the one before kept, the lap by the progress.
+#[test]
+fn func_80080BEC_along() {
+    let base = Place { now: 0, kept: 0, flags: [0; 2], i: 7, near: [0.0; 3], moved: [1.0, 0.0, 0.0], progress: [0.5; 3], timer: 0.0, behind: 3, ahead: 5, laps: 0, dt: 0.5, pairs: vec![[0.5, 0.0]; 24] };
+    let go = |c: &Place| {
+        let mut s = placed(3, &straight(), &vec![[0; 8]; N as usize], 0);
+        put_table(&mut s, &(0..2 * BEFORE).map(|k| 0x1000 + k - BEFORE).collect::<Vec<_>>());
+        put_place(&mut s, 3, c);
+        put_steps(&mut s, Some(0.125));
+        let after = place_check(&s).unwrap();
+        let v = |a: u32| word(&after, POD + a);
+        ((v(0xF0), v(0xEC)), low_half(&after, POD + 0x10C), v(0x114), v(0x1EE4), after.ctx.gpr[V0])
+    };
+    assert_eq!(go(&Place { kept: 0x1000, ..base.clone() }), ((0x1000, 0x1000 + 70), 0, 6, 0, 0));
+    assert_eq!(go(&Place { kept: 0x1000 + 70, ahead: 200, ..base.clone() }), ((0x1000 + 70, 0x1000 + 70), 0, 200, 3, 0));
+    let back = go(&Place { i: 2, ..base.clone() });
+    assert_eq!((back.1, back.2), (4, 0));
+    // Over the line with the last progress near the end: a lap.
+    let lap = |pairs: [f32; 2]| go(&Place { progress: [1.0, 1.0, 0.9999], pairs: vec![pairs; 24], ..base.clone() }).4;
+    assert_eq!([lap([1.0, 0.0]), lap([0.6, 0.0])], [1, 0]);
+}

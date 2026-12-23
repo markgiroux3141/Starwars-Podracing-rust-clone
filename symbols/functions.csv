@@ -92,7 +92,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80007A80,func_80007A80,ours,3,,recomp,,,
 0x80007B10,func_80007B10,ours,7,,recomp,,,
 0x80007CE4,func_80007CE4,ours,0,,rust_verified,unit_diff,high,"handle: bit15 clear -> [0x800AFA54]; k = byte 3: 0/1 -> [0x8009A32C + 4*byte2], else [0x8009A388 + 4*k]; QUIRK: unbounded indices (game::misc)"
-0x80007D44,func_80007D44,ours,17,,recomp,,,
+0x80007D44,func_80007D44,ours,17,,rust_verified,unit_diff,high,a bank of sounds loaded once (guess) (game::misc)
 0x80007E80,func_80007E80,ours,15,,recomp,,,"only caller heap_set_level. For each nonzero word in 0x8009A32C..A388 and A388..A3A8: func_80007A80, func_80007A44, zero it; if any: [0x800B05B0] = 0 and func_80008F28 until another thread raises it to 5"
 0x80007F5C,func_80007F5C,ours,1,,rust_verified,unit_diff,high,"a handle's length: f32(n) * K through the object func_80007CE4 finds, 0.0 if none (game::misc)"
 0x80007FC8,func_80007FC8,ours,1,,rust_verified,unit_diff,high,"sound player record (alSndpAllocate) for a handle's sound, or -1 (game::misc)"
@@ -119,13 +119,13 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800091B0,func_800091B0,ours,2,,rust_verified,unit_diff,high,a sound's timing by kind (game::misc)
 0x80009278,func_80009278,ours,0,,rust_verified,unit_diff,high,push to the 3-entry recent list 0x8009ADF4; QUIRK unbounded slot (game::misc)
 0x800092B0,func_800092B0,ours,0,,rust_verified,unit_diff,high,1 if a0 is in the recent list (game::misc)
-0x800092EC,func_800092EC,ours,18,,recomp,,,
-0x800093B0,func_800093B0,ours,19,,recomp,,,
+0x800092EC,func_800092EC,ours,18,,rust_verified,unit_diff,high,a voice says something (guess) (game::misc)
+0x800093B0,func_800093B0,ours,19,,rust_verified,unit_diff,high,a voice says one of five things (guess) (game::misc)
 0x80009524,func_80009524,ours,0,,rust_verified,unit_diff,high,FLAG_WORDS[k] & bits; QUIRK unbounded k (game::misc)
 0x8000953C,func_8000953C,ours,0,,rust_verified,unit_diff,high,FLAG_WORDS[k] |= bits (game::misc)
 0x8000955C,func_8000955C,ours,0,,rust_verified,unit_diff,high,FLAG_WORDS[k] &= ~bits (game::misc)
-0x80009580,func_80009580,ours,19,,recomp,,,
-0x80009704,func_80009704,ours,19,,recomp,,,
+0x80009580,func_80009580,ours,19,,rust_verified,unit_diff,high,"the voices, each frame (guess) (game::misc)"
+0x80009704,func_80009704,ours,19,,rust_verified,unit_diff,high,a voice says something and another answers (guess) (game::misc)
 0x80009744,func_80009744,ours,1,,rust_verified,unit_diff,high,mode 0..3 parameters at 0x8009AEE0.. (T[k%5] or 0x8F without a Test pool; -2.0) (game::misc)
 0x80009820,func_80009820,ours,3,,rust_verified,unit_diff,high,"per-frame music and ambience step: fade, delay, id-0x22 restart, modes 1-3 (game::misc)"
 0x80009B8C,func_80009B8C,ours,1,,rust_verified,unit_diff,high,"parameter T[k%12] and a float, unless a Test pool and func_80051FF4() == 0 (game::misc)"
@@ -163,7 +163,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8000B318,func_8000B318,ours,5,,rust_verified,unit_diff,high,a step of the camera's travel (guess) (game::misc)
 0x8000B98C,func_8000B98C,ours,1,,rust_verified,unit_diff,high,"the nearer selected entry's matrix (records 1 and 2), identity if none; QUIRK only r2 selected gives identity (game::misc)"
 0x8000BB78,func_8000BB78,ours,1,,rust_verified,unit_diff,high,1 if one of the 4 records has bit 0 and [r+4] == o (game::misc)
-0x8000BC10,func_8000BC10,ours,6,,recomp,,,
+0x8000BC10,func_8000BC10,ours,6,,rust_verified,unit_diff,high,"the cameras' places, each frame (guess) (game::misc)"
 0x8000C530,func_8000C530,ours,0,,rust_verified,unit_diff,high,empty (game::misc)
 0x8000C540,func_8000C540,ours,8,,recomp,,,
 0x8000C5F0,func_8000C5F0,ours,0,,rust_verified,unit_diff,high,"push current id (0x8009B800) saving its word; QUIRK unbounded, ids >= 3 alias (game::misc)"
@@ -348,7 +348,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80018450,func_80018450,ours,0,,rust_verified,unit_diff,high,empty; spills a0 a1 (game::misc)
 0x80018460,func_80018460,ours,0,,rust_verified,unit_diff,high,empty (game::misc)
 0x80018470,func_80018470,ours,0,,rust_verified,unit_diff,high,[0x800A21AC] = 5 (game::misc)
-0x80018480,func_80018480,ours,5,,recomp,,,
+0x80018480,func_80018480,ours,5,,rust_verified,unit_diff,high,a pod shown whole from its parts (guess) (game::misc)
 0x80019B80,func_80019B80,ours,20,,recomp,,,
 0x80019BB4,func_80019BB4,ours,25,,recomp,,,
 0x8001A408,func_8001A408,ours,24,,recomp,,,
@@ -360,7 +360,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8001DDA8,func_8001DDA8,ours,25,,recomp,,,
 0x8001E6C0,func_8001E6C0,ours,22,,recomp,,,
 0x8001F464,func_8001F464,ours,0,save,rust_verified,unit_diff,high,bit 1 of [0x80113688] (game::save)
-0x8001F48C,func_8001F48C,ours,20,,recomp,,,
+0x8001F48C,func_8001F48C,ours,20,,rust_verified,unit_diff,high,a menu's keeper speaks up (guess) (game::misc)
 0x8001F5AC,func_8001F5AC,ours,26,,recomp,,,
 0x80020030,func_80020030,ours,26,,recomp,,,
 0x80021294,func_80021294,ours,25,,recomp,,,
@@ -374,21 +374,21 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80025148,func_80025148,ours,25,,recomp,,,
 0x80026644,func_80026644,ours,25,,recomp,,,
 0x80026B3C,func_80026B3C,ours,23,,recomp,,,
-0x80027150,func_80027150,ours,20,,recomp,,,
-0x80027A0C,func_80027A0C,ours,6,,recomp,,,
+0x80027150,func_80027150,ours,20,,rust_verified,unit_diff,high,the winners on the podium (guess) (game::misc)
+0x80027A0C,func_80027A0C,ours,6,,rust_verified,unit_diff,high,a pod flying past the camera in a menu (guess) (game::misc)
 0x80027D24,func_80027D24,ours,22,,recomp,,,
 0x80028070,func_80028070,ours,1,,rust_verified,unit_diff,high,"reset every profile record (12 working, 4 saved) (game::save)"
 0x800280D8,func_800280D8,ours,22,,recomp,,,
 0x800281F0,func_800281F0,ours,0,save,rust_verified,unit_diff,high,racer list at 0x800D6CD8 from the profile's unlock mask | 0x22E01; count to 0x8011A26C (game::save)
 0x80028320,func_80028320,ours,25,,recomp,,,
-0x80028498,func_80028498,ours,5,,recomp,,,
+0x80028498,func_80028498,ours,5,,rust_verified,unit_diff,high,the menu's figures lining up (guess) (game::misc)
 0x80028D60,func_80028D60,ours,4,,rust_verified,unit_diff,high,"a camera turned to its target (guess): heading and pitch from the direction, position kept (game::misc)"
 0x80028E78,func_80028E78,ours,25,,recomp,,,
 0x800290A4,func_800290A4,ours,1,,rust_verified,unit_diff,high,"fade-in step: alpha of colour -103 from 255 by k*dt, then off; FCR31 idiom via fpu::to_unsigned_s (game::misc)"
 0x80029298,func_80029298,ours,0,,rust_verified,unit_diff,high,40 records at 0x800A4C00: [+8] (and +0x14) = x + const by kind (jump table) (game::misc)
 0x8002932C,func_8002932C,ours,23,,recomp,,,
 0x80029494,func_80029494,ours,2,,rust_verified,unit_diff,high,three boxes of an object's models (game::misc)
-0x8002963C,func_8002963C,ours,21,,recomp,,,
+0x8002963C,func_8002963C,ours,21,,rust_verified,unit_diff,high,the parts of a shop's window loaded (guess) (game::misc)
 0x80029A3C,func_80029A3C,ours,0,save,rust_verified,unit_diff,high,"profile record reset, working (0x80113E60) or saved (0x80113694) copy (game::save)"
 0x80029C24,func_80029C24,ours,0,,rust_verified,unit_diff,high,"A = trunc(f32(byte*word)*[0x800A9E08])+1 -> [0x800D6CC8], B likewise -> [0x800D6CCC], halfword [0x800D6CC4] = [0x80113E78]+A < B (game::misc)"
 0x80029D38,func_80029D38,ours,9,,recomp,,,
@@ -470,7 +470,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80030130,sprite_load_a1,ours,18,asset,rust_verified,unit_diff,high,sprite_load(a1); a0 only spilled. No references in code or data (dead?)
 0x80030154,sprite_load_thunk,ours,18,asset,rust_verified,unit_diff,high,sprite_load(a0) with a frame; ~100 call sites
 0x80030174,spline_load,ours,17,asset,rust_verified,unit_diff,high,"spline block entry to the heap cursor, +0xC = first point; no space check; index = low word (game::loader)"
-0x80030274,func_80030274,ours,18,,recomp,,,
+0x80030274,func_80030274,ours,18,,rust_verified,unit_diff,high,a spline loaded (guess) (game::misc)
 0x80030298,func_80030298,ours,2,,rust_verified,unit_diff,high,"place a pool on the heap, Load message (game::pools)"
 0x80030304,func_80030304,ours,1,,rust_verified,unit_diff,high,"8003FB78(id, 0, 0): empty the first pool with this id (game::pools)"
 0x80030328,texture_read,ours,17,asset,rust_verified,unit_diff,high,"(hdr, &pix, &pal): pixels then palette at 64-aligned heap; *pal untouched if no palette; OOM if free < size+0x80"
@@ -483,8 +483,8 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80030B68,model_load_stats,ours,0,,rust_verified,unit_diff,high,"*a/*c/*b = model bytes, texture bytes, 0 (game::misc)"
 0x80030B90,mask_buffer_init,ours,2,asset,rust_verified,unit_diff,high,"[0x80114528] = align64(cursor); cursor += 480 w + 0x40 (w 320/640 by RDRAM size), from the unaligned cursor (game::heap)"
 0x80030C08,func_80030C08,ours,2,,rust_verified,unit_diff,high,carve a 64-aligned buffer from the heap (game::heap)
-0x80030C98,func_80030C98,ours,20,,recomp,,,
-0x80030EA0,func_80030EA0,ours,21,,recomp,,,
+0x80030C98,func_80030C98,ours,20,,rust_verified,unit_diff,high,a track's models (guess) (game::misc)
+0x80030EA0,func_80030EA0,ours,21,,rust_verified,unit_diff,high,what comes before a scene (guess) (game::misc)
 0x80030FA0,func_80030FA0,ours,1,,rust_verified,unit_diff,high,"colour -103 black, 80038DF8(0x3E4, 0x3E8, 0xFF x4) (game::misc)"
 0x80030FF8,heap_init,ours,22,asset,recomp,,med,"start 0x8014D7E0; end = [0x80114538] - reserve (0 if 4 MB, 0x1400 at 640 wide); clears cursors"
 0x80031134,func_80031134,ours,2,,rust_verified,unit_diff,high,HUD entries set up from the cMan pool (game::misc)
@@ -505,7 +505,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80031B70,func_80031B70,ours,2,,rust_verified,unit_diff,high,start or stop an element's channel (game::channels)
 0x80031BBC,func_80031BBC,ours,1,,rust_verified,unit_diff,high,"CURRENT[i] = -1, 80031640(i); QUIRK: i = -1 stores before CURRENT (game::channels)"
 0x80031BEC,func_80031BEC,ours,0,channels,rust_verified,unit_diff,high,[0x800DB910 + 4i] = 1 (game::channels)
-0x80031C04,func_80031C04,ours,20,,recomp,,,
+0x80031C04,func_80031C04,ours,20,,rust_verified,unit_diff,high,a pod's sounds in its player's channel (guess) (game::misc)
 0x80031F80,func_80031F80,ours,0,,rust_verified,unit_diff,high,animation dest = [p+8] (game::misc)
 0x80031F94,func_80031F94,ours,0,,rust_verified,unit_diff,high,animation dest = 0 (game::misc)
 0x80031FA4,func_80031FA4,ours,0,,rust_verified,unit_diff,high,"cycle animation step of [0x800A2DD4] (timer, phases, dest[map[i]] = src[phase]); do_break unreachable (game::misc)"
@@ -687,10 +687,10 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80042970,func_80042970,ours,5,,rust_verified,unit_diff,high,a view's camera beside its pod (guess) (game::misc)
 0x80042BB8,func_80042BB8,ours,2,,rust_verified,unit_diff,high,"pulsing marker: phase at 0x800A4AF0 by dt (double multiply-add), node colour and transform (game::misc)"
 0x80042EEC,func_80042EEC,ours,3,,rust_verified,unit_diff,high,"a view's field of view, fog and colour eased toward targets; camera record, fog and light calls (game::misc)"
-0x80043598,func_80043598,ours,6,,recomp,,,
+0x80043598,func_80043598,ours,6,,rust_verified,unit_diff,high,"a view's camera, each frame (guess) (game::misc)"
 0x800438BC,func_800438BC,ours,8,,recomp,,,
 0x80043B6C,func_80043B6C,ours,9,,recomp,,,
-0x80043CD0,func_80043CD0,ours,6,,recomp,,,
+0x80043CD0,func_80043CD0,ours,6,,rust_verified,unit_diff,high,a view's camera gets a message (guess) (game::misc)
 0x800441E0,func_800441E0,ours,5,,rust_verified,unit_diff,high,the camera of a menu's picture (guess) (game::misc)
 0x800442E4,func_800442E4,ours,5,,rust_verified,unit_diff,high,"the two cameras set up (guess): rectangles, field of view, sprites cleared (game::misc)"
 0x80044370,func_80044370,ours,17,,recomp,,,
@@ -703,17 +703,17 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80045144,func_80045144,ours,6,,recomp,,,
 0x80045314,func_80045314,ours,23,,recomp,,,
 0x800454A8,func_800454A8,ours,1,,rust_verified,unit_diff,high,"largest [v+0x108] of a list to [o+0xB68]; [o+0x58] = (laps - 1) / it; entry 5, colour -103 (game::misc)"
-0x80045588,func_80045588,ours,19,,recomp,,,
+0x80045588,func_80045588,ours,19,,rust_verified,unit_diff,high,a menu's view along a spline (guess) (game::misc)
 0x80045634,func_80045634,ours,0,,rust_verified,unit_diff,high,replace every old with new in the word list at [obj+0x18] (game::misc)
-0x80045694,func_80045694,ours,20,,recomp,,,
-0x80045C88,func_80045C88,ours,20,,recomp,,,
+0x80045694,func_80045694,ours,20,,rust_verified,unit_diff,high,the pods of a menu's screen loaded (guess) (game::misc)
+0x80045C88,func_80045C88,ours,20,,rust_verified,unit_diff,high,six pairs of parts with a model (guess) (game::misc)
 0x80045DA0,func_80045DA0,ours,1,,rust_verified,unit_diff,high,node group of 12 (type 0x5064) with 0xD065 children at o+0x1710 (game::misc)
 0x80045E80,func_80045E80,ours,1,,rust_verified,unit_diff,high,node group of 18 with 0xD065 children at o+0x1094 (game::misc)
 0x80045F60,func_80045F60,ours,3,,rust_verified,unit_diff,high,"a pod's 54 part paths via func_80083134 (ids from [o+0xEC+4i], root [o+0xC8]) (game::misc)"
-0x8004611C,func_8004611C,ours,21,,recomp,,,
+0x8004611C,func_8004611C,ours,21,,rust_verified,unit_diff,high,a race's closing scene loaded (guess) (game::misc)
 0x80046330,func_80046330,ours,2,,rust_verified,unit_diff,high,"fog and default light by mode (9..0x12 fog on, 0x13 off) (game::render)"
 0x800464E8,func_800464E8,ours,22,,recomp,,,
-0x80046670,func_80046670,ours,20,,recomp,,,
+0x80046670,func_80046670,ours,20,,rust_verified,unit_diff,high,a menu's backdrop (guess) (game::misc)
 0x80046764,func_80046764,ours,1,,rust_verified,unit_diff,high,"zero the scene lists 0x8011A2A8.. and 0x8011A508.., clear the object table (game::misc)"
 0x800467F8,func_800467F8,ours,2,,rust_verified,unit_diff,high,"clear objects, start the animations of the 151 blocks at 0x8011A508 into 0x8011A768 (game::anim)"
 0x80046870,func_80046870,ours,1,,rust_verified,unit_diff,high,"drop each slot object's word from the root list 0x8011A2A8.., clear the slots and the object table (game::misc)"
@@ -727,7 +727,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8004850C,func_8004850C,ours,5,,rust_verified,unit_diff,high,the players' figures in a menu (guess) (game::misc)
 0x80048A50,func_80048A50,ours,4,,rust_verified,unit_diff,high,the hangar's lamps and light (guess) (game::misc)
 0x80048F74,func_80048F74,ours,2,,rust_verified,unit_diff,high,"group objects split by facing, ids reordered by key passes (keys never move), object slots replaced (game::misc)"
-0x800494D0,func_800494D0,ours,5,,recomp,,,
+0x800494D0,func_800494D0,ours,5,,rust_verified,unit_diff,high,a menu's group of objects round a turning one (guess) (game::misc)
 0x80049C14,func_80049C14,ours,4,,rust_verified,unit_diff,high,a track's hologram (guess) (game::misc)
 0x8004A36C,func_8004A36C,ours,5,,rust_verified,unit_diff,high,a menu's figure turning (guess) (game::misc)
 0x8004A5B4,func_8004A5B4,ours,5,,rust_verified,unit_diff,high,a menu's figure under its camera (guess) (game::misc)
@@ -737,15 +737,15 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8004A880,func_8004A880,ours,27,,recomp,,,
 0x8004AE74,func_8004AE74,ours,10,,recomp,,,
 0x8004AF60,func_8004AF60,ours,27,,recomp,,,
-0x8004AFD4,func_8004AFD4,ours,19,,recomp,,,
-0x8004B084,func_8004B084,ours,21,,recomp,,,
-0x8004B18C,func_8004B18C,ours,21,,recomp,,,
-0x8004B3FC,func_8004B3FC,ours,19,,recomp,,,
-0x8004B568,func_8004B568,ours,19,,recomp,,,
-0x8004B6E8,func_8004B6E8,ours,19,,recomp,,,
-0x8004B868,func_8004B868,ours,19,,recomp,,,
+0x8004AFD4,func_8004AFD4,ours,19,,rust_verified,unit_diff,high,the pictures of the racers (guess) (game::misc)
+0x8004B084,func_8004B084,ours,21,,rust_verified,unit_diff,high,a menu's backdrops loaded (guess) (game::misc)
+0x8004B18C,func_8004B18C,ours,21,,rust_verified,unit_diff,high,a menu's figures loaded (guess) (game::misc)
+0x8004B3FC,func_8004B3FC,ours,19,,rust_verified,unit_diff,high,the sprites of a display (guess) (game::misc)
+0x8004B568,func_8004B568,ours,19,,rust_verified,unit_diff,high,the sprites of another display (guess) (game::misc)
+0x8004B6E8,func_8004B6E8,ours,19,,rust_verified,unit_diff,high,the sprites of a third display (guess) (game::misc)
+0x8004B868,func_8004B868,ours,19,,rust_verified,unit_diff,high,the sprites of texts (guess) (game::misc)
 0x8004BAC8,func_8004BAC8,ours,1,,rust_verified,unit_diff,high,track-select grid records (4 x 7); QUIRK: a medal re-init drops the colour (game::misc)
-0x8004BDFC,func_8004BDFC,ours,21,,recomp,,,
+0x8004BDFC,func_8004BDFC,ours,21,,rust_verified,unit_diff,high,a menu's pictures loaded (guess) (game::misc)
 0x8004BE90,func_8004BE90,ours,22,,recomp,,,
 0x8004CA50,func_8004CA50,ours,23,,recomp,,,
 0x8004DC0C,func_8004DC0C,ours,25,,recomp,,,
@@ -774,7 +774,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800511B0,func_800511B0,ours,4,,rust_verified,unit_diff,high,the menu's camera at a place or on its way (guess); QUIRK: the random sign can be 3.0 (game::misc)
 0x800513E0,func_800513E0,ours,2,,rust_verified,unit_diff,high,"camera point for an object's segment (fixed points or A + 60(c + 3n)), z by [o+0x38] (game::misc)"
 0x8005163C,func_8005163C,ours,3,,rust_verified,unit_diff,high,"random line-up: 16 records at 0x8011A210, seven ranked (QUIRK: record 16) (game::misc)"
-0x800517D8,func_800517D8,ours,21,,recomp,,,
+0x800517D8,func_800517D8,ours,21,,rust_verified,unit_diff,high,a menu's moving figure made (guess) (game::misc)
 0x80051898,func_80051898,ours,17,,recomp,,,
 0x80051934,func_80051934,ours,3,,rust_verified,unit_diff,high,random sign in f0 (QUIRK: 3.0 at r = 1.0) (game::misc)
 0x80051994,func_80051994,ours,0,,rust_verified,unit_diff,high,swap two words of the table at 0x8011A508 (game::misc)
@@ -789,12 +789,12 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80052208,func_80052208,ours,2,,rust_verified,unit_diff,high,"race positions: ranks the [o+0x1BC] racer records at [0x8011B1B8] by func_800521C0 figures (finished racers re-figured by func_80052134), rank halfword +0x5C, pod gaps to the leader (+0x128), players P1/P2 [0x8011B1BC/C0] (+0x130/+0x134, -100 without P1) and a reference racer (+0x12C); top-3 nearest to each player get pod bits 15/16 by f32([o+0x1C8]) - K; QUIRKs: player figures and indices from uninitialised frame words, thresholds read zeroed scores, unbounded score array (game::misc)"
 0x80052A08,func_80052A08,ours,5,,rust_verified,unit_diff,high,a menu's cameras set up (guess) (game::misc)
 0x80052E44,func_80052E44,ours,24,,recomp,,,
-0x800530CC,func_800530CC,ours,6,,recomp,,,
+0x800530CC,func_800530CC,ours,6,,rust_verified,unit_diff,high,a race's start (guess) (game::misc)
 0x80053220,func_80053220,ours,1,,rust_verified,unit_diff,high,menu buttons pressed by the selected pad (game::misc)
 0x80053300,func_80053300,ours,2,,rust_verified,unit_diff,high,[o+0x124] cycles 0..4 or 4..7 on button 0x40 (game::misc)
 0x8005337C,func_8005337C,ours,25,,recomp,,,
 0x80053AD4,func_80053AD4,ours,5,,rust_verified,unit_diff,high,six markers ahead of a pod (guess) (game::misc)
-0x80053C08,func_80053C08,ours,20,,recomp,,,
+0x80053C08,func_80053C08,ours,20,,rust_verified,unit_diff,high,the pilots jeer (guess) (game::misc)
 0x80054048,func_80054048,ours,21,,recomp,,,
 0x800547EC,func_800547EC,ours,8,,recomp,,,
 0x80055AEC,func_80055AEC,ours,1,,rust_verified,unit_diff,high,texture alpha from R - B against a level threshold (game::misc)
@@ -816,14 +816,14 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8005CBD8,func_8005CBD8,ours,24,,recomp,,,
 0x8005D10C,func_8005D10C,ours,1,,rust_verified,unit_diff,high,light rig; QUIRK j = 4 set twice (game::misc)
 0x8005D310,func_8005D310,ours,0,,rust_verified,unit_diff,high,"[0x800A59FC] = a, [0x800A5A00] = b (game::misc)"
-0x8005D324,func_8005D324,ours,19,,recomp,,,
-0x8005DBAC,func_8005DBAC,ours,20,,recomp,,,
-0x8005E1A4,func_8005E1A4,ours,19,,recomp,,,
-0x8005EA0C,func_8005EA0C,ours,20,,recomp,,,
-0x8005EA70,func_8005EA70,ours,21,,recomp,,,
-0x8005EAC0,func_8005EAC0,ours,20,,recomp,,,
-0x8005EC18,func_8005EC18,ours,20,,recomp,,,
-0x8005ED70,func_8005ED70,ours,20,,recomp,,,
+0x8005D324,func_8005D324,ours,19,,rust_verified,unit_diff,high,a track's sun and falling snow or rain made ready (guess) (game::misc)
+0x8005DBAC,func_8005DBAC,ours,20,,rust_verified,unit_diff,high,the pictures of a race's display loaded (guess) (game::misc)
+0x8005E1A4,func_8005E1A4,ours,19,,rust_verified,unit_diff,high,a track's flight and fog (guess) (game::misc)
+0x8005EA0C,func_8005EA0C,ours,20,,rust_verified,unit_diff,high,two models kept (guess) (game::misc)
+0x8005EA70,func_8005EA70,ours,21,,rust_verified,unit_diff,high,a track's triggers and moving things (guess) (game::misc)
+0x8005EAC0,func_8005EAC0,ours,20,,rust_verified,unit_diff,high,the nodes of stones thrown up (guess) (game::misc)
+0x8005EC18,func_8005EC18,ours,20,,rust_verified,unit_diff,high,the nodes of smoke (guess) (game::misc)
+0x8005ED70,func_8005ED70,ours,20,,rust_verified,unit_diff,high,the model of an explosion (guess) (game::misc)
 0x8005EE18,func_8005EE18,ours,1,,rust_verified,unit_diff,high,level light points (Data/LStr list) (game::misc)
 0x8005EEFC,func_8005EEFC,ours,0,,rust_verified,unit_diff,high,get [0x8011AC8C] (game::misc)
 0x8005EF08,func_8005EF08,ours,22,,recomp,,,
@@ -832,13 +832,13 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8005F4D8,func_8005F4D8,ours,19,,recomp,,,
 0x8005F948,func_8005F948,ours,5,,rust_verified,unit_diff,high,a follower at its spline's start (guess) (game::misc)
 0x8005F9CC,func_8005F9CC,ours,19,,recomp,,,
-0x8005FA38,func_8005FA38,ours,5,,recomp,,,
+0x8005FA38,func_8005FA38,ours,5,,rust_verified,unit_diff,high,posts and a sign at the start and finish (guess) (game::misc)
 0x80060030,func_80060030,ours,2,,rust_verified,unit_diff,high,default light (game::render)
 0x800600A0,func_800600A0,ours,20,,recomp,,,
 0x80060668,func_80060668,ours,0,,rust_verified,unit_diff,high,table-driven settings pick; QUIRK: unbounded table index (game::misc)
 0x80060880,func_80060880,ours,23,,recomp,,,
 0x80060C6C,func_80060C6C,ours,2,,rust_verified,unit_diff,high,show or hide the node [0x8011AC80] by flag bit 2; a late bit by three globals (game::misc)
-0x80060D70,func_80060D70,ours,20,,recomp,,,
+0x80060D70,func_80060D70,ours,20,,rust_verified,unit_diff,high,a menu's keeper says one of five things (guess) (game::misc)
 0x80060DE4,func_80060DE4,ours,21,,recomp,,,
 0x80062270,func_80062270,ours,23,,recomp,,,
 0x80062C78,func_80062C78,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
@@ -856,7 +856,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80063E08,func_80063E08,ours,1,,rust_verified,unit_diff,high,place at a start point (table 0x800A5100) (game::misc)
 0x80063E4C,func_80063E4C,ours,22,,recomp,,,
 0x80063EF4,func_80063EF4,ours,1,,rust_verified,unit_diff,high,"turn toward the target (atan2, +-5 degree band) (game::misc)"
-0x80064034,func_80064034,ours,5,,recomp,,,
+0x80064034,func_80064034,ours,5,,rust_verified,unit_diff,high,the lights and moving parts of a menu's scene (guess) (game::misc)
 0x80064A48,func_80064A48,ours,1,,rust_verified,unit_diff,high,child node position (translation row) (game::misc)
 0x80064A88,func_80064A88,ours,0,,rust_verified,unit_diff,high,"[0x8011A240] += x * dt, clamped to 0..1 (game::misc)"
 0x80064AF4,func_80064AF4,ours,0,,rust_verified,unit_diff,high,[0x8011A278] counted down by dt (game::misc)
@@ -909,13 +909,13 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8006C950,func_8006C950,ours,3,,rust_verified,unit_diff,high,random charges on flagged meters (guess); depth3_80065E54.rs (game::misc)
 0x8006CA2C,func_8006CA2C,ours,21,,recomp,,,
 0x8006D0C0,func_8006D0C0,ours,0,,rust_verified,unit_diff,high,threshold flag at [p + 0x2FC] (game::misc)
-0x8006D150,func_8006D150,ours,5,,recomp,,,
+0x8006D150,func_8006D150,ours,5,,rust_verified,unit_diff,high,a computer pod steers (guess) (game::misc)
 0x8006D7F0,func_8006D7F0,ours,1,,rust_verified,unit_diff,high,steer away from the nearest Test element (game::misc)
 0x8006D9DC,func_8006D9DC,ours,0,,rust_verified,unit_diff,high,value eased toward a target by rate * dt (game::misc)
 0x8006DB1C,func_8006DB1C,ours,3,,rust_verified,unit_diff,high,"engine pitch target (gear by random numbers) and approach, guess (game::misc)"
 0x8006E008,func_8006E008,ours,0,,rust_verified,unit_diff,high,QUIRK uninitialised frame word [sp-8] == 2 (game::misc)
 0x8006E034,func_8006E034,ours,5,,rust_verified,unit_diff,high,a pod starts to burn (guess) (game::misc)
-0x8006E1CC,func_8006E1CC,ours,6,,recomp,,,
+0x8006E1CC,func_8006E1CC,ours,6,,rust_verified,unit_diff,high,a computer pod's controls each frame (guess) (game::misc)
 0x8006E2FC,func_8006E2FC,ours,0,,rust_verified,unit_diff,high,gauge colours and fill by mode (game::misc)
 0x8006E42C,func_8006E42C,ours,5,,rust_verified,unit_diff,high,a pod's boost (guess) (game::misc)
 0x8006E6F8,func_8006E6F8,ours,22,,recomp,,,
@@ -927,7 +927,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8006FEE8,func_8006FEE8,ours,24,,recomp,,,
 0x800703A0,func_800703A0,ours,5,,recomp,,,
 0x800704A8,func_800704A8,ours,5,,rust_verified,unit_diff,high,a pod put on its spline again (guess) (game::misc)
-0x80070764,func_80070764,ours,20,,recomp,,,
+0x80070764,func_80070764,ours,20,,rust_verified,unit_diff,high,a pod comes to grief (guess) (game::misc)
 0x80070BBC,func_80070BBC,ours,5,,recomp,,,
 0x80070E98,func_80070E98,ours,6,,recomp,,,
 0x8007134C,func_8007134C,ours,20,,recomp,,,
@@ -944,12 +944,12 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80073834,func_80073834,ours,0,,rust_verified,unit_diff,high,bump up to five slots (game::misc)
 0x800738D4,func_800738D4,ours,2,,rust_verified,unit_diff,high,"stretch a part between two points (t = G - h c, double threshold, beam matrices) (game::misc)"
 0x80073C58,func_80073C58,ours,0,,rust_verified,unit_diff,high,double clamp (game::misc)
-0x80073CD0,func_80073CD0,ours,5,,recomp,,,
-0x80074474,func_80074474,ours,6,,recomp,,,
+0x80073CD0,func_80073CD0,ours,5,,rust_verified,unit_diff,high,a pod's engine heard (guess) (game::misc)
+0x80074474,func_80074474,ours,6,,rust_verified,unit_diff,high,a pod heard (guess) (game::misc)
 0x800745AC,func_800745AC,ours,4,,rust_verified,unit_diff,high,a pod's air brakes and flaps turned (guess) (game::misc)
 0x800747E4,func_800747E4,ours,4,,rust_verified,unit_diff,high,a pod's parts spinning out of control (guess) (game::misc)
 0x80074B08,func_80074B08,ours,2,,rust_verified,unit_diff,high,hide one of two sets of five parts by flag bits 15/16 (game::misc)
-0x80074CDC,func_80074CDC,ours,5,,recomp,,,
+0x80074CDC,func_80074CDC,ours,5,,rust_verified,unit_diff,high,a pod's engines and cockpit swinging (guess) (game::misc)
 0x8007531C,func_8007531C,ours,1,,rust_verified,unit_diff,high,collect a node tree's materials (self-recursive) (game::misc)
 0x80075490,func_80075490,ours,1,,rust_verified,unit_diff,high,hand out collected materials round-robin (self) (game::misc)
 0x800755FC,func_800755FC,ours,2,,rust_verified,unit_diff,high,collect b's materials and hand them out over a (game::misc)
@@ -960,12 +960,12 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80075FC4,func_80075FC4,ours,2,,rust_verified,unit_diff,high,"beam matrix between two pods' points (0x800A5CA0 + 0x6C k), rows scaled K, l/100, K (game::misc)"
 0x80076180,func_80076180,ours,4,,rust_verified,unit_diff,high,the fire of a pod's two engines (guess); QUIRK both glows' matrices at p + 0xA50 (game::misc)
 0x80076B34,func_80076B34,ours,3,,rust_verified,unit_diff,high,"engine smoke slots and a flame marking nearby pods' parts (QUIRK j = 3), guess (game::misc)"
-0x80077054,func_80077054,ours,6,,recomp,,,
+0x80077054,func_80077054,ours,6,,rust_verified,unit_diff,high,a pod's parts put in their places for drawing (guess) (game::misc)
 0x80077C94,func_80077C94,ours,3,,rust_verified,unit_diff,high,"a pod's puff: a Toss element at a matrix, coloured by planet and surface flags, faded by speed, sound 69; QUIRK uninitialised [sp+0x30], d stored over the caller's slot, v0 left by func_8007B34C (game::misc)"
 0x800784F8,func_800784F8,ours,4,,rust_verified,unit_diff,high,"a pod's engines placed and lit: ties, burners, dust, cables (guess) (game::misc)"
 0x80079714,func_80079714,ours,1,,rust_verified,unit_diff,high,rate-limited control value (func_80073C58) (game::misc)
 0x80079824,func_80079824,ours,4,,rust_verified,unit_diff,high,a pod's flaps and spinning parts by its kind (guess); QUIRK sides from the sticks overwritten (game::misc)
-0x8007ACEC,func_8007ACEC,ours,7,,recomp,,,
+0x8007ACEC,func_8007ACEC,ours,7,,rust_verified,unit_diff,high,"a pod drawn, each frame (guess) (game::misc)"
 0x8007AFE0,func_8007AFE0,ours,0,,rust_verified,unit_diff,high,"empty, spills a0 (game::misc)"
 0x8007AFE8,func_8007AFE8,ours,2,,rust_verified,unit_diff,high,"Toss element step: time -= frame time, or hide and free (game::misc)"
 0x8007B06C,func_8007B06C,ours,1,,rust_verified,unit_diff,high,"pulse effect frame (colour, scroll, scaled matrix) (game::misc)"
@@ -998,7 +998,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8007DBA4,func_8007DBA4,ours,2,,rust_verified,unit_diff,high,"3 x 8 grid cell mask of a box node (y rows against T at 0x8011C868, x columns against U at GRID 0x8011C858; compares only) into [n+8] above its low byte; returns the mask (game::misc)"
 0x8007DED8,func_8007DED8,ours,4,,rust_verified,unit_diff,high,set up a node tree's triggers and grid masks (guess); QUIRK: an uninitialised frame word can be used (game::misc)
 0x8007E0AC,func_8007E0AC,ours,1,,rust_verified,unit_diff,high,reset the scene root at 0x8011C950 (game::misc)
-0x8007E0EC,func_8007E0EC,ours,20,,recomp,,,
+0x8007E0EC,func_8007E0EC,ours,20,,rust_verified,unit_diff,high,the moving things of a track or menu loaded (guess) (game::misc)
 0x8007E988,func_8007E988,ours,5,,rust_verified,unit_diff,high,things that fall ahead of a pod (guess) (game::misc)
 0x8007EB7C,func_8007EB7C,ours,5,,rust_verified,unit_diff,high,"falling things, a step (guess) (game::misc)"
 0x8007EE40,func_8007EE40,ours,0,,rust_verified,unit_diff,high,getter [0x800A6700] (game::misc)
@@ -1011,7 +1011,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8007F430,func_8007F430,ours,5,,rust_verified,unit_diff,high,a trackside place's distance (guess) (game::misc)
 0x8007F560,func_8007F560,ours,15,,recomp,,,
 0x8007F914,func_8007F914,ours,5,,rust_verified,unit_diff,high,a way of the track measured (guess) (game::misc)
-0x8007FD98,func_8007FD98,ours,6,,recomp,,,
+0x8007FD98,func_8007FD98,ours,6,,rust_verified,unit_diff,high,a way of the track measured (the same as func_8007F914) (game::misc)
 0x8007FDC0,func_8007FDC0,ours,15,,recomp,,,
 0x80080148,func_80080148,ours,0,,rust_verified,unit_diff,high,zero ten words and two floats (game::misc)
 0x800801B8,func_800801B8,ours,16,,recomp,,,
@@ -1022,7 +1022,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x800807E0,func_800807E0,ours,5,,rust_verified,unit_diff,high,a pod on a new part of the track (guess) (game::misc)
 0x800808E0,func_800808E0,ours,4,,rust_verified,unit_diff,high,a pod's way from its spline (game::misc)
 0x80080A1C,func_80080A1C,ours,2,,rust_verified,unit_diff,high,"lap progress step: progress, timer, wrap/backward tests on ROM thresholds, result (guess) (game::misc)"
-0x80080BEC,func_80080BEC,ours,6,,recomp,,,
+0x80080BEC,func_80080BEC,ours,6,,rust_verified,unit_diff,high,"where a pod is on the track, each frame (guess) (game::misc)"
 0x80080D08,func_80080D08,ours,0,,rust_verified,unit_diff,high,copy 16 words from 0x8011DCB8 if [0x800A6704] >= 0 (game::misc)
 0x80080DB4,func_80080DB4,ours,4,,rust_verified,unit_diff,high,"a spline's places near a point, relative to it (guess: the map) (game::misc)"
 0x800811C0,func_800811C0,ours,0,math,rust_verified,unit_diff,high,store the f12/f13 double at 0x800A6750 (game::math)
@@ -1064,10 +1064,10 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80083D80,func_80083D80,ours,1,,rust_verified,unit_diff,high,a tree's first box in world space (self; QUIRK: the global matrix keeps failed subtrees' transforms) (game::misc)
 0x80083EFC,func_80083EFC,ours,4,,rust_verified,unit_diff,high,the nearest point of a mesh triangle kept if nearer (game::misc)
 0x80084148,func_80084148,ours,5,,rust_verified,unit_diff,high,the nearest point of a mesh (guess) (game::misc)
-0x80084324,func_80084324,ours,6,,recomp,,,
+0x80084324,func_80084324,ours,6,,rust_verified,unit_diff,high,the nearest point of a shape's meshes (guess) (game::misc)
 0x800844C8,func_800844C8,ours,1,,rust_verified,unit_diff,high,"the last key below 20 of a node's weights, -1 past the child count (game::misc)"
-0x800845A0,func_800845A0,ours,7,,recomp,,,
-0x80084A3C,func_80084A3C,ours,8,,recomp,,,
+0x800845A0,func_800845A0,ours,7,,rust_verified,unit_diff,high,the nearest point of a tree's meshes (guess) (game::misc)
+0x80084A3C,func_80084A3C,ours,8,,rust_verified,unit_diff,high,where a point stands over the ground (guess) (game::misc)
 0x80084BDC,func_80084BDC,ours,2,,rust_verified,unit_diff,high,"path matrix (func_80083190), point and direction through it; inherits the uninitialised-pivot QUIRK (game::misc)"
 0x80084C30,func_80084C30,ours,0,render,rust_verified,unit_diff,high,"fill the RSP graphics OSTask at [0x801488C0] (rspboot, F3DEX2 for type 5) (game::render)"
 0x80084CC4,func_80084CC4,ours,2,,rust_verified,unit_diff,high,"osViSwapBuffer([0x800A68AC]), a 0..2 counter and a toggle stepped, a pending save request served (guess: show the finished frame) (game::misc)"
