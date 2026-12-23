@@ -52,6 +52,9 @@ fn rom_word(vaddr: u32) -> u32 {
 
 fn same_memory(after: &State, want: &State) -> Result<(), TestCaseError> {
     let (a, w) = (after.rdram.as_words(), want.rdram.as_words());
+    if a == w {
+        return Ok(());
+    }
     if let Some(i) = (0..a.len()).find(|&i| a[i] != w[i]) {
         return Err(TestCaseError::fail(format!("word {:#010X}: {:#010X}, model {:#010X}", 0x8000_0000 + 4 * i as u32, a[i], w[i])));
     }

@@ -1,0 +1,80 @@
+"""Run the workspace's test binaries side by side (session 16).
+
+    .venv/Scripts/python tools/run_tests.py [--jobs N] [--log DIR] [CARGO TEST ARGS ...]
+
+`cargo test --no-fail-fast` runs its test binaries one after another. This
+builds them once (`cargo test --no-run` with the given arguments, default
+`--workspace`), then runs N at a time (default 4), each from its package's
+directory as cargo does, with RUST_TEST_THREADS = CPUs / N so the machine
+isn't oversubscribed. The longest binaries of the last run go first. Doc
+tests run last. Prints every failing binary's output and the totals; exit
+status 1 if anything failed.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+args = sys.argv[1:]
+jobs, log = 4, None
+while args and args[0] in ('--jobs', '--log'):
+    if args[0] == '--jobs':
+        jobs = int(args[1])
+    else:
+        log = args[1]
+    args = args[2:]
+args = args or ['--workspace']
+
+t0 = time.time()
+b = subprocess.run(['cargo', 'test', '--no-run', '--message-format=json-render-diagnostics', *args],
+                   stdout=subprocess.PIPE, text=True, encoding='utf-8')
+if b.returncode:
+    sys.exit(b.returncode)
+bins = []
+for line in b.stdout.splitlines():
+    m = json.loads(line) if line.startswith('{') else {}
+    if m.get('reason') == 'compiler-artifact' and m.get('executable') and m['profile']['test']:
+        bins.append((m['target']['name'], m['executable'], os.path.dirname(m['manifest_path'])))
+print(f'built {len(bins)} test binaries in {time.time() - t0:.0f} s', flush=True)
+
+times_path = 'target/test_times.json'
+times = json.load(open(times_path)) if os.path.exists(times_path) else {}
+bins.sort(key=lambda x: -times.get(x[0], 1e9))
+env = dict(os.environ, RUST_TEST_THREADS=str(max(1, (os.cpu_count() or 4) // jobs)))
+
+
+def run(x):
+    name, exe, cwd = x
+    t = time.time()
+    r = subprocess.run([exe], cwd=cwd, env=dict(env, CARGO_MANIFEST_DIR=cwd), stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
+    if log:
+        open(os.path.join(log, f'{name}.log'), 'w', encoding='utf-8').write(r.stdout)
+    return name, r.returncode, r.stdout, time.time() - t
+
+
+passed = failed = ignored = 0
+bad = []
+t0 = time.time()
+with ThreadPoolExecutor(jobs) as ex:
+    for name, code, out, dt in ex.map(run, bins):
+        times[name] = dt
+        m = re.search(r'^test result: .*?(\d+) passed; (\d+) failed; (\d+) ignored', out, re.M)
+        if m:
+            passed, failed, ignored = passed + int(m[1]), failed + int(m[2]), ignored + int(m[3])
+        if code or not m:
+            bad.append(name)
+            print(f'=== {name}: exit {code}\n{out[-6000:]}', flush=True)
+json.dump(times, open(times_path, 'w'))
+print(f'{len(bins)} binaries in {time.time() - t0:.0f} s: {passed} passed, {failed} failed, {ignored} ignored')
+print('slowest:', ', '.join(f'{n} {t:.0f} s' for n, t in sorted(times.items(), key=lambda x: -x[1])[:8]))
+if any(a.startswith('--test') for a in args):
+    doc = 0
+else:
+    doc = subprocess.run(['cargo', 'test', '--doc', '--quiet', *args]).returncode
+if bad:
+    print('FAILED:', ', '.join(bad))
+sys.exit(1 if bad or doc else 0)
