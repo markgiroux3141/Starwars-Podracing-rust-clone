@@ -210,6 +210,9 @@ fn reset_state(seed: u64, c: &Reset) -> State {
     let mut s = state(seed);
     let o = c.alias.map_or(O, |off| RSTATE - off);
     s.randomise_memory(seed ^ 0xEC8, o, 0x100);
+    // The tick count's high word and last value (0 in the ROM): an unseeded
+    // draw leaves the first in a1.
+    s.randomise_memory(seed ^ 0xEC9, 0x800A_675C, 8);
     s.rdram.mem().write_u8(SEEDED, c.seeded);
     wr(&mut s, RSTATE, c.state0);
     force_rng(&mut s, c.first);

@@ -88,7 +88,8 @@ def rules(lines):
             if re.search(r'(?<![\w:])' + re.escape(a), s):
                 add(re.sub(r'(?<![\w:])' + re.escape(a), b, s), f'{a[:-1]} as {b[:-1]}')
         for m in re.finditer(r'(?<!\w)(lw|sw|lhu?|sh|lbu?|sb|ld|sd)\(m, (g\[\w+\]|ctx\.gpr\[\w+\]|li\(\w+\)), (-?\w+)', s):
-            new = f'{m[1]}(m, {m[2]}, {num(m[3]) + WIDTH[m[1]]}'
+            w = WIDTH[m[1]]
+            new = f'{m[1]}(m, {m[2]}, ' + (str(num(m[3]) + w) if re.match('-?[0-9]', m[3]) else f'{m[3]} + {w}')
             add(s[:m.start()] + new + s[m.end():], 'offset')
         for m in re.finditer(r'(?<!\w)li\((0x[0-9A-F_]+)\)', s):
             v = num(m[1])

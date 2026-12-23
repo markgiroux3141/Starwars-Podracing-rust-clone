@@ -757,7 +757,7 @@ fn fit_case() -> BoxedStrategy<FitCase> {
         .boxed()
 }
 
-fn fit_run(seed: u64, c: &FitCase) -> Result<(), TestCaseError> {
+fn fit_put(seed: u64, c: &FitCase) -> State {
     let mut s = state(seed);
     s.randomise_memory(seed ^ 0xD6EC, RECS, 0x9E0);
     s.randomise_memory(seed ^ 0xD6ED, POD, 0x40);
@@ -782,9 +782,17 @@ fn fit_run(seed: u64, c: &FitCase) -> Result<(), TestCaseError> {
         }
     }
     s.ctx.gpr[A0] = sext(O);
-    let want = fit_model(&s);
+    s
+}
+
+fn fit_run(seed: u64, c: &FitCase) -> Result<(), TestCaseError> {
+    fit_check(&fit_put(seed, c))
+}
+
+fn fit_check(s: &State) -> Result<(), TestCaseError> {
+    let want = fit_model(s);
     prop_assume!(want.is_some());
-    let after = run("func_8002D6EC", misc::func_8002D6EC, &s)?;
+    let after = run("func_8002D6EC", misc::func_8002D6EC, s)?;
     same_memory(&after, &want.unwrap())?;
     Ok(())
 }
@@ -822,4 +830,20 @@ fn func_8002D6EC_cases() {
         }
     }
     assert!(n >= 20, "{n}");
+}
+
+/// The two table words swapped, one of them the selection itself (`i` far
+/// below 0): `i` read again after it is the other word.
+#[test]
+fn func_8002D6EC_selection_swapped() {
+    let table = misc::PLAYER_TABLE;
+    let sel = (SEL.wrapping_sub(table) as i32 / 4 - 0x62) as u32;
+    assert_eq!(table.wrapping_add(4u32.wrapping_mul(sel.wrapping_add(0x62))), SEL);
+    let c = FitCase { sel, ids: [3, 3, 9, 14, 21, 27, 33, 38], entries: vec![], flag: 0, index: 0, racer: 5, conds: None };
+    let mut s = fit_put(0x2D6E, &c);
+    let v = u32::from(byte(&s, part(3) + 3));
+    wr(&mut s, table + 4 * (v + 0x8E), 20);
+    wb(&mut s, rec(20), 14);
+    assert!(fit_model(&s).is_some_and(|w| word(&w, SEL) == 20));
+    fit_check(&s).unwrap();
 }
