@@ -994,3 +994,143 @@ proptest! {
         prop_assert_eq!(&same.rdram.as_words()[..(SP_AT as usize & 0x7F_FFFF) / 4 - 0x400], &after.rdram.as_words()[..(SP_AT as usize & 0x7F_FFFF) / 4 - 0x400]);
     }
 }
+
+// ---- func_8007FDC0: every way of a track measured ----
+
+/// A chain, its points' ids `names`, with a fork from the point `forks` past the next.
+#[derive(Clone, Debug)]
+struct Net {
+    kind: i16,
+    names: Vec<u16>,
+    forks: Option<u32>,
+    ring: bool,
+    steps: f32,
+    more: u32,
+}
+
+fn net() -> BoxedStrategy<Net> {
+    (prop_oneof![1 => Just(1i16), 2 => prop::sample::select(vec![0i16, 2])], prop_oneof![1 => Just((0..N as u16).collect::<Vec<_>>()), 2 => prop::collection::vec(0u16..N as u16 + 2, N as usize)], prop::option::weighted(0.7, 0u32..N - 4), any::<bool>(), prop_oneof![1.5f32..5.0, (2i32..5).prop_map(|n| n as f32)], 0u32..3)
+        .prop_map(|(kind, names, forks, ring, steps, more)| Net { kind, names, forks, ring, steps, more })
+        .boxed()
+}
+
+fn put_net(seed: u64, wk: &Walk, ids: &[[u16; 8]], c: &Net) -> State {
+    let mut wk = wk.clone();
+    if let Some(a) = c.forks {
+        wk.points[a as usize].succ.push(a as u16 + 3);
+        wk.points[a as usize + 3].pred.push(a as u16);
+    }
+    if c.ring {
+        wk.points[N as usize - 1].succ = vec![0];
+        wk.points[0].pred = vec![N as u16 - 1];
+    }
+    let mut s = placed(seed, &wk, ids, 0);
+    s.randomise_memory(seed ^ 0xFDC0, VIEW, 0x110);
+    s.randomise_memory(seed ^ 0xFDC1, LAST_FRAME, 0x40);
+    s.randomise_memory(seed ^ 0xFDC2, PARTS, 8 * 24);
+    wh(&mut s, SPLINE, c.kind as u16);
+    wr(&mut s, SPLINE + 4, N);
+    // (More parts than points.)
+    wr(&mut s, SPLINE + 8, 20 + c.more);
+    for (i, &x) in (0..).zip(&c.names) {
+        wh(&mut s, pt(i) + 0x40, x);
+    }
+    wr(&mut s, 0x8009_A2B8, 0);
+    wr(&mut s, LAST, -2i32 as u32);
+    let g = &mut s.ctx.gpr;
+    (g[A0], g[A1], g[A2]) = (sext(SPLINE), bits(c.steps), sext(NUMBERS));
+    s
+}
+
+/// The number of part `i`, and how many there are.
+fn number(s: &State, i: u32) -> i16 {
+    (word(s, NUMBERS + 2 * i & !3) >> (16 * (1 - (i & 1)))) as i16
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    /// Any chain, open or closed, with or without a fork, its points named in any order.
+    #[test]
+    fn func_8007FDC0(seed: u64, wk in chained(), ids in ids(), c in net()) {
+        let s = put_net(seed, &wk, &ids, &c);
+        let after = run("func_8007FDC0", misc::func_8007FDC0, &s)?;
+        let next = (word(&after, SP_AT - 0xA8 + 0x5C) & 0xFFFF) as i16;
+        let numbers: Vec<i16> = (0..20 + c.more).map(|i| number(&after, i)).collect();
+        prop_assert!(numbers.iter().all(|&x| (-1..next).contains(&x)), "{:?} {}", numbers, next);
+        prop_assert_eq!(number(&after, 20 + c.more), number(&s, 20 + c.more));
+    }
+}
+
+/// The straight chain with its points named in order is one way, up to its last point, which
+/// leads nowhere; one the other way round
+/// is a way for each point, the last part's.
+#[test]
+fn func_8007FDC0_straight() {
+    let ids = vec![[0; 8]; N as usize];
+    let c = Net { kind: 1, names: (0..N as u16).collect(), forks: None, ring: false, steps: 2.0, more: 0 };
+    let after = run("func_8007FDC0", misc::func_8007FDC0, &put_net(1, &straight(), &ids, &c)).unwrap();
+    assert_eq!(word(&after, SP_AT - 0xA8 + 0x5C) & 0xFFFF, 1);
+    assert_eq!((0..14).map(|i| number(&after, i)).collect::<Vec<_>>(), [[0; 11].as_slice(), &[-1; 3]].concat());
+    let c = Net { names: (0..N as u16).rev().collect(), ..c };
+    let after = run("func_8007FDC0", misc::func_8007FDC0, &put_net(1, &straight(), &ids, &c)).unwrap();
+    assert_eq!(word(&after, SP_AT - 0xA8 + 0x5C) & 0xFFFF, N - 1);
+}
+
+// ---- func_8007CD50: a trigger's events that go along the pod's spline (its others are in depth5_80050F88.rs) ----
+
+const TRIGGER: u32 = 0x8037_8000;
+const DESCRIPTOR: u32 = 0x8037_8100;
+const ENTRY_BASE: u32 = 0x8037_8200;
+/// The message on the screen, its mark (`~_` before it) and how long it stays.
+const MESSAGE: [u32; 3] = [0x800A_498C, 0x800A_4A8C, 0x800A_4A90];
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// Falling things at once or every three seconds; a message and the pod put back.
+    #[test]
+    fn func_8007CD50(seed: u64, wk in chained(), ids in ids(), kind in prop::sample::select(vec![106u16, 203, 900]), times in prop::array::uniform8(prop_oneof![2 => -1.0f32..0.0, 1 => 0.0f32..8.0]), speed in -600.0f32..600.0,
+                     timer in prop_oneof![2 => 0.0f32..6.0, 1 => Just(3.0f32)], text in prop::collection::vec(1u8..=255, 0..0xF0)) {
+        let mut s = put_again(seed, &wk, &ids, 0.0);
+        put_fall(&mut s, seed, times, speed);
+        s.randomise_memory(seed ^ 0xCD50, SP_AT - 0x400, 0x420);
+        s.randomise_memory(seed ^ 0xCD51, TRIGGER, 0x300);
+        s.randomise_memory(seed ^ 0xCD52, MESSAGE[0], 0x10C);
+        wr(&mut s, TRIGGER + 0x4C, DESCRIPTOR);
+        wh(&mut s, DESCRIPTOR + 0x24, kind);
+        wf(&mut s, TRIGGER + 0x10, timer);
+        // A listener, and no voice there.
+        wr(&mut s, misc::ENTRIES, ENTRY_BASE);
+        for i in 0..16 {
+            wf(&mut s, ENTRY_BASE + 0x14 + 4 * i, if i % 5 == 0 { 1.0 } else { 0.0 });
+        }
+        for (a, v) in [(misc::RECORDS_170 + 0x170, 0), (misc::RECORDS_170 + 0x174, 0), (misc::RECORDS_170 + 0x2E0, 0), (0x800D_697C, 8), (0x8011_3688, 1)] {
+            wr(&mut s, a, v);
+        }
+        // (QUIRK: the message is what the stack holds.)
+        for (k, b) in (0..).zip(text.iter().copied().chain([0])) {
+            s.rdram.mem().write_u8(SP_AT - 0x1F0 + 0x5C + k, b);
+        }
+        (s.ctx.gpr[A0], s.ctx.gpr[A1]) = (sext(TRIGGER), sext(POD));
+        let after = run("func_8007CD50", misc::func_8007CD50, &s)?;
+        prop_assert_eq!(word(&after, TRIGGER + 0x14), 0);
+        // (The first one that is out is new, if they fall.)
+        let falls = times.iter().position(|&t| t <= 0.0).is_some_and(|i| rf(&after, TIMES + 4 * i as u32) >= 2.0);
+        let out = times.iter().any(|&t| t <= 0.0);
+        let state = word(&s, TRIGGER + 0xC);
+        match kind {
+            203 => {
+                let now = if state & 1 == 0 { 100.0 } else { timer };
+                prop_assert_eq!((falls, word(&after, TRIGGER + 0xC)), (out && now > 3.0, state | 1));
+                prop_assert_eq!(rf(&after, TRIGGER + 0x10), if now > 3.0 { 0.0 } else { now });
+            }
+            106 => prop_assert_eq!((falls, word(&after, TRIGGER + 0xC)), (out, state)),
+            _ => {
+                prop_assert!(!falls && word(&after, TRIGGER + 0xC) == state);
+                prop_assert_eq!([word(&after, MESSAGE[1]), word(&after, MESSAGE[2])], [u32::from(text.starts_with(b"~_")), 3.0f32.to_bits()]);
+                prop_assert_eq!([0x190, 0x218, 0x1A0].map(|off| rf(&after, POD + off)), [32.0, 100.0, 0.0]);
+            }
+        }
+    }
+}

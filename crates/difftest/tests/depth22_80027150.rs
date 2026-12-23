@@ -369,6 +369,44 @@ fn put_pod(s: &mut State, seed: u64, flags: [u32; 2], pak: bool, pilot: u32) {
     wr(s, 0x8011_3688, 1);
 }
 
+/// A pod whose engine may be lost, and its flags.
+#[allow(clippy::too_many_arguments)]
+fn put_lost(seed: u64, cursor: u32, can: u32, noise: [u32; 2], pak: bool, pilot: u32, places: [[f32; 3]; 2], flash: bool, free: [bool; 4], random: u32) -> (State, [u32; 2]) {
+    let mut s = quiet(seed, cursor, |_| -0.25);
+    put_pools(&mut s, seed, &[(TEST, 0, 0x40), (SMOK, 4, 0x100)]);
+    s.randomise_memory(seed ^ 0x767, PUFFS, 0x400);
+    wr(&mut s, POOL_LIST + 0x80 + 0x24, MARK);
+    for (k, free) in (0..).zip(free) {
+        let e = PUFFS + 0x100 * k;
+        wr(&mut s, e, SMOK);
+        let h = word(&s, e + 4);
+        wr(&mut s, e + 4, if free { h | 0x100 } else { h & !0x100 });
+    }
+    put_random(&mut s, random);
+    // Clear of what stops it but for the bits of `can`.
+    let flags = [
+        noise[0] & !0x7000 & !0x20 | (can >> 1 & 7) << 12 | if noise[0] & 1 != 0 || noise[1] & 1 == 0 { 0x20 } else { 0 },
+        noise[1] & !0x4000 & !0x400_0000 | (can & 1) << 14 | if noise[1] & 1 != 0 { 0x400_0000 } else { 0 },
+    ];
+    let flags = if can >> 4 & 1 != 0 { [flags[0] & !0x20, flags[1] & !0x400_0000] } else { flags };
+    let flags = if can == 0x10 { [flags[0], 0] } else { flags };
+    put_pod(&mut s, seed, flags, pak, pilot);
+    for (at, p) in [0x3C0, 0x400].into_iter().zip(places) {
+        for (k, x) in (0..).zip(p) {
+            wf(&mut s, POD + at + 4 * k, x);
+        }
+    }
+    // The flash: a node without children, one animation at its end.
+    s.randomise_memory(seed ^ 0x768, FLASH, 0x300);
+    for (a, v) in [(0x8011_C7A0, if flash { FLASH } else { 0 }), (0x8011_C7A4, FLASH + 0x100), (FLASH, 0xD065), (FLASH + 0x14, 0), (FLASH + 0x100, FLASH + 0x110), (FLASH + 0x104, 0), (FLASH + 0x110 + 0x100, seed as u32 & !0x1000_0000), (FLASH + 0x110 + 0x104, 2), (FLASH + 0x110 + 0x11C, FLASH + 0x280), (0x8011_C8D8, 7), (0x8011_C8DC, 5), (POD + 0x344, 0), (POD + 0x348, FLASH)] {
+        wr(&mut s, a, v);
+    }
+    for (a, x) in [(FLASH + 0x110 + 0x108, 2.0), (FLASH + 0x110 + 0x114, 0.5), (FLASH + 0x280, 0.0), (FLASH + 0x284, 2.0)] {
+        wf(&mut s, a, x);
+    }
+    (s, flags)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
@@ -377,38 +415,7 @@ proptest! {
     #[test]
     fn func_80070764(seed: u64, cursor in heap(), can in prop_oneof![6 => Just(0u32), 1 => Just(0x10u32), 1 => 1u32..64], noise: [u32; 2], engines in prop_oneof![6 => 0u32..4, 1 => any::<u32>()], pak: bool, pilot in 0u32..23, places in prop::array::uniform2(prop::array::uniform3(-900.0f32..900.0)), flash: bool, free: [bool; 4], random: u32) {
         let _rom = install_rom_doubles();
-        let mut s = quiet(seed, cursor, |_| -0.25);
-        put_pools(&mut s, seed, &[(TEST, 0, 0x40), (SMOK, 4, 0x100)]);
-        s.randomise_memory(seed ^ 0x767, PUFFS, 0x400);
-        wr(&mut s, POOL_LIST + 0x80 + 0x24, MARK);
-        for (k, free) in (0..).zip(free) {
-            let e = PUFFS + 0x100 * k;
-            wr(&mut s, e, SMOK);
-            let h = word(&s, e + 4);
-            wr(&mut s, e + 4, if free { h | 0x100 } else { h & !0x100 });
-        }
-        put_random(&mut s, random);
-        // Clear of what stops it but for the bits of `can`.
-        let flags = [
-            noise[0] & !0x7000 & !0x20 | (can >> 1 & 7) << 12 | if noise[0] & 1 != 0 || noise[1] & 1 == 0 { 0x20 } else { 0 },
-            noise[1] & !0x4000 & !0x400_0000 | (can & 1) << 14 | if noise[1] & 1 != 0 { 0x400_0000 } else { 0 },
-        ];
-        let flags = if can >> 4 & 1 != 0 { [flags[0] & !0x20, flags[1] & !0x400_0000] } else { flags };
-        let flags = if can == 0x10 { [flags[0], 0] } else { flags };
-        put_pod(&mut s, seed, flags, pak, pilot);
-        for (at, p) in [0x3C0, 0x400].into_iter().zip(places) {
-            for (k, x) in (0..).zip(p) {
-                wf(&mut s, POD + at + 4 * k, x);
-            }
-        }
-        // The flash: a node without children, one animation at its end.
-        s.randomise_memory(seed ^ 0x768, FLASH, 0x300);
-        for (a, v) in [(0x8011_C7A0, if flash { FLASH } else { 0 }), (0x8011_C7A4, FLASH + 0x100), (FLASH, 0xD065), (FLASH + 0x14, 0), (FLASH + 0x100, FLASH + 0x110), (FLASH + 0x104, 0), (FLASH + 0x110 + 0x100, seed as u32 & !0x1000_0000), (FLASH + 0x110 + 0x104, 2), (FLASH + 0x110 + 0x11C, FLASH + 0x280), (0x8011_C8D8, 7), (0x8011_C8DC, 5), (POD + 0x344, 0), (POD + 0x348, FLASH)] {
-            wr(&mut s, a, v);
-        }
-        for (a, x) in [(FLASH + 0x110 + 0x108, 2.0), (FLASH + 0x110 + 0x114, 0.5), (FLASH + 0x280, 0.0), (FLASH + 0x284, 2.0)] {
-            wf(&mut s, a, x);
-        }
+        let (mut s, flags) = put_lost(seed, cursor, can, noise, pak, pilot, places, flash, free, random);
         (s.ctx.gpr[A0], s.ctx.gpr[A1]) = (sext(POD), sext(engines));
         let after = run("func_80070764", misc::func_80070764, &s)?;
         let happens = (flags[0] & 0x20 != 0 || flags[1] & 0x400_0000 != 0) && flags[1] & 0x4000 == 0 && flags[0] & 0x7000 == 0;
@@ -765,5 +772,32 @@ proptest! {
         let _rom = install_rom_doubles();
         let _count = hw::install_count(vec![seed as u32]);
         podium_check(&put_podium(seed, cursor, &c, random), &c)?;
+    }
+}
+
+// ---- func_8007CD50: a trigger's event that takes an engine (its others are in depth5_80050F88.rs) ----
+
+const TRIGGER: u32 = 0x8037_8000;
+const DESCRIPTOR: u32 = 0x8037_8100;
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(384))]
+
+    /// One or the other engine, by a random number.
+    #[test]
+    fn func_8007CD50(seed: u64, cursor in heap(), can in prop_oneof![6 => Just(0u32), 1 => Just(0x10u32), 1 => 1u32..64], noise: [u32; 2], pak: bool, pilot in 0u32..23, places in prop::array::uniform2(prop::array::uniform3(-900.0f32..900.0)), flash: bool, free: [bool; 4], random: u32) {
+        let _rom = install_rom_doubles();
+        let (mut s, flags) = put_lost(seed, cursor, can, noise, pak, pilot, places, flash, free, random);
+        s.randomise_memory(seed ^ 0xCD50, SP_AT - 0x400, 0x400);
+        s.randomise_memory(seed ^ 0xCD51, TRIGGER, 0x200);
+        wr(&mut s, TRIGGER + 0x4C, DESCRIPTOR);
+        let last = word(&s, DESCRIPTOR + 0x24) & 0xFFFF;
+        wr(&mut s, DESCRIPTOR + 0x24, 104 << 16 | last);
+        (s.ctx.gpr[A0], s.ctx.gpr[A1]) = (sext(TRIGGER), sext(POD));
+        let after = run("func_8007CD50", misc::func_8007CD50, &s)?;
+        let happens = (flags[0] & 0x20 != 0 || flags[1] & 0x400_0000 != 0) && flags[1] & 0x4000 == 0 && flags[0] & 0x7000 == 0;
+        let engine = if randoms(&s, 1)[0] < 0.5 { 0x1_0000 } else { 0x8000 };
+        prop_assert_eq!(word(&after, POD + 0x64), if happens { flags[1] | 0x4000 | engine } else { flags[1] });
+        prop_assert_eq!([word(&after, TRIGGER + 0xC), word(&after, TRIGGER + 0x14)], [word(&s, TRIGGER + 0xC), 0]);
     }
 }

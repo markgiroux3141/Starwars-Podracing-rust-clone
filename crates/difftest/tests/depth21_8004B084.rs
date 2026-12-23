@@ -9,7 +9,7 @@
 // Tests are named after the functions (func_8004B084), capitals included.
 #![allow(non_snake_case)]
 
-use difftest::hw;
+use difftest::{hw, mq};
 use difftest::rom::{baserom, install_rom_doubles};
 use difftest::world::{blocks, world, Heap, HEAP_8MB};
 use difftest::{compare, State};
@@ -678,5 +678,386 @@ proptest! {
         if sky && planet == 4 && (course == 1 || course == 2) {
             prop_assert_eq!(word(&after, SKY + 4), word(&s, SKY + 4) & !3);
         }
+    }
+}
+
+// ---- func_8005EF08: a race's scene ----
+
+/// The ROM's models of tracks.
+fn tracks() -> BoxedStrategy<u32> {
+    let all: Vec<u32> = (0..blocks().models.count).filter(|&id| blocks().models.entry(id).iter().flatten().any(|part| part.starts_with(b"Trak"))).map(|id| id as u32).collect();
+    prop::sample::select(all).boxed()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    /// Any track on any planet and course. (A trigger's element has at least 0x58 bytes.)
+    #[test]
+    fn func_8005EF08(seed: u64, cursor in heap(), track in tracks(), planet in prop_oneof![1 => Just(4u32), 3 => 0u32..8], course in prop_oneof![1 => Just(0u32), 3 => 0u32..4], split: bool, size in (0x16u32..0x30).prop_map(|k| 4 * k)) {
+        let _rom = install_rom_doubles();
+        let mut s = state(seed, cursor);
+        s.randomise_memory(seed ^ 0xEF08, TRACK, 0x200);
+        s.randomise_memory(seed ^ 0xEF09, 0x800D_6960, 0x24);
+        s.randomise_memory(seed ^ 0xEF0A, SP_AT - 0x600, 0x600);
+        put_pools(&mut s, seed, &[(0x546F_7373, 0, size), (0x536D_6F6B, 0, size), (TRIG, 0, size)]);
+        // (A pool without a callback gives no element, and without a trigger's the C crashes: func_8005F31C,
+        // a verified callback, counts in `[elem + 0x14]`.)
+        for k in 0..3 {
+            wr(&mut s, POOL_LIST + 0x40 + 0x40 * k + 0x24, 0x8005_F31C);
+        }
+        for (a, v) in [(TRACK + 0x1AC, planet), (TRACK + 0x1C0, course), (TRACK + 0x1B0, track), (0x8009_B790, ENTRY_LIST), (0x800A_6950, u32::from(split)), (0x8009_A2B8, 0), (0x800A_5B5C, 0)] {
+            wr(&mut s, a, v);
+        }
+        s.ctx.gpr[A0] = sext(TRACK);
+        let _c = hw::install_count(vec![seed as u32]);
+        let after = run("func_8005EF08", misc::func_8005EF08, &s)?;
+        let (group, child) = (0x8011_AC60, |k: u32| word(&after, 0x8011_AC80 + 4 * k));
+        prop_assert_eq!([0, 0x14, 0x18].map(|off| word(&after, group + off)), [0x5064, 15, 0x8011_AC80]);
+        // The track as the C loads it first.
+        let mut w = s.clone();
+        let head = load(&mut w, track);
+        prop_assert_eq!([child(0), child(3), word(&after, TRACK + 0x30)], [word(&w, head + 8), word(&w, head), word(&w, head)]);
+        prop_assert_eq!(word(&after, 0x800A_6964), word(&w, if split { head + 8 } else { 0x800A_6964 }));
+        prop_assert_eq!(child(2) != 0, planet == 4 && course == 0);
+        prop_assert_eq!([child(1), child(10)], [0x8011_AD10, 0x8011_ACC0]);
+        // Hidden: the six parts and the three models.
+        let parts = (0..6).map(|k| word(&after, TRACK + 0x10 + 4 * k)).filter(|&n| n != 0);
+        for n in parts.chain([child(8), child(13), child(14)]) {
+            prop_assert_eq!(word(&after, n + 4) & 3, 0);
+        }
+        prop_assert_eq!(word(&after, TRACK + 0x28), child(8));
+        prop_assert!((0..4).all(|j| word(&after, misc::RECORDS_170 + 0x170 * j + 0x168) == group));
+        prop_assert_eq!(word(&after, 0x8009_A28C), 2 | match course { 1 => 0x20, 2 => 0x40, _ => 0x10 });
+    }
+}
+
+// ---- func_8004BE90: what a page of the menus shows ----
+
+const SAVED_BLOCK: u32 = 0x8011_3680;
+const NAME: u32 = 0x8011_3E60;
+
+/// What a page of the menus is made of ([`func_8004BE90`]).
+#[derive(Clone, Debug)]
+struct Page {
+    seed: u64,
+    kind: u32,
+    loaded: u32,
+    pilots: [u8; 7],
+    players: u8,
+    track: u8,
+    many: u8,
+    chosen: u32,
+    flags: u32,
+    name: u32,
+    own: [(u8, u8); 7],
+}
+
+fn put_page(c: &Page) -> State {
+    let Page { seed, kind, loaded, pilots, players, track, many, chosen, flags, name, own } = c.clone();
+    let mut s = state(seed, HEAP_8MB.cursor);
+    s.randomise_memory(seed ^ 0xBE90, MENU, 0x100);
+    s.randomise_memory(seed ^ 0xBE91, SP_AT - 0x400, 0x400);
+    s.randomise_memory(seed ^ 0xBE92, RANDOM, 0x10);
+    s.randomise_memory(seed ^ 0xBE93, NAME, 0x40);
+    put_pools(&mut s, seed, &[(0x1234_5678, 3, 0x40), (ELMO, 60, 0xC8)]);
+    // The heap at its level 3, nothing to wait for, no sounds.
+    for (a, v) in [(LEVEL, 3), (CURSORS + 4, HEAP_8MB.cursor), (CURSORS + 8, HEAP_8MB.cursor + 0x1000), (CURSORS + 0xC, HEAP_8MB.cursor + 0x3000), (0x800A_68A0, 1), (0x8009_A2B8, 0)] {
+        wr(&mut s, a, v);
+    }
+    for k in 0..31 {
+        wr(&mut s, 0x8009_A32C + 4 * k, 0);
+    }
+    // Some models there before.
+    for a in (NODES..SCENES + 0x260).step_by(4) {
+        wr(&mut s, a, 0);
+    }
+    for k in (5..0x97).step_by(9) {
+        let head = MENU + 0x200 + 0x10 * k;
+        (wr(&mut s, head, head + 4), wr(&mut s, SCENES + 4 * k, head), wr(&mut s, NODES + 4 * k, head + 4));
+    }
+    for (a, v) in [(MENU + 8, kind), (MENU + 0x3C, loaded), (MENU + 0x38, seed as u32), (SAVED_BLOCK + 8, flags), (SAVED_BLOCK + 0x10, chosen), (0x800D_76F0, flags.rotate_left(11)), (0x8009_B7D8, flags.rotate_left(20))] {
+        wr(&mut s, a, v);
+    }
+    (wb(&mut s, SEEDED, 1), wb(&mut s, MENU + 0x70, players), wb(&mut s, MENU + 0x5D, track), wb(&mut s, NAME + 0x1C, many));
+    for k in 0..4 {
+        (wb(&mut s, MENU + 0x72 + k, pilots[k as usize]), wb(&mut s, 0x8011_3E68 + k, seed.rotate_left(8 * k) as u8));
+    }
+    for k in 0..3 {
+        wb(&mut s, MENU + 0xCC + k, pilots[k as usize + 4]);
+    }
+    for k in 0..3 {
+        if name < 2 {
+            let b = byte(&s, 0x800A_AE44 + 4 * name + k);
+            wb(&mut s, NAME + k, b);
+        }
+    }
+    for c in 0..7 {
+        let k = c as usize;
+        for (a, v) in [(0x8011_3E7D + c, own[k].0), (0x8011_3E84 + c, own[k].1), (0x8011_A211 + 3 * c, own[6 - k].0), (0x8011_A212 + 3 * c, own[6 - k].1)] {
+            wb(&mut s, a, v);
+        }
+    }
+    s
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    /// Any page, any pilots, one that can be chosen at least; the hangar loaded already, or something else.
+    #[test]
+    fn func_8004BE90(seed: u64, kind in prop_oneof![12 => 0u32..20, 3 => Just(18u32), 6 => prop::sample::select(vec![4u32, 7, 8, 15, 16, 17]), 1 => any::<u32>()], loaded in prop_oneof![1 => Just(3u32), 2 => 0u32..3], pilots in prop::array::uniform7(0u8..23), players in prop_oneof![6 => 1u8..5, 1 => Just(0u8), 1 => Just(0xFFu8)], track in 0u8..25, many in 0u8..6, chosen in prop_oneof![1 => (1u32..23).prop_map(|k| 1 << k), 1 => (19u32..23).prop_map(|k| 1 << k), 2 => (1u32..0x80_0000).prop_map(|x| x | 2)], flags: u32, name in 0u32..3, own in prop::array::uniform7((0u8..6, any::<u8>()))) {
+        let _rom = install_rom_doubles();
+        let _count = hw::install_count(vec![seed as u32]);
+        let s = put_page(&Page { seed, kind, loaded, pilots, players, track, many, chosen, flags, name, own });
+        let mut s = s;
+        s.ctx.gpr[A0] = sext(MENU);
+        let after = run("func_8004BE90", misc::func_8004BE90, &s)?;
+        let wanted = match kind {
+            0 | 6 => u32::MAX,
+            4 => 1,
+            7 => 0,
+            8 | 15 | 17 => 2,
+            14 => word(&s, MENU + 0x38),
+            16 => 0x4C,
+            19.. => u32::MAX,
+            _ => 3,
+        };
+        prop_assert_eq!(word(&after, MENU + 0x38), wanted);
+        if kind == 14 || (wanted, loaded) == (3, 3) {
+            prop_assert!((NODES..SCENES + 0x260).step_by(4).all(|a| word(&after, a) == word(&s, a)));
+            prop_assert_eq!([LEVEL, CURSORS + 8, CURSORS + 0xC].map(|a| word(&after, a)), [LEVEL, CURSORS + 8, CURSORS + 0xC].map(|a| word(&s, a)));
+            return Ok(());
+        }
+        prop_assert_eq!(word(&after, LEVEL), if wanted == 3 { 3 } else { 2 });
+        // The figures `(place, pilot)`, and others `(place, how)`.
+        let of_track = u32::from(byte(&s, 0x800A_21C2 + 12 * u32::from(track)));
+        let players = (players as i8).max(0) as u32;
+        let own = |i: u32| u32::from(pilots[i as usize]);
+        let (mut people, mut figures, mut pods, mut places): (Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<u32>, Vec<u32>) = Default::default();
+        let mut images = vec![];
+        let mut other = false;
+        match kind {
+            _ if wanted == 3 => {
+                places.extend((0x3D..0x49).chain(0x62..0x7B).chain([0x53, 6]));
+                people.push((0x1C, own(0)));
+                figures.extend([(0x16, 7), (0x17, 0xA)]);
+                let lit = flags & 0x40 != 0 && flags.rotate_left(11) & 4 != 0;
+                prop_assert_eq!(byte(&after, MENU + 0x51), u8::from(lit));
+                let own = if !lit && flags & 0x20 != 0 { 6 } else { 2 };
+                images.extend([(0x4D, if lit { 0xAA } else { 0xA0 }, own), (0x4E, 0xA1, 1), (0x51, 0xA2, 1), (0x4F, 0xA4, 1), (0x50, 0xA5, 1), (0x5F, 0x60, 0x8001), (0x4C, 0x88, 1), (0x45, 0x89, 1), (0x82, 0x1A, 1)]);
+                // Two by chance: one of those that can be chosen, one of the others.
+                let mut w = s.clone();
+                w.ctx.gpr[SP] = sext(SP_AT - 0x400);
+                let mut next = |of: f32, from: u32| loop {
+                    w.run(game::imports::func_80082BE0);
+                    let k = (w.ctx.gpr[V0] as i32 as f32 / 2_147_483_648.0 * of) as u32 + from;
+                    if chosen >> k & 1 != 0 {
+                        break k;
+                    }
+                };
+                people.push((0x38, next(22.0, 1)));
+                if chosen & 0x7_FFFF == 0 {
+                    other = true;
+                } else {
+                    figures.push((0x39, 1));
+                }
+            }
+            0..=3 | 5 | 6 | 9..=14 | 19.. => {}
+            8 => {
+                pods.extend((0..players).map(own));
+                people.extend((0..players).map(|i| (0x1C + i, own(i))));
+                figures.extend((0..u32::from(many)).map(|i| (0x34 + i, 1)));
+                figures.extend([(0x13, 4), (0x14, 5)]);
+                places.extend((7..0xF).chain(0x55..0x62).chain(0x8E..0x96));
+                images.extend([(0x5F, 0x8F, 0xA001), (0x70, 0x8C, 0xA001), (0x54, 0x91, 0x8001)]);
+            }
+            15 => {
+                pods.extend([own(0), of_track]);
+                people.extend([(0x1C, own(0)), (0x1D, of_track)]);
+                images.extend([(0x7F, 0x1A, 1), (0x80, 0x1A, 1)]);
+            }
+            16 => {
+                people.extend((0..3).map(|i| (0x1C + i, own(4 + i))));
+                places.extend(0x4C..0x53);
+            }
+            17 => {
+                pods.push(of_track);
+                figures.push((0x34, 1));
+                images.extend([(0x7F, 0x1A, 1), (0x80, 0x1A, 1)]);
+            }
+            _ => {
+                people.extend((0..players).map(|i| (0x1C + i, own(i))));
+                figures.extend((many..4).map(|i| (0x34 + u32::from(i - many), 1)));
+                figures.extend([(0x15, 3), (0x17, 0xA), (0x1B, 9), (0x19, 0xB), (0x18, 0xC), (0x1A, 8)]);
+                places.extend((0xB..0xF).chain(0x8E..0x95).chain([0x53]).chain((0..word(&after, COUNT)).map(|k| 0x62 + k)));
+                if flags.rotate_left(20) >> 14 & 1 != 0 && name < 2 {
+                    figures.push(if name == 0 { (0x13, 4) } else { (0x14, 5) });
+                }
+                images.extend([(0x71, 0x95, 0xA001), (0x7E, 0x9F, 0xA001), (0x54, 0x91, 0x8001)]);
+            }
+        }
+        for (id, image, flags) in images {
+            picture(&after, id, image, flags)?;
+        }
+        let elmo = |k: u32| 0x8014_3000 + 0xC8 * k;
+        for &(k, pilot) in &people {
+            let height = word(&s, 0x800A_31E0 + 0x34 * pilot + 0x20);
+            prop_assert_eq!([8, 0xC, 0xBC].map(|off| word(&after, elmo(k) + off)), [2, k, height], "{:#X}", k);
+        }
+        if other {
+            // (Any that can't be chosen: the figure before it has drawn some numbers of its own.)
+            let height = word(&after, elmo(0x39) + 0xBC);
+            prop_assert!((0..23).any(|k| chosen >> k & 1 == 0 && height == word(&s, 0x800A_31E0 + 0x34 * k + 0x20)));
+            prop_assert_eq!([8, 0xC].map(|off| word(&after, elmo(0x39) + off)), [2, 0x39]);
+            places.push(0x39);
+        }
+        for &(k, how) in &figures {
+            prop_assert_eq!([8, 0xC, 0xBC].map(|off| word(&after, elmo(k) + off)), [how, k, if how == 1 { 90.0f32 } else { -1.0 }.to_bits()], "{:#X}", k);
+        }
+        for (i, &pilot) in (0..).zip(&pods) {
+            prop_assert_eq!(word(&after, word(&after, SCENES + 4 * (0xF + i)) + 0xF0), pilot);
+        }
+        places.extend(people.iter().chain(&figures).map(|f| f.0));
+        places.extend((0..pods.len() as u32).map(|i| 0xF + i));
+        places.sort_unstable();
+        let there: Vec<u32> = (0..0x97).filter(|k| word(&after, SCENES + 4 * k) != 0).collect();
+        prop_assert_eq!(there, places);
+    }
+}
+
+// ---- func_800469B4: a page of the menus begins ----
+
+/// What the C's steps are, one after the other, on a copy.
+fn page_model(s: &State, page: u32) -> State {
+    let mut w = s.clone();
+    let go = |w: &mut State, f: RecompFn, args: &[u32]| {
+        w.ctx.gpr[SP] = sext(SP_AT - 0x128);
+        for (k, &v) in args.iter().enumerate() {
+            w.ctx.gpr[A0 + k] = sext(v);
+        }
+        w.run(f);
+    };
+    let at = |w: &State, off: u32| word(w, MENU + off);
+    if at(s, 0x14) & 1 != 0 {
+        let (last, loaded) = (at(s, 8), at(s, 0x38));
+        w.rdram.mem().write_u16(0x800A_219C, 0);
+        for (a, v) in [(MENU + 8, page), (MENU + 0xC, last), (MENU + 0x3C, loaded), (MENU + 0x54, 0), (MENU + 0x58, 0), (0x800A_2198, u32::MAX), (0x800A_4BBC, 1)] {
+            wr(&mut w, a, v);
+        }
+        w.rdram.mem().write_u8(MENU + 0x5C, 1);
+        if word(s, 0x800A_4BDC) != 0 || loaded == 3 || last != 3 && page != 3 {
+            if page != 0 {
+                go(&mut w, game::imports::func_8004BE90, &[MENU]);
+                go(&mut w, game::imports::func_8004CA50, &[MENU]);
+            }
+            for a in [0x8011_A278, 0x8011_A27C, 0x8011_A280] {
+                wr(&mut w, a, 0);
+            }
+            let flags = at(&w, 0x14) | 4;
+            wr(&mut w, MENU + 0x14, flags);
+        }
+    }
+    // The voice's flags, the picture's size, by the page now on.
+    let set = game::imports::func_8000953C as RecompFn;
+    let clear = game::imports::func_8000955C as RecompFn;
+    let [page, last, loaded, before] = [8, 0xC, 0x38, 0x3C].map(|off| at(&w, off));
+    go(&mut w, if matches!(page, 1 | 2 | 5 | 9 | 12 | 13) { set } else { clear }, &[0, 0x8000_0000]);
+    let mode = match page {
+        0 | 1 => 0,
+        3 => [5, 6, 4].get(loaded as usize).copied().unwrap_or(1),
+        4 => {
+            if before != 1 {
+                go(&mut w, set, &[0, 0x20]);
+                go(&mut w, clear, &[0, 1]);
+            }
+            6
+        }
+        7 => {
+            if before != 0 || last == 3 {
+                go(&mut w, set, &[0, 0x20]);
+                go(&mut w, set, &[0, 1]);
+            }
+            5
+        }
+        8 => 4,
+        15 => 2,
+        16 => 7,
+        _ => 1,
+    };
+    go(&mut w, game::imports::func_80039EC0, &[mode]);
+    wr(&mut w, 0x8011_8EF8, page);
+    w
+}
+
+fn page_check(s: &State, page: u32) -> Result<State, TestCaseError> {
+    let after = run("func_800469B4", misc::func_800469B4, s)?;
+    let want = page_model(s, page);
+    let differs = (0x8000_0000..0x8080_0000u32).step_by(4).find(|&a| word(&after, a) != word(&want, a) && !(SP_AT - 0x1000..SP_AT).contains(&a));
+    prop_assert_eq!(differs.map(|a| (a, word(&after, a), word(&want, a))), None);
+    // The name, on the stack.
+    let name = match word(&after, MENU + 8) {
+        0 => 0x800A_AD20,
+        1 => 0x800A_AD28,
+        2 => 0x800A_AD30,
+        3 => 0x800A_AD44,
+        4 => 0x800A_AD50,
+        5 => 0x800A_AD5C,
+        7 => 0x800A_AD3C,
+        8 => 0x800A_AD6C,
+        9 => 0x800A_AD80,
+        12 => 0x800A_AD90,
+        13 => 0x800A_ADA0,
+        _ => 0x800A_ADB0u32,
+    };
+    let byte = |s: &State, a: u32| word(s, a & !3).to_be_bytes()[(a & 3) as usize];
+    let long = (0..).position(|k| byte(s, name + k) == 0).unwrap() as u32;
+    prop_assert!((0..=long).all(|k| byte(&after, SP_AT - 0x100 + k) == byte(s, name + k)));
+    Ok(after)
+}
+
+/// What sets the picture's size looks at: the television, the memory, the size it has, the queue it waits for.
+fn put_television(s: &mut State, seed: u64, was: u32) {
+    s.rdram.mem().write_u16(0x8011_4484, (seed >> 32) as u16 % 14);
+    for (a, v) in [(0x8000_0300, 1), (0x8000_0318, 0x80_0000), (0x8009_A2B8, 0), (0x800A_40F0, 7), (0x800A_40F4, was)] {
+        wr(s, a, v);
+    }
+    let q = 0x800D_9C10;
+    for (off, v) in [(0, 0x800A_7BB0), (4, 0x800A_7BB0), (8, 4), (0xC, 0), (0x10, 8), (0x14, 0x8014_1300)] {
+        wr(s, q + off, v);
+    }
+    for k in 0..8 {
+        wr(s, 0x8014_1300 + 4 * k, 0);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// With something else to be loaded for the page. (Without: depth24_8004CA50.rs.)
+    #[test]
+    fn func_800469B4_loads(seed: u64, (last, page) in (0u32..19, prop_oneof![1 => 1u32..20, 1 => prop::sample::select(vec![4u32, 7, 8, 15, 16, 17])]), loaded in 0u32..4, pilots in prop::array::uniform7(0u8..23), players in 1u8..5, track in 0u8..25, (many, name) in (0u8..5, 0u32..3), chosen in (1u32..0x80_0000).prop_map(|x| x | 2), flags: u32, was in 0u32..8) {
+        let _rom = install_rom_doubles();
+        let _q = mq::install();
+        let _count = hw::install_count(vec![seed as u32]);
+        let (_i, _) = hw::install_int_mask(0x3F);
+        let own = [0, 1, 2, 3, 4, 5, 6].map(|k| ((seed >> (8 * k)) as u8 % 6, (seed >> k) as u8));
+        let mut s = put_page(&Page { seed, kind: last, loaded, pilots, players, track, many, chosen, flags, name, own });
+        put_television(&mut s, seed, was);
+        s.randomise_memory(seed ^ 0x3068, 0x8012_0DF0, 0x5C0);
+        for k in 0..4 {
+            let r = 0x8012_0DF0 + 0x170 * k;
+            wr(&mut s, r + 4, k);
+            for (off, x) in [(0x134, 50.0), (0x138, 1.3), (0x13C, 1.0), (0x140, 10.0), (0x144, 900.0), (0x148, 2.0), (0x14C, 1.0), (0x150, 0.5), (0x154, 1.0)] {
+                wf(&mut s, r + off, x);
+            }
+        }
+        s.randomise_memory(seed ^ 0x3069, 0x8011_A240, 0x30);
+        s.randomise_memory(seed ^ 0x306A, 0x8011_8D20, 0x220);
+        s.rdram.mem().write_f64(0x8012_0BF0, 0.03125);
+        wr(&mut s, MENU + 0x14, flags | 1);
+        (wr(&mut s, 0x800A_4BDC, 1), wr(&mut s, 0x800A_21B0, flags >> 30));
+        (s.ctx.gpr[A0], s.ctx.gpr[A1]) = (sext(MENU), sext(page));
+        page_check(&s, page)?;
     }
 }

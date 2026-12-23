@@ -159,7 +159,7 @@ def generate(src, bad):
             copies.append(f'#[allow(warnings)]\nunsafe fn {name}__m{k}({params}){ret} {{ // BEGIN {k}\n{body2}\n}}\n')
             arms.append(f'        {k} => {name}__m{k}({args}),')
         sig = src[m.start():m.end()]
-        disp = (sig + '\n    match crate::mutant() {\n' + '\n'.join(arms) + f'\n        _ => {name}__m0({args}),\n    }}\n}}\n\n'
+        disp = (sig + '\n    unsafe { match crate::mutant() {\n' + '\n'.join(arms) + f'\n        _ => {name}__m0({args}),\n    }} }}\n}}\n\n'
                 + f'#[allow(warnings)]\nunsafe fn {name}__m0({params}){ret} {{\n' + '\n'.join(lines) + '\n}\n\n' + '\n'.join(copies))
         src = src[:start] + disp + src[end:]
     return src, mutants

@@ -520,6 +520,27 @@ pub mod fpu {
         to_f32(x, mode)
     }
 
+    /// `CVT_L_D` (`cvt.l.d`): `llrint` under `mode`. On MSVC, NaN and any
+    /// value whose rounded result is outside `i64` give 0, but 2^63 itself
+    /// `i64::MIN`.
+    pub fn cvt_l_d(x: f64, mode: u32) -> u64 {
+        const END: f64 = 9_223_372_036_854_775_808.0;
+        let r = round_f64(x, mode);
+        if (-END..END).contains(&r) {
+            r as i64 as u64
+        } else if r == END {
+            1 << 63
+        } else {
+            0
+        }
+    }
+
+    /// `CVT_L_S` (`cvt.l.s`): `llrintf` under `mode`, out of range as
+    /// [`cvt_l_d`].
+    pub fn cvt_l_s(x: f32, mode: u32) -> u64 {
+        cvt_l_d(f64::from(x), mode)
+    }
+
     /// IDO's float → unsigned word idiom (NOTES.md, "FPU control register")
     /// as N64Recomp's C runs it, on registers `save`, `tmp` and FPRs `dst`,
     /// `src`:

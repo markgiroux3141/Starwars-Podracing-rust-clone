@@ -155,6 +155,8 @@ proptest! {
         let mut s = state(seed);
         wr(&mut s, LEVEL, level);
         wr(&mut s, CURSORS + 4 * level, (cursor & !3) + off);
+        // (The list of cursors ends with a 0: func_8002FC80 walks it to there.)
+        wr(&mut s, CURSORS + 8, 0);
         wr(&mut s, HEAP_END, end);
         wr(&mut s, 0x8000_0318, mem);
         let mut w = s.clone();

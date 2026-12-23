@@ -429,3 +429,140 @@ fn func_80027A0C_start() {
     assert_eq!(row(&after, EYE), [0.0, 500.0, -97.0]);
     assert_eq!(row(&after, FLIGHT + 0x14), [0.0; 3]);
 }
+
+// ---- func_80026B3C: the two pilots before a race ----
+
+const FACES: u32 = 0x800D_70D0;
+const TWO: u32 = 0x800D_6C20;
+const FACE_MENU: u32 = 0x8039_2000;
+const ELMO: u32 = 0x8039_4000;
+const NAMES: u32 = 0x800A_2588;
+
+#[derive(Clone, Debug)]
+struct Faces {
+    pod: Whole,
+    there: [bool; 2],
+    figures: [bool; 2],
+    starts: bool,
+    time: f32,
+    told: [bool; 2],
+    dt: f32,
+    keys: u32,
+    pilot: u8,
+    track: u8,
+    own: u8,
+}
+
+fn faces() -> BoxedStrategy<Faces> {
+    let time = prop_oneof![6 => 0.0f32..5.0, 1 => -1.0f32..0.1, 1 => prop::sample::select(vec![4.5f32, 2.75, 2.5, 0.25, 0.0])];
+    (
+        (whole(), prop::array::uniform2(prop::bool::weighted(0.6)), any::<[bool; 2]>(), prop::bool::weighted(0.3)),
+        (time, any::<[bool; 2]>(), prop_oneof![4 => 0.0f32..0.1, 1 => Just(0.0f32)], prop_oneof![5 => Just(0u32), 1 => any::<u32>()]),
+        (prop_oneof![3 => 0u8..23, 1 => Just(7u8), 1 => Just(17u8)], 0u8..25, 0u8..23),
+    )
+        .prop_map(|((pod, there, figures, starts), (time, told, dt, keys), (pilot, track, own))| Faces { pod, there, figures, starts, time, told, dt, keys, pilot, track, own })
+        .boxed()
+}
+
+fn put_faces(c: &Faces) -> State {
+    let mut s = put_whole(&c.pod);
+    if !c.there[0] && c.pod.left == 5 {
+        // (At 4 a pod's boxes are made from the first one's model.)
+        wr(&mut s, LEFT, 3);
+    }
+    let mut x = Stream(c.pod.seed ^ 0x6B3C);
+    x.put(&mut s, 0x8011_8D60, 0x60, 90.0);
+    x.put(&mut s, FACES + 0x10, 0x10, 90.0);
+    x.put(&mut s, TWO, 20, 90.0);
+    let nodes = 0x8039_0000;
+    x.put(&mut s, nodes + 0x100, 0x80, 50.0);
+    wr(&mut s, nodes + 0x100, 0xD064);
+    (wr(&mut s, nodes, nodes + 0x100), wr(&mut s, nodes + 4, 0));
+    for k in 0..2 {
+        wr(&mut s, 0x8011_A578 + 4 * k, if c.figures[k as usize] { nodes } else { 0 });
+        wr(&mut s, BOXED + 4 * k, if c.there[k as usize] { LIST } else { 0 });
+        wr(&mut s, FACES + 4 + 4 * k, u32::from(c.told[k as usize]));
+    }
+    let (elmo, pools) = (u32::from_be_bytes(*b"Elmo"), ELMO - 0x100);
+    for (a, v) in [
+        (STARTS, u32::from(c.starts) << 8),
+        (FACES, c.time.to_bits()),
+        (FRAME, c.dt.to_bits()),
+        (OVER, 1),
+        (KEYS, c.keys),
+        (0x800A_4970, 0),
+        (FACE_MENU + 0x5C, u32::from(c.track) << 16),
+        (FACE_MENU + 0x70, u32::from(c.pilot) << 8),
+        (0x8011_3E64, u32::from(c.own)),
+        (0x800A_2170, pools),
+        (pools, pools + 0x40),
+        (pools + 4, 0),
+        (pools + 0x40, elmo),
+        (pools + 0x48, 30),
+        (pools + 0x4C, 0xC8),
+        (pools + 0x50, ELMO),
+        (pools + 0x64, 0),
+    ] {
+        wr(&mut s, a, v);
+    }
+    wr(&mut s, ELMO - 0x40, 0);
+    for k in 0..30 {
+        let e = ELMO + 0xC8 * k;
+        // (Its model isn't there, nor an animation.)
+        for (off, v) in [(0, elmo), (4, k << 16), (8, 6), (0x14, 0x33), (0x30, 0), (0x34, ELMO - 0x40)] {
+            wr(&mut s, e + off, v);
+        }
+    }
+    s.ctx.gpr[A0] = sext(FACE_MENU);
+    s
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    #[test]
+    fn func_80026B3C(c in faces()) {
+        let s = put_faces(&c);
+        let after = run("func_80026B3C", misc::func_80026B3C, &s)?;
+        let (time, told) = if c.starts { (5.0, [false; 2]) } else { (c.time, c.told) };
+        let left = if time < 0.0 { time } else { time - c.dt * 0.5 };
+        let over = time >= 0.0 && left <= 0.0;
+        let keys = c.keys & 3 != 0;
+        let left = if keys { 0.0 } else { left };
+        prop_assert_eq!((rf(&after, FACES), word(&after, OVER), word(&after, STARTS)), (left, if over || keys { u32::MAX } else { 1 }, 0));
+        let faces = [2.75 < left && left < 4.5, 0.25 < left && left < 2.5];
+        prop_assert_eq!([4, 8].map(|k| word(&after, FACES + k)), [0, 1].map(|k| u32::from(told[k] || faces[k])));
+        // Who is shown: the track's pilot, then the player's.
+        let named = |pilot: u32| -> Vec<u8> {
+            let at = word(&s, NAMES + 4 * pilot);
+            (at..).map(|a| (word(&s, a & !3) >> (24 - 8 * (a & 3))) as u8).take_while(|&b| b != 0).collect()
+        };
+        let other = word(&s, 0x800A_21C0 + 12 * u32::from(c.track)) >> 8 & 0xFF;
+        let shown = if faces[0] { Some((named(other), 0x78AA_AAFFu32)) } else if faces[1] { Some((named(c.own.into()), 0xAAAA_00FF)) } else { None };
+        prop_assert_eq!(word(&after, 0x800A_4970), u32::from(shown.is_some()));
+        if let Some((name, colour)) = shown {
+            let said: Vec<u8> = (0x8011_4550u32..).map(|a| (word(&after, a & !3) >> (24 - 8 * (a & 3))) as u8).take_while(|&b| b != 0).collect();
+            prop_assert_eq!((said, word(&after, 0x8011_6550), word(&after, 0x8011_6650)), (name, 0xA0 << 16 | 0xC8, colour));
+        }
+        let begins = [0, 1].map(|k| faces[k] && !told[k]);
+        let mood = |k: u32| word(&after, ELMO + 0xC8 * k + 0x14);
+        prop_assert_eq!([mood(29), mood(28), mood(27)], [if begins[0] { 24 } else { 0x33 }, if begins[1] { 24 } else { 0x33 }, 0x33]);
+        // The cameras.
+        let kept = if c.starts { [[-315.0, 365.0, -82.0], [315.0, -566.0, -70.0]] } else { [row(&s, FACES + 0x20), row(&s, FACES + 0x30)] };
+        prop_assert_eq!([0x20, 0x30].map(|off| row(&after, FACES + off)), kept);
+        let cameras = [EYE, 0x8011_8E50];
+        let want = if begins[1] { [kept[1], kept[0]] } else if c.starts { [[296.0, -206.0, -68.0], [0.0, -680.0, -68.0]] } else { cameras.map(|a| row(&s, a)) };
+        prop_assert_eq!(cameras.map(|a| row(&after, a)), want);
+        // The pods.
+        let first = match c.pilot { 7 => Some(200.0), 17 => Some(400.0), _ => None }.filter(|_| c.there != [false; 2]);
+        for k in 0..2 {
+            let a = TWO + 0x28 * k;
+            let there = c.there[k as usize];
+            let mut place = if there { [0.0, -2500.0 * k as f32, 50.0] } else { row(&s, a) };
+            if let (0, Some(y)) = (k, first) {
+                place[1] = y;
+            }
+            prop_assert_eq!(row(&after, a), place);
+        }
+    }
+}

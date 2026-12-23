@@ -514,3 +514,34 @@ fn func_80043598_out() {
         assert_eq!(rf(&after, NEXT_IN) >= 3.0, draws, "{next}");
     }
 }
+
+// ---- func_80043B6C: a view's camera that shakes ----
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    #[test]
+    fn func_80043B6C(c in view(), most in prop_oneof![3 => 0.0f32..20.0, 1 => Just(0.0f32), 1 => -5.0f32..0.0], sway in -25.0f32..25.0, by in -200.0f32..200.0, ground in prop::option::of(any::<u32>()), named in prop::bool::weighted(0.7)) {
+        const GROUND: u32 = 0x8036_6000;
+        const TEXTS: u32 = 0x800A_4970;
+        let mut s = put_view(&c);
+        for (a, x) in [(VIEW + 0x39C, sway), (VIEW + 0x3A0, by), (VIEW + 0x3A4, most)] {
+            wf(&mut s, a, x);
+        }
+        // (At most ten kinds: more than that is more than the room for their names.)
+        let kinds = ground.unwrap_or(0) & 0x2003_1554;
+        for (a, v) in [(VIEW + 0x2A4, if ground.is_some() { GROUND } else { 0 }), (GROUND + 0x2C, kinds), (0x800A_4AB0, u32::from(named)), (TEXTS, 0)] {
+            wr(&mut s, a, v);
+        }
+        let mut w = s.clone();
+        call_c(&mut w, 0x28, &[], imports::func_80043598);
+        let after = run("func_80043B6C", misc::func_80043B6C, &s)?;
+        let far = (f64::from(sway) + f64::from(by) * s.rdram.mem().read_f64(0x8012_0BF0)) as f32;
+        let turns = far.abs() > most;
+        let put = if turns { if far > 0.0 { most } else { -most } } else { far };
+        let want = if most > 0.0 { [put, if turns { -by } else { by }, rf(&w, VIEW + 0x140) + put, rf(&w, VIEW + 0x58) + put * 0.5] } else { [sway, by, rf(&w, VIEW + 0x140), rf(&w, VIEW + 0x58)] };
+        prop_assert_eq!([0x39C, 0x3A0, 0x140, 0x58].map(|off| rf(&after, VIEW + off)), want);
+        let written = named && kinds != 0 && word(&w, VIEW + 0x7C) != 0 && c.camera != u32::MAX;
+        prop_assert_eq!(word(&after, TEXTS), word(&w, TEXTS) + u32::from(written));
+    }
+}

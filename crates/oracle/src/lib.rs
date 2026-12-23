@@ -161,6 +161,8 @@ pub mod doubles {
     thread_local! {
         static DOUBLES: RefCell<HashMap<&'static str, Body>> = RefCell::new(HashMap::new());
         static TRACE: RefCell<Vec<Call>> = const { RefCell::new(Vec::new()) };
+        /// How many of the trace's calls each double has.
+        static COUNTS: RefCell<HashMap<&'static str, usize>> = RefCell::new(HashMap::new());
     }
 
     /// One call through a stub: which function, and the GPRs at entry.
@@ -218,10 +220,12 @@ pub mod doubles {
     /// Clear this thread's call record.
     pub fn start_trace() {
         TRACE.with_borrow_mut(Vec::clear);
+        COUNTS.with_borrow_mut(HashMap::clear);
     }
 
     /// Take this thread's call record.
     pub fn take_trace() -> Vec<Call> {
+        COUNTS.with_borrow_mut(HashMap::clear);
         TRACE.with_borrow_mut(std::mem::take)
     }
 
@@ -230,7 +234,7 @@ pub mod doubles {
     /// its own call's position plus one, so a double can give the k-th call
     /// of a run the same answer in the C and the Rust run.
     pub fn calls_in_run(name: &str) -> usize {
-        TRACE.with_borrow(|t| t.iter().filter(|c| c.name == name).count())
+        COUNTS.with_borrow(|c| c.get(name).copied().unwrap_or(0))
     }
 
     /// What a function that follows the o32 ABI leaves behind, for doubles
@@ -273,6 +277,7 @@ pub mod doubles {
     pub(crate) fn dispatch(name: &'static str, mem: &mut Mem, ctx: &mut RecompContext) -> bool {
         let Some(body) = DOUBLES.with_borrow(|d| d.get(name).cloned()) else { return false };
         TRACE.with_borrow_mut(|t| t.push(Call { name, gpr: ctx.gpr }));
+        COUNTS.with_borrow_mut(|c| *c.entry(name).or_default() += 1);
         // A panic can't unwind through the C frames above us: report it and
         // abort, the same way a trap does.
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (body.borrow_mut())(mem, ctx)));

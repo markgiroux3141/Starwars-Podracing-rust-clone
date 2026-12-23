@@ -1508,3 +1508,428 @@ fn func_8000B318_ends() {
     let after = travel_check(&put_travel(5, &c, &t), &c).unwrap();
     assert_eq!((rf(&after, TRAVEL + 0x20), word(&after, SELECTED)), (2.0, 2));
 }
+
+// ---- func_8007CD50: a trigger's event begins ----
+
+const WALKERS: u32 = 0x8036_8000;
+/// A node with two animations, of the kinds 8 and 9.
+const LIVELY: u32 = 0x8036_9000;
+const CMAN: u32 = 0x634D_616E;
+const EVENT: u32 = SP_AT - 0x1F0;
+
+fn anim(k: u32) -> u32 {
+    LIVELY + 0x100 + 0x140 * k
+}
+
+#[derive(Clone, Debug)]
+struct Event {
+    kind: u16,
+    timer: f32,
+    /// The rates of its two walkers, those there.
+    walkers: [Option<f32>; 2],
+    /// Its element's node: none, one of the table's, the lively one.
+    node: Option<u32>,
+    rates: [f32; 2],
+    /// The second pool is the cameras'.
+    camera: bool,
+}
+
+/// (The kinds that go along a spline are in depth5_80042970.rs and depth22_80027150.rs.)
+const EVENTS: [u16; 14] = [100, 101, 102, 103, 105, 107, 201, 202, 212, 213, 304, 306, 307, 312];
+
+fn event() -> BoxedStrategy<Event> {
+    let kind = prop_oneof![
+        12 => prop::sample::select(EVENTS.to_vec()),
+        2 => prop::sample::select(vec![108u16, 314, 501]),
+        1 => prop::sample::select(vec![0u16, 0xFFFB, 99, 109, 200, 204, 214, 215, 300, 301, 302, 313, 315, 502, 899, 901])
+    ];
+    let rate = || prop_oneof![4 => -30.0f32..30.0, 1 => Just(0.0f32), 1 => Just(-0.0f32)];
+    let timer = prop_oneof![2 => 0.0f32..6.0, 2 => 3.0f32..9.0, 1 => Just(3.0f32)];
+    (kind, timer, prop::array::uniform2(prop::option::weighted(0.75, rate())), prop_oneof![1 => Just(None), 2 => (0u32..8).prop_map(Some), 2 => Just(Some(8u32))], prop::array::uniform2(rate()), any::<bool>())
+        .prop_map(|(kind, timer, walkers, node, rates, camera)| Event { kind, timer, walkers, node, rates, camera })
+        .boxed()
+}
+
+fn put_event(seed: u64, p: &Pools, l: &Lists, t: &Table, y: &Way, b: &Blast, v: &Event) -> State {
+    let mut s = put_blast(seed, p, l, t, y, b);
+    s.randomise_memory(seed ^ 0xCD50, EVENT - 0x100, 0x2F0);
+    wr(&mut s, EVENT - 0xB8 + 0x94, b.left);
+    s.randomise_memory(seed ^ 0xCD51, WALKERS, 0x400);
+    s.randomise_memory(seed ^ 0xCD52, LIVELY, 0x400);
+    if v.camera {
+        for at in (0..4).map(|i| elem(1, i)).chain([POOL_DESCS + 0x40]) {
+            wr(&mut s, at, CMAN);
+        }
+    }
+    let e = trigger(y.pick);
+    wf(&mut s, e + 0x10, v.timer);
+    for (k, rate) in (0..).zip(v.walkers) {
+        let w = WALKERS + 0x200 * k;
+        wr(&mut s, e + 0x40 + 4 * k, if rate.is_some() { w } else { 0 });
+        wf(&mut s, w + 0x110, rate.unwrap_or(0.0));
+    }
+    let r = record(y.pick);
+    wh(&mut s, r + 0x24, v.kind);
+    // (314 and 501 take the node's matrix.)
+    let n = if matches!(v.kind, 314 | 501) { Some(v.node.unwrap_or(8)) } else { v.node };
+    wr(&mut s, r + 0x20, n.map_or(0, |k| if k < 8 { node(k) } else { LIVELY }));
+    for (off, x) in [(0, 0xD065), (0x14, 0)] {
+        wr(&mut s, LIVELY + off, x);
+    }
+    for k in 0..2 {
+        let o = anim(k);
+        let flags = word(&s, o + 0x100) & 0x7FFF_FFF0 | (8 + k);
+        (wr(&mut s, o + 0x100, flags), wr(&mut s, o + 0x124, LIVELY), wf(&mut s, o + 0x110, v.rates[k as usize]));
+        wr(&mut s, 0x800A_F4C0 + 4 * k, o);
+        // (An element made of the node starts them: its key times are looked through.)
+        (wr(&mut s, o + 0x104, l.keys.len() as u32), wr(&mut s, o + 0x11C, KEYS));
+    }
+    wr(&mut s, 0x8009_A2A0, 2);
+    s.ctx.gpr[A2] = seed.rotate_left(17);
+    s
+}
+
+fn event_check(s: &State, v: &Event) -> Result<State, TestCaseError> {
+    let after = run("func_8007CD50", misc::func_8007CD50, s)?;
+    let e = s.ctx.gpr[A0] as u32;
+    let r = word(s, e + 0x4C);
+    let (state, shown) = (word(s, e + 0xC), rh(s, r + 0x26));
+    let late = v.timer > 3.0;
+    let n = word(s, r + 0x20);
+    let on = |w: u32| rf(&after, w + 0x110);
+    // (Let go, an element in use is told so.)
+    let told = e != ALONE && word(s, POOL_DESCS + 0x24) == MARK && word(s, e + 4) & 0x100 == 0;
+    // (108 ends those of its kind, itself too, if nothing runs yet.)
+    if !matches!(v.kind, 108 | 314 | 501) {
+        prop_assert_eq!(word(&after, e + 0x14), u32::from(told && matches!(v.kind, 103 | 304)));
+    }
+    // What the lively node's animations do then.
+    let lively = |clear: u32, set: u32, rate: f32| -> Result<(), TestCaseError> {
+        for k in 0..2 {
+            let o = anim(k);
+            let flags = word(s, o + 0x100);
+            let was = v.rates[k as usize];
+            let want = if n == LIVELY { (flags & !clear | set, if was > 0.0 { -rate } else { rate }) } else { (flags, was) };
+            prop_assert_eq!((word(&after, o + 0x100), on(o)), want);
+        }
+        Ok(())
+    };
+    let shook = |by: f32, most: f32| -> Result<(), TestCaseError> {
+        prop_assert_eq!([0x3C, 0x40, 0x44].map(|k| word(&after, EVENT + k)), [0x5368_616B, by.to_bits(), most.to_bits()]);
+        for i in 0..4 {
+            let c = elem(1, i);
+            let told = v.camera && word(s, POOL_DESCS + 0x40 + 0x24) == MARK && word(s, c + 4) & 0x100 == 0;
+            prop_assert_eq!(word(&after, c + 0x14), word(s, c + 0x14).wrapping_add(u32::from(told)));
+        }
+        Ok(())
+    };
+    match v.kind {
+        101 => {
+            prop_assert_eq!(word(&after, e + 0xC), state | 1);
+            if let Some(rate) = v.walkers[0] {
+                prop_assert_eq!(word(&after, WALKERS + 0x100), word(s, WALKERS + 0x100) & !0x10);
+                prop_assert_eq!(on(WALKERS), if !late { rate } else if rate <= 0.0 { 20.0 } else { -20.0 });
+            }
+            prop_assert_eq!(rf(&after, e + 0x10), if late && v.walkers[0].is_some() { 0.0 } else { v.timer });
+        }
+        103 | 304 => {
+            prop_assert_eq!((word(&after, e + 0xC), rh(&after, r + 0x26)), (state & !1, shown | 1));
+            prop_assert_eq!(word(&after, e + 4) & 0x100, 0x100);
+            if v.kind == 103 && n != 0 {
+                prop_assert_eq!(word(&after, n + 4) & 3, 0);
+            }
+            for (k, rate) in (0..).zip(v.walkers) {
+                let rate = if v.kind == 304 { rate.map(|_| 1.0) } else { rate };
+                prop_assert_eq!(on(WALKERS + 0x200 * k), rate.unwrap_or(0.0));
+            }
+        }
+        105 | 312 => {
+            prop_assert_eq!((word(&after, e + 0xC), rh(&after, r + 0x26), rf(&after, e + 0x10)), (state | 1, shown | 1, 0.0));
+            lively(0, 0x1000_0000, 0.6)?;
+            shook(rf(s, if v.kind == 105 { 0x800A_DC08 } else { 0x800A_DC0C }), 4.0)?;
+        }
+        213 | 306 => {
+            prop_assert_eq!((word(&after, e + 0xC), rh(&after, r + 0x26)), ((state | 1) & !4, shown | 1));
+            prop_assert_eq!([0x10, 0x50, 0x54].map(|k| word(&after, e + k)), [0; 3]);
+            shook(0.25, 8.0)?;
+        }
+        307 => {
+            prop_assert_eq!(word(&after, e + 0xC), state | 1);
+            prop_assert_eq!(rf(&after, e + 0x10), if late && n != 0 { 0.0 } else { v.timer });
+            if late {
+                lively(0x10, 0, 1.0)?;
+            }
+        }
+        100 | 102 | 108 | 201 | 202 | 212 => prop_assert_eq!(word(&after, e + 0xC), state | 3),
+        314 | 501 => {}
+        _ => {
+            // Nothing but the 0 and the frame.
+            let mut w = s.clone();
+            for (off, x) in [(0x24, s.ctx.gpr[RA]), (0x20, s.ctx.gpr[S0]), (0x1F4, s.ctx.gpr[A1]), (0x1F8, s.ctx.gpr[A2])] {
+                wr(&mut w, EVENT + off, x as u32);
+            }
+            wr(&mut w, e + 0x14, 0);
+            same_memory(&after, &w)?;
+        }
+    }
+    Ok(after)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(3072))]
+
+    /// Every kind that needs no spline, and numbers that are none.
+    #[test]
+    fn func_8007CD50(seed: u64, p in pools(), l in lists(), t in table(), y in way(), b in blast(), v in event()) {
+        event_check(&put_event(seed, &p, &l, &t, &y, &b, &v), &v)?;
+    }
+}
+
+// ---- func_800665A4: a pod through the triggers ----
+
+const SEAT: u32 = 0x8036_3000;
+
+#[derive(Clone, Debug)]
+struct Gate {
+    kind: u16,
+    flags: u16,
+    turn: f32,
+    long: f32,
+    high: f32,
+    /// Where the pod is: across in halves of the length, along the way, above in halves of the height.
+    at: [f32; 3],
+}
+
+fn gate() -> BoxedStrategy<Gate> {
+    let kind = prop_oneof![4 => Just(102u16), 1 => Just(104u16), 6 => prop::sample::select(EVENTS.to_vec()), 1 => Just(0u16)];
+    let flags = prop_oneof![4 => Just(0u16), 3 => 0u16..0x40, 1 => any::<u16>()];
+    let along = prop_oneof![2 => -60.0f32..60.0, 1 => -2.0f32..2.0];
+    (kind, flags, -3.2f32..3.2, prop_oneof![8 => 1.0f32..300.0, 1 => Just(0.0f32)], 1.0f32..300.0, (-1.3f32..1.3, along, -1.3f32..1.3))
+        .prop_map(|(kind, flags, turn, long, high, (a, b, c))| Gate { kind, flags, turn, long, high, at: [a, b, c] })
+        .boxed()
+}
+
+/// Whether the trigger's bits let the pod be.
+fn gate_waits(flags: u16, bit5: bool, speed: f32, mode: u32) -> bool {
+    flags & 1 != 0 || flags & 2 != 0 && speed < 150.0 || flags & 0x20 != 0 && !bit5 || mode < 3 && flags & 4 << mode != 0
+}
+
+/// Whether the pod is in it, or none if that is near.
+fn gate_entered(g: &Gate, before: f32) -> Option<bool> {
+    let [across, along, above] = g.at;
+    let half = g.long / 2.0;
+    let near = |x: f32, by: f32| (x - by).abs() < 1.0e-3 * (1.0 + by.abs());
+    let gates = matches!(g.kind, 102 | 104);
+    if g.long == 0.0 {
+        return Some(false);
+    }
+    let away = if gates { across.abs() * half } else { along.abs().hypot((across.abs() - 1.0).max(0.0) * half) };
+    if near(above.abs(), 1.0) || near(away, half) || half < 0.1 || gates && (near(along, 0.0) || near(along + before, 0.0)) {
+        return None;
+    }
+    let inside = away < half && above.abs() < 1.0;
+    // (Through it, from either side.)
+    Some(inside && (!gates || (along < 0.0) != (along + before < 0.0)))
+}
+
+#[derive(Clone, Debug)]
+struct Through {
+    seed: u64,
+    p: Pools,
+    l: Lists,
+    t: Table,
+    y: Way,
+    b: Blast,
+    v: Event,
+    gates: Vec<Gate>,
+    before: [f32; 3],
+    speed: f32,
+    mode: u32,
+}
+
+fn through() -> BoxedStrategy<Through> {
+    ((any::<u64>(), pools(), lists(), table()), (way(), blast(), event()), (prop::collection::vec(gate(), 0..6), prop::array::uniform3(-80.0f32..80.0), 0.0f32..300.0, 0u32..4))
+        .prop_map(|((seed, p, l, t), (y, b, v), (gates, before, speed, mode))| Through { seed, p, l, t, y, b, v, gates, before, speed, mode })
+        .boxed()
+}
+
+/// The pod and the triggers' list; whether the pod is in each, or none if that is near.
+fn put_through(c: &mut Through) -> (State, Vec<Option<bool>>) {
+    let (b, v) = (&c.b, &c.v);
+    let mut s = put_event(c.seed, &c.p, &c.l, &c.t, &c.y, b, v);
+    s.randomise_memory(c.seed ^ 0x65A4, SP_AT - 0x100, 0x100);
+    // The scene an element's place is looked for in.
+    wr(&mut s, 0x8011_AC8C, if c.seed & 1 != 0 { node(0) } else { 0 });
+    let now = c.y.now;
+    put3(&mut s, POD + 0x50, now);
+    put3(&mut s, POD + 0x16C, [0, 1, 2].map(|k| now[k] + c.before[k]));
+    (wf(&mut s, POD + 0x1A0, c.speed), wr(&mut s, POD + 0x1E70, SEAT), wr(&mut s, SEAT + 0x78, c.mode));
+    let many = c.gates.len();
+    let mut want = vec![];
+    for (i, g) in c.gates.iter_mut().enumerate() {
+        let (r, e) = (record(i as u32), trigger(i as u32));
+        let (sin, cos) = g.turn.sin_cos();
+        // (How far along the pod was before.)
+        let was = c.before[0] * cos + c.before[1] * sin;
+        let waits = gate_waits(g.flags, b.flags & 0x20 != 0, c.speed, c.mode);
+        if g.kind == 104 && !waits && gate_entered(g, was) != Some(false) {
+            // (What that begins is func_80070764's test's.)
+            g.kind = 102;
+        }
+        let half = g.long / 2.0;
+        let [across, along, above] = g.at;
+        put3(&mut s, r, [now[0] - along * cos - across * half * sin, now[1] - along * sin + across * half * cos, now[2] - above * g.high / 2.0]);
+        for (off, x) in [(0xC, cos), (0x10, sin), (0x14, 0.0), (0x18, g.long), (0x1C, g.high)] {
+            wf(&mut s, r + off, x);
+        }
+        (wh(&mut s, r + 0x24, g.kind), wh(&mut s, r + 0x26, g.flags));
+        wr(&mut s, r + 0x28, if i + 1 < many { record(i as u32 + 1) } else { 0 });
+        wr(&mut s, r + 0x20, v.node.map_or(0, |k| if k < 8 { node(k) } else { LIVELY }));
+        (wr(&mut s, e + 8, g.kind.into()), wr(&mut s, e + 0x14, 0xABCDE));
+        wf(&mut s, e + 0x10, v.timer);
+        for (k, rate) in (0..).zip(v.walkers) {
+            wr(&mut s, e + 0x40 + 4 * k, if rate.is_some() { WALKERS + 0x200 * k } else { 0 });
+        }
+        want.push(if waits { Some(false) } else { gate_entered(g, was) });
+    }
+    (s.ctx.gpr[A0], s.ctx.gpr[A1]) = (sext(POD), if many == 0 { 0 } else { sext(record(0)) });
+    (s, want)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(3072))]
+
+    #[test]
+    fn func_800665A4(c in through()) {
+        let mut c = c;
+        let (s, want) = put_through(&mut c);
+        let after = run("func_800665A4", misc::func_800665A4, &s)?;
+        // (An element let go is taken again.)
+        if c.gates.iter().any(|g| matches!(g.kind, 103 | 304)) {
+            return Ok(());
+        }
+        for (i, want) in (0u32..4).zip(want) {
+            let e = trigger(i);
+            // Without an element of its own it takes another, and with bit 1 it is done with.
+            let there = word(&s, e + 4) & 0x100 == 0;
+            if let (true, Some(want)) = (there, want) {
+                let begun = word(&after, e + 0x14) == 0;
+                prop_assert_eq!(begun, want && word(&s, e + 0xC) & 2 == 0, "{} {:?}", i, c.gates[i as usize]);
+            }
+        }
+    }
+}
+
+// ---- func_80066A80: the ground under a pod ----
+
+const GROUND: u32 = 0x8036_4000;
+const GROUND_NODE: u32 = 0x8036_4100;
+
+#[derive(Clone, Debug)]
+struct Under {
+    /// The ground's halfword, its kinds, the bits off and on; no words; no ground.
+    says: u16,
+    kinds: u32,
+    marks: [u32; 3],
+    there: [bool; 2],
+    /// The pod's `+0x60`, `+0x64`.
+    flags: [u32; 2],
+    asked: [f32; 3],
+    /// The triggers are the ground's, the track's.
+    whose: [bool; 2],
+    test: [bool; 3],
+    far: i32,
+}
+
+fn under() -> BoxedStrategy<Under> {
+    let few = || prop_oneof![2 => any::<u32>(), 2 => (any::<u32>(), any::<u32>()).prop_map(|(a, b)| a & b), 3 => (0u32..32).prop_map(|k| 1 << k), 1 => Just(0u32)];
+    let near = |x: Vec<f32>, by: f32| prop_oneof![1 => prop::sample::select(x), 3 => 0.0f32..by];
+    (
+        (any::<u16>(), few(), any::<[u32; 3]>(), [prop::bool::weighted(0.9), prop::bool::weighted(0.9)]),
+        (few(), few(), (near(vec![0.0, 200.0, 199.9, 0.1], 210.0), near(vec![1.0, 0.75, 0.1], 1.2), near(vec![1.0, 0.2], 1.2)).prop_map(|(a, b, c)| [a, b, c])),
+        (prop::array::uniform2(prop::bool::weighted(0.2)), prop::array::uniform3(prop::bool::weighted(0.7)), prop_oneof![3 => 0i32..2000, 1 => 998i32..1003, 1 => any::<i32>()]),
+    )
+        .prop_map(|((says, kinds, marks, there), (a, b, asked), (whose, test, far))| Under { says, kinds, marks, there, flags: [a, b], asked, whose, test, far })
+        .boxed()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(3072))]
+
+    #[test]
+    fn func_80066A80(c in through(), u in under()) {
+        let mut c = c;
+        c.b.flags = u.flags[0];
+        let (mut s, _) = put_through(&mut c);
+        let first = if c.gates.is_empty() { 0 } else { record(0) };
+        for (a, v) in [
+            (POD + 0x64, u.flags[1]),
+            (POD + 0x26C, u.marks[2]),
+            (POD + 0x140, if u.there[0] { GROUND_NODE } else { 0 }),
+            (GROUND_NODE + 4, if u.there[1] { GROUND } else { 0 }),
+            (GROUND, u32::from(u.says) << 16 | c.seed as u32 & 0xFFFF),
+            (GROUND + 0x2C, u.kinds),
+            (GROUND + 0x34, u.marks[0]),
+            (GROUND + 0x38, u.marks[1]),
+            (GROUND + 0x3C, if u.whose[0] { first } else { 0 }),
+            (0x800A_66D4, if u.whose[1] { first } else { 0 }),
+            (0x8009_B7D8, 0xFFFF_DFFF | u32::from(u.test[0]) << 13),
+            (0x800D_7700, 0xFFFF_FEFF | u32::from(u.test[1]) << 8),
+            (0x800D_76F0, 0xFFFF_FF7F | u32::from(u.test[2]) << 7),
+            (POD + 0x1998, u.far as u32),
+        ] {
+            wr(&mut s, a, v);
+        }
+        put3(&mut s, POD + 0x240, u.asked);
+        let after = run("func_80066A80", misc::func_80066A80, &s)?;
+        if u.whose != [false; 2] && first != 0 {
+            return Ok(());
+        }
+        let [mut a, mut b] = [u.flags[0], u.flags[1] & 0xFF63_FB1E];
+        let mut want = [if a >> 25 & 1 != 0 { (75.0 - c.speed).max(0.0) } else { 0.0 }, 1.0, 1.0];
+        let kind = |k: u32| u.there == [true; 2] && u.kinds >> k & 1 != 0;
+        let mut out = false;
+        if u.there == [true; 2] {
+            let bit = |x: bool, k: u32| u32::from(x) << k;
+            b |= bit(u.says & 0x10 != 0, 7) | bit(u.says & 0x20 != 0, 10) | bit(kind(13), 18) | bit(kind(14), 19) | bit(kind(15), 20) | bit(kind(12), 6) | bit(kind(29), 5);
+            b |= bit(kind(17) && a & 0x80 != 0 && b >> 26 & 1 == 0, 23) | bit(kind(10), 0);
+            if u.test == [true; 3] {
+                a ^= 1 << 25;
+            }
+            a |= bit(kind(0), 25);
+            out = kind(1) && a >> 25 & 1 != 0;
+            if out {
+                a = a & !(1 << 25) | 1 << 26;
+            }
+            if kind(4) || kind(3) && a >> 25 & 1 != 0 {
+                a &= !(1 << 23);
+            }
+            if kind(2) {
+                want[0] = 200.0;
+            }
+            if kind(3) || kind(4) {
+                want[1] = if kind(4) { 0.1 } else { 0.75 };
+            }
+            if kind(5) && b >> 25 & 1 == 0 {
+                want[2] = 0.2;
+            }
+            prop_assert_eq!(word(&after, POD + 0x26C), (u.marks[2] & !u.marks[0] | u.marks[1]) & !0xFF);
+        }
+        if out {
+            let [now, before] = [0x50, 0x16C].map(|off| row(&s, POD + off));
+            prop_assert_eq!(row(&after, POD + 0x1B8), [0, 1, 2].map(|k| now[k] - before[k]));
+            prop_assert_eq!((row(&after, POD + 0x1C4), rf(&after, POD + 0x228)), ([0.0; 3], 3.0));
+        }
+        let near = u.far < 1000 || a & 0x20 != 0 || b >> 26 & 1 != 0;
+        if near && b >> 19 & 1 != 0 && b & 0x200 == 0 {
+            a |= 0x1000;
+        }
+        prop_assert_eq!([word(&after, POD + 0x60), word(&after, POD + 0x64)], [a, b]);
+        for (k, by) in [25.0 * c.b.dt, c.b.dt / 2.0, c.b.dt / 2.0].into_iter().enumerate() {
+            let (was, to) = (u.asked[k], want[k]);
+            let moved = if was < to { ((f64::from(was) + by) as f32).min(to) } else { ((f64::from(was) - by) as f32).max(to) };
+            prop_assert_eq!(rf(&after, POD + 0x240 + 4 * k as u32), if was == to { was } else { moved });
+        }
+        prop_assert_eq!(word(&after, POD + 0x250), 0);
+    }
+}

@@ -15,6 +15,8 @@
 //! Everything in Rust that touches emulated memory goes through [`Mem`], so if
 //! this mapping ever turns out to be wrong it is fixed in one place.
 
+mod buffer;
+
 use std::marker::PhantomData;
 
 /// 8 MB: large enough for Expansion Pak mode (SPEC §2).
@@ -24,31 +26,39 @@ pub const RDRAM_SIZE: usize = 8 * 1024 * 1024;
 pub const KSEG0: u32 = 0x8000_0000;
 
 /// Owned RDRAM buffer, 4-byte aligned so word accesses are aligned on the host.
-#[derive(Clone, PartialEq, Eq)]
+/// A copy costs what was written since [`Rdram::new`] or [`Rdram::freeze`], not 8 MB (on Windows).
+#[derive(Clone, PartialEq)]
 pub struct Rdram {
-    words: Box<[u32]>,
+    words: buffer::Buffer,
 }
+
+impl Eq for Rdram {}
 
 impl Rdram {
     pub fn new() -> Self {
-        Self { words: vec![0u32; RDRAM_SIZE / 4].into_boxed_slice() }
+        Self { words: buffer::Buffer::zeroed() }
     }
 
     /// The whole buffer as N64 words: element `i` is the 32-bit word at
     /// `KSEG0 + 4 * i`, exactly as `read_u32` would return it. For bulk work
     /// in test harnesses (filling, comparing); ported code uses [`Mem`].
     pub fn as_words(&self) -> &[u32] {
-        &self.words
+        self.words.words()
+    }
+
+    /// Makes what it holds now what its later copies start from: for a state many others are copied from.
+    pub fn freeze(&mut self) {
+        self.words.freeze();
     }
 
     /// Mutable form of [`Self::as_words`].
     pub fn as_words_mut(&mut self) -> &mut [u32] {
-        &mut self.words
+        self.words.words_mut()
     }
 
     /// The pointer recompiled functions take as their `rdram` argument.
     pub fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.words.as_mut_ptr().cast()
+        self.words.words_mut().as_mut_ptr().cast()
     }
 
     pub fn mem(&mut self) -> Mem<'_> {
@@ -267,5 +277,47 @@ mod tests {
     fn out_of_range_panics() {
         let mut r = Rdram::new();
         r.mem().read_u32(0x8080_0000);
+    }
+
+    /// Copies, changes and comparisons against plain vectors, buffers used again and again.
+    #[test]
+    fn copies_are_whole() {
+        let mut x = 0x1234_5678_9ABC_DEF1u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 16) as usize
+        };
+        let mut first = Rdram::new();
+        for (i, w) in first.as_words_mut().iter_mut().enumerate() {
+            *w = i as u32 ^ 0x5A5A_5A5A;
+        }
+        first.freeze();
+        let mut all: Vec<(Rdram, Vec<u32>)> = vec![(Rdram::new(), vec![0; RDRAM_SIZE / 4]), (first.clone(), first.as_words().to_vec())];
+        for step in 0..300 {
+            let k = next() % all.len();
+            match next() % 4 {
+                0 if all.len() < 6 => {
+                    let copy = (all[k].0.clone(), all[k].1.clone());
+                    all.push(copy);
+                }
+                1 if all.len() > 2 => drop(all.swap_remove(k)),
+                _ => {
+                    for _ in 0..next() % 5 {
+                        let (at, v) = (next() % (RDRAM_SIZE / 4), next() as u32 & 1);
+                        all[k].0.mem().write_u32(KSEG0 + 4 * at as u32, v);
+                        all[k].1[at] = v;
+                    }
+                }
+            }
+            if step == 150 {
+                all[0].0.freeze();
+            }
+            let j = next() % all.len();
+            let k = next() % all.len();
+            assert!(all[k].0.as_words() == all[k].1);
+            assert_eq!(all[k].0 == all[j].0, all[k].1 == all[j].1);
+        }
     }
 }

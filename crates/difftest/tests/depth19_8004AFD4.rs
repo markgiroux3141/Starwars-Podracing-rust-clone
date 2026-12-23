@@ -721,3 +721,104 @@ proptest! {
         }
     }
 }
+
+// ---- func_800464E8, func_80045314: a scene before the race ----
+
+#[derive(Clone, Debug)]
+struct Before {
+    seed: u64,
+    random: u32,
+    low: u32,
+    told: bool,
+    height: f32,
+}
+
+fn before() -> BoxedStrategy<Before> {
+    (any::<u64>(), any::<u32>(), 0u32..4, any::<bool>(), -500.0f32..500.0).prop_map(|(seed, random, low, told, height)| Before { seed, random, low, told, height }).boxed()
+}
+
+/// The heap at its level 2 from its end now on; nothing to wait for and no sound.
+fn put_before(c: &Before) -> State {
+    let cursor = HEAP_8MB.cursor;
+    let mut s = state(c.seed, cursor);
+    s.randomise_memory(c.seed ^ 0x64E8, SCREEN, 0x1C00);
+    s.randomise_memory(c.seed ^ 0x64E9, SP_AT - 0x500, 0x500);
+    for (a, v) in [(0x8012_0C30, c.random), (0x800A_68A0, 1), (0x8009_A2B8, 0), (0x800A_285C, u32::from(c.told)), (game::heap::LEVEL, 1 + c.low % 3), (game::heap::CURSORS + 4, cursor), (SCREEN + 0x50, c.seed as u32 | 1)] {
+        wr(&mut s, a, v);
+    }
+    s.rdram.mem().write_u8(0x800A_6770, 1);
+    for k in 0..31 {
+        wr(&mut s, 0x8009_A32C + 4 * k, 0);
+    }
+    wr(&mut s, SCREEN + 0xB68, c.height.to_bits());
+    s.ctx.gpr[A0] = sext(SCREEN);
+    s
+}
+
+/// One of the two scenes is there, by a random number.
+fn before_check(s: &State, after: &State) -> Result<(), TestCaseError> {
+    let mut w = s.clone();
+    w.ctx.gpr[SP] = sext(SP_AT - 0x600);
+    w.run(game::imports::func_80082BE0);
+    let below = (w.ctx.gpr[V0] as i32) < 0x4000_0000 - 0x20;
+    let (figure, what) = if below { (0x114, 0x17) } else { (0x115, 0x4E) };
+    prop_assert_eq!((0..4).map(|k| word(after, SCENE + 4 * k)).collect::<Vec<_>>(), [1, 1, figure, what]);
+    prop_assert_eq!(word(after, game::heap::LEVEL), 2);
+    prop_assert_eq!(word(after, SCREEN + 0x50), 1);
+    prop_assert_eq!(word(after, SCREEN + 0x10) >> 24, 0);
+    // (The place's first node, a child of the scene's.)
+    let place = word(after, SCREEN + 0xC8);
+    prop_assert!(place > 0x8000_0000);
+    prop_assert_eq!([word(after, SCREEN + 0xBBC), word(after, 0x8012_0DF0 + 0x168)], [place, SCREEN + 0xB94]);
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn func_800464E8(c in before()) {
+        let _rom = install_rom_doubles();
+        let s = put_before(&c);
+        let after = run("func_800464E8", misc::func_800464E8, &s)?;
+        before_check(&s, &after)?;
+    }
+
+    /// The scene itself is the pool's one element.
+    #[test]
+    fn func_80045314(c in before(), what in prop_oneof![1 => Just(*b"Begn"), 2 => Just(*b"Load"), 1 => Just(*b"RSet"), 2 => Just(*b"Slep"), 2 => Just(*b"Wake"), 1 => any::<[u8; 4]>()]) {
+        let _rom = install_rom_doubles();
+        let mut s = put_before(&c);
+        let (message, list) = (0x8014_9400, POOL_LIST);
+        let scenes = u32::from_be_bytes(*b"Scen");
+        for (a, v) in [(message, u32::from_be_bytes(what)), (message + 4, c.seed as u32), (0x800A_40F4, 7), (0x800A_40F0, 0), (POOLS, list), (list, list + 0x40), (list + 4, 0), (list + 0x40, scenes), (list + 0x48, 1), (list + 0x4C, 0x1C00), (list + 0x50, SCREEN), (list + 0x64, 0x8004_5314), (0x800A_6758, 0)] {
+            wr(&mut s, a, v);
+        }
+        // (An element that is there.)
+        let state = word(&s, SCREEN + 4) & !0x100;
+        (wr(&mut s, SCREEN, scenes), wr(&mut s, SCREEN + 4, state));
+        s.ctx.gpr[A1] = sext(message);
+        let after = run("func_80045314", misc::func_80045314, &s)?;
+        prop_assert_eq!(after.ctx.gpr[V0], u64::from([b"Begn", b"Load", b"RSet", b"Slep", b"Wake"].contains(&&what)));
+        prop_assert_eq!(word(&after, SCREEN + 4), match &what {
+            b"Load" | b"RSet" | b"Slep" => state | 0x1000,
+            b"Wake" => state & !0x1000,
+            _ => state,
+        });
+        match &what {
+            b"Begn" => {
+                before_check(&s, &after)?;
+                prop_assert_eq!(word(&after, 0x800A_6758), 1);
+            }
+            b"Load" => {
+                prop_assert_eq!([8, 0xC, 0x50, 0xC4].map(|off| word(&after, SCREEN + off)), [0; 4]);
+                for m in [0x84, 0xB28] {
+                    let still = (0..16).all(|k| word(&after, SCREEN + m + 4 * k) == if k % 5 == 0 { 0x3F80_0000 } else { 0 });
+                    prop_assert!(still);
+                }
+            }
+            b"Wake" => prop_assert_eq!(word(&after, 0x800A_40F0), 1),
+            _ => prop_assert!((2..0x700).all(|k| word(&after, SCREEN + 4 * k) == word(&s, SCREEN + 4 * k))),
+        }
+    }
+}

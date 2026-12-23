@@ -63,6 +63,7 @@ fn background() -> &'static Rdram {
         for w in r.as_words_mut() {
             *w = rng.next_u32();
         }
+        r.freeze();
         r
     })
 }
@@ -235,8 +236,8 @@ pub fn diff_states(c: &State, rust: &State) -> Vec<Diff> {
         let index = (0..).find(|&i| c.calls.get(i) != rust.calls.get(i)).unwrap();
         out.push(Diff::Call { index, c: c.calls.get(index).cloned(), rust: rust.calls.get(index).cloned() });
     }
-    let (cw, rw) = (c.rdram.as_words(), rust.rdram.as_words());
-    if cw != rw {
+    if c.rdram != rust.rdram {
+        let (cw, rw) = (c.rdram.as_words(), rust.rdram.as_words());
         for (i, (&a, &b)) in cw.iter().zip(rw).enumerate() {
             if a != b {
                 out.push(Diff::Word { vaddr: KSEG0 + 4 * i as u32, c: a, rust: b });
@@ -265,6 +266,7 @@ pub fn port_under_test(name: &str, port: RecompFn) -> RecompFn {
         port
     }
 }
+
 
 /// Run the oracle's `name` and `port` on copies of `input`; Ok with the
 /// post-run state if they agree on everything.

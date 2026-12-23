@@ -936,6 +936,57 @@ proptest! {
     }
 }
 
+// ---- func_8006FB00: a pod steered by the computer ----
+
+const POOL_LIST: u32 = 0x8031_0000;
+const OTHERS: u32 = 0x8031_1000;
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1536))]
+
+    /// func_8006E1CC's pods, with parts on fire, and the others about them. (The
+    /// other ways are in depth22_8006E6F8.rs.)
+    #[test]
+    fn func_8006FB00_computer(seed: u64, wk in chained(), ids in ids(), fork in prop_oneof![2 => Just(0u32), 1 => 1u32..8], c in steer(), k in controls(), races in prop::bool::weighted(0.8), count in 0u32..5,
+                              off in prop::collection::vec(prop::array::uniform3(-30.0f32..30.0), 4), parts in prop::collection::vec((0.2f32..1.0, 0.0f32..0.9, any::<u32>()), 6),
+                              x in prop::array::uniform6(0.5f32..3.0), left in prop_oneof![1 => Just(0.0f32), 1 => -3.0f32..3.0]) {
+        let mut s = put_steer(seed, &wk, &ids, fork, &c);
+        put_controls(&mut s, &k);
+        let flags = c.flags[0] & !0x60 | 0x80;
+        wr(&mut s, POD + 0x60, if races { flags & !0xF | 2 } else { flags });
+        s.randomise_memory(seed ^ 0xFB00, POOL_LIST, 0x2000);
+        wr(&mut s, game::pools::POOLS, POOL_LIST);
+        for (off, v) in [(0, POOL_LIST + 0x100), (4, 0), (0x100, u32::from_be_bytes(*b"Test")), (0x104, 1), (0x108, count), (0x10C, 0x200), (0x110, OTHERS), (0x124, 0)] {
+            wr(&mut s, POOL_LIST + off, v);
+        }
+        for (k, off) in (0..).zip(&off) {
+            let at = [0, 1, 2].map(|i| c.at[i] + off[i]);
+            put3(&mut s, OTHERS + 0x200 * k + 0x50, at);
+        }
+        for (k, &(size, damage, bits)) in (0..).zip(&parts) {
+            wf(&mut s, POD + 0x270 + 4 * k, size);
+            wf(&mut s, POD + 0x288 + 4 * k, damage);
+            wr(&mut s, POD + 0x2A0 + 4 * k, bits);
+        }
+        wr(&mut s, POD + 0x1E70, RECORD);
+        for (off, x) in [0x98, 0x1AC, 0x230, 0x234, 0x12C, 0x134].into_iter().zip(x) {
+            wf(&mut s, POD + off, x);
+        }
+        for (off, x) in [(0x2BC, 0.3), (0x2C0, 5.0), (0x130, k.speed), (0x264, left)] {
+            wf(&mut s, POD + off, x);
+        }
+        let after = run("func_8006FB00", misc::func_8006FB00, &s)?;
+        let now = |off: u32| rf(&after, POD + off);
+        let most = now(0x74) * now(0x22C);
+        prop_assert!(now(0x1F0).abs() <= most.abs(), "{} {}", now(0x1F0), most);
+        if now(0x264) > 0.0 {
+            prop_assert_eq!(now(0x18C), 0.0);
+        }
+        // Its repairs, with bit 26.
+        prop_assert_eq!(word(&after, POD + 0x2BC) != word(&s, POD + 0x2BC), c.flags[1] >> 26 & 1 != 0);
+    }
+}
+
 /// Going backward the gear stays the lowest. The grip's bound of a half is
 /// strict and exact.
 #[test]

@@ -1162,3 +1162,219 @@ fn func_80051934_values() {
         assert_eq!(f0, want, "{x:#x}");
     }
 }
+
+// ---- func_8004F358: from the menu to the race ----
+
+const SAVED: u32 = 0x8011_3680;
+const LIST_OF_POOLS: u32 = 0x8031_0000;
+/// func_8005F31C, a verified callback: `[elem + 0x14] += 1`, `[elem + 0x18] = arg`.
+const TOLD: u32 = 0x8005_F31C;
+
+fn letters(w: &[u8; 4]) -> u32 {
+    u32::from_be_bytes(*w)
+}
+
+/// What the menu has chosen.
+#[derive(Clone, Debug)]
+struct Race {
+    r: Roster,
+    own: u32,
+    player: u8,
+    track: u8,
+    /// Whether the track has no model, no splines, or neither.
+    lacks: u32,
+    scene: i32,
+    three: u8,
+    mirrored: u8,
+    modes: [u8; 2],
+}
+
+fn race() -> BoxedStrategy<Race> {
+    (roster_strategy(), prop_oneof![2 => Just(0u32), 1 => any::<u32>()], (0u8..5, 0u8..25), 0u32..6, prop_oneof![1 => Just(-1i32), 1 => any::<i32>()], (prop_oneof![2 => Just(0u8), 1 => any::<u8>()], 0u8..2), prop::array::uniform2(0u8..8))
+        .prop_map(|(r, own, (player, track), lacks, scene, (three, mirrored), modes)| Race { r, own, player, track, lacks, scene, three, mirrored, modes })
+        .boxed()
+}
+
+/// The menu `RO`, the pools, the heap.
+fn put_race(c: &Race) -> State {
+    let r = &c.r;
+    let demonstration = r.mode == 2;
+    let r = Roster { p: r.p.clamp(0, 4), n: r.n.clamp(1, 12), ..r.clone() };
+    // (Each of its pods has another racer: that may take the C forever.)
+    let mut s = roster_state(&r);
+    s.randomise_memory(r.seed ^ 0xF358, SAVED, 0x400);
+    s.randomise_memory(r.seed ^ 0xF359, LIST_OF_POOLS, 0x1000);
+    for (at, x) in [(0x5D, c.track), (0x6C, c.three), (0x6E, c.mirrored)] {
+        wb(&mut s, RO + at, x);
+    }
+    (wr(&mut s, 0x800A_5998, c.own), wb(&mut s, 0x800A_4BFC, c.player), wb(&mut s, 0x8011_9668 + u32::from(c.player), c.track));
+    let known = |k: u32| KEYS + 12 * k;
+    let at = known(c.track.into());
+    match c.lacks {
+        0 | 1 => wr(&mut s, at + 4 * c.lacks, u32::MAX),
+        2 => (wr(&mut s, at, u32::MAX), wr(&mut s, at + 4, u32::MAX)).1,
+        _ => {}
+    }
+    // (With what comes after the last, which the demonstration can take.)
+    for k in 0..26 {
+        wb(&mut s, known(k) + 9, c.modes[usize::from(k == 16 && !demonstration)]);
+    }
+    // The picture has that mode already.
+    let mode = c.modes[usize::from(c.track == 16 && !demonstration)];
+    (wr(&mut s, 0x800A_40F4, u32::from(mode) + 8), wr(&mut s, 0x800A_40F0, 0));
+    wr(&mut s, RO + 0x68, c.scene as u32);
+    // The heap at its level 1 or beyond; nothing to wait for and no sound.
+    for (a, v) in [(game::heap::LEVEL, 1 + r.seed as u32 % 4), (game::heap::CURSORS, 0x8032_0000), (0x800A_68A0, 1), (0x8009_A2B8, 0), (game::heap::HEAP_END, 0x8060_0000)] {
+        wr(&mut s, a, v);
+    }
+    for k in 0..31 {
+        wr(&mut s, 0x8009_A32C + 4 * k, 0);
+    }
+    wr(&mut s, 0x800A_2170, LIST_OF_POOLS);
+    for (k, (id, count)) in (0u32..).zip([(b"cMan", 4), (b"Jdge", 1), (b"Scen", 0)]) {
+        let d = LIST_OF_POOLS + 0x40 + 0x40 * k;
+        for (a, v) in [(LIST_OF_POOLS + 4 * k, d), (d, letters(id)), (d + 8, count), (d + 0xC, 0x68), (d + 0x10, LIST_OF_POOLS + 0x400 + 0x200 * k), (d + 0x24, TOLD)] {
+            wr(&mut s, a, v);
+        }
+        for i in 0..count {
+            let e = LIST_OF_POOLS + 0x400 + 0x200 * k + 0x68 * i;
+            (wr(&mut s, e, letters(id)), wh(&mut s, e + 4, i as u16), wh(&mut s, e + 6, 0));
+        }
+    }
+    wr(&mut s, LIST_OF_POOLS + 0xC, 0);
+    s.ctx.gpr[A1] |= 1;
+    s
+}
+
+/// Whether the C ends, by the roster's model. (The demonstration's track is random too: far fewer
+/// draws than it takes.)
+fn race_ends(s: &State, c: &Race) -> bool {
+    c.r.mode == 2 || roster_model(s).is_some()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// The demonstration, a game of its own, any race; a scene of the pods or not; tracks with neither
+    /// model nor splines.
+    #[test]
+    fn func_8004F358(c in race()) {
+        let _count = hw::install_count(vec![c.r.count0]);
+        let _q = difftest::mq::install();
+        let demonstration = c.r.mode == 2;
+        let s = put_race(&c);
+        prop_assume!(race_ends(&s, &c));
+        let known = |k: u32| KEYS + 12 * k;
+        let Race { r, own, track, scene, three, mirrored, .. } = c.clone();
+        let after = run("func_8004F358", misc::func_8004F358, &s)?;
+
+        let menu = |off: u32| byte(&after, RO + off);
+        let now = u32::from(menu(0x5D));
+        if demonstration && own == 0 {
+            prop_assert_eq!((menu(0x70), menu(0x71)), (1, 3));
+            // (25, past the last, for a random number that is rounded to 1.)
+            prop_assert!(now <= 25 && now != 19 && byte(&s, known(now) + 8) == 0 && word(&s, known(now)) != u32::MAX);
+        } else {
+            prop_assert_eq!(now, u32::from(track));
+        }
+        prop_assert_eq!(word(&after, RO + 0x64), if own != 0 { 1 } else { r.mode });
+        prop_assert_eq!(word(&after, SAVED + 8), word(&s, SAVED + 8) | if own != 0 { 0x40 } else { 0 });
+        let from = if word(&s, known(now)) == u32::MAX || word(&s, known(now) + 4) == u32::MAX { known(16) } else { known(now) };
+        let demonstrated = demonstration && own == 0;
+        let half_of = |s: &State, a: u32| byte(s, a) as i8 as i32 as u32;
+        let best = SAVED + 8 * now + 4 * u32::from(mirrored);
+        let message = SP_AT - 0x78 + 0x38;
+        let want = [
+            letters(b"Begn"),
+            if scene >= 0 { scene as u32 } else { SLOT0 },
+            if demonstrated { 3 } else if own != 0 { 2 } else { half_of(&after, RO + 0x71) },
+            half_of(&s, from + 9),
+            word(&s, from),
+            word(&s, from + 4),
+            u32::MAX,
+            half_of(&s, from + 8),
+            if demonstrated { 30 } else if own != 0 { 1_000_000 } else { 0 },
+            if three != 0 { 3 } else { half_of(&s, RO + 0x8E) },
+            word(&s, best + 0x18C),
+            word(&s, best + 0xC4),
+            if three != 0 { 0 } else { half_of(&s, RO + 0x8F).wrapping_sub(2) },
+            mirrored.into(),
+            byte(&s, SAVED + 0x380 + 2 * now + u32::from(mirrored)).into(),
+        ];
+        prop_assert_eq!((0..15).map(|k| word(&after, message + 4 * k)).collect::<Vec<_>>(), want);
+        let judge = LIST_OF_POOLS + 0x600;
+        if scene >= 0 {
+            // (The pool's one element, told this if what the heap held there doesn't say
+            // that it is off.)
+            let d = LIST_OF_POOLS + 0xC0;
+            let e = word(&after, d + 0x10);
+            let told = if word(&after, e + 4) & 0x100 == 0 { message } else { word(&s, e + 0x18) };
+            prop_assert_eq!([word(&after, d + 8), word(&after, e + 0x18), word(&after, game::heap::LEVEL)], [1, told, 1]);
+            prop_assert_eq!(word(&after, judge + 0x14), word(&s, judge + 0x14));
+        } else {
+            prop_assert_eq!([word(&after, judge + 0x14), word(&after, judge + 0x18)], [word(&s, judge + 0x14).wrapping_add(1), message]);
+            prop_assert_eq!(word(&after, 0x800A_40F0), 1);
+        }
+    }
+}
+
+// ---- func_8004A6A4, func_80019B80: a race begins ----
+
+/// [`put_race`]'s with the menu's figures and the hangar there too.
+fn put_begins(c: &Race) -> State {
+    let mut s = put_race(c);
+    for (k, (id, count)) in (3u32..).zip([(b"Hang", 1), (b"Elmo", 2)]) {
+        let d = LIST_OF_POOLS + 0x40 + 0x40 * k;
+        for (a, v) in [(LIST_OF_POOLS + 4 * k, d), (d, letters(id)), (d + 8, count), (d + 0xC, 0x68), (d + 0x10, LIST_OF_POOLS + 0x400 + 0x200 * k), (d + 0x24, TOLD)] {
+            wr(&mut s, a, v);
+        }
+        for i in 0..count {
+            let e = LIST_OF_POOLS + 0x400 + 0x200 * k + 0x68 * i;
+            (wr(&mut s, e, letters(id)), wh(&mut s, e + 4, i as u16), wh(&mut s, e + 6, 0));
+        }
+    }
+    wr(&mut s, LIST_OF_POOLS + 0x14, 0);
+    s
+}
+
+/// The figures gone, the hangar stopped, the race told to begin and to wake.
+fn begins_check(s: &State, after: &State, c: &Race, sp: u32) -> Result<(), TestCaseError> {
+    let count = |s: &State, k: u32| word(s, LIST_OF_POOLS + 0x400 + 0x200 * k + 0x14);
+    let message = sp - 0x20;
+    prop_assert_eq!([word(after, RO + 0x38), word(after, LIST_OF_POOLS + 0x40 + 0x100 + 8), byte(after, 0x8009_B77F).into()], [u32::MAX, 0, 0]);
+    prop_assert_eq!(word(after, message), letters(b"Wake"));
+    prop_assert_eq!([count(after, 3), word(after, LIST_OF_POOLS + 0x400 + 0x600 + 0x18)], [count(s, 3).wrapping_add(1), message]);
+    prop_assert_eq!(count(after, 1), count(s, 1).wrapping_add(if c.scene < 0 { 2 } else { 0 }));
+    if c.scene >= 0 {
+        let e = word(after, LIST_OF_POOLS + 0xC0 + 0x10);
+        prop_assert_eq!(word(after, e + 0x18), if word(after, e + 4) & 0x100 == 0 { message } else { word(s, e + 0x18) });
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(384))]
+
+    #[test]
+    fn func_8004A6A4(c in race()) {
+        let _count = hw::install_count(vec![c.r.count0]);
+        let _q = difftest::mq::install();
+        let s = put_begins(&c);
+        prop_assume!(race_ends(&s, &c));
+        let after = run("func_8004A6A4", misc::func_8004A6A4, &s)?;
+        begins_check(&s, &after, &c, SP_AT)?;
+    }
+
+    #[test]
+    fn func_80019B80(mut c in race(), none in prop::bool::weighted(0.4)) {
+        let _count = hw::install_count(vec![c.r.count0]);
+        let _q = difftest::mq::install();
+        c.scene = if none { 0 } else { c.scene };
+        let s = put_begins(&c);
+        let mut w = s.clone();
+        w.ctx.gpr[A1] = u64::from(c.scene != 0);
+        prop_assume!(race_ends(&w, &c));
+        let after = run("func_80019B80", misc::func_80019B80, &s)?;
+        begins_check(&s, &after, &c, SP_AT - 0x18)?;
+    }
+}
