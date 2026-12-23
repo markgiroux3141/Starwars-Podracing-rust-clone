@@ -11,7 +11,7 @@
 #![allow(non_snake_case)]
 
 use difftest::rom::baserom;
-use difftest::{compare, State};
+use difftest::{compare, hw, State};
 use game::imports;
 use game::misc;
 use game::recomp::{reg::*, RecompFn};
@@ -997,26 +997,28 @@ proptest! {
 
 // ---- func_8007FDC0: every way of a track measured ----
 
-/// A chain, its points' ids `names`, with a fork from the point `forks` past the next.
+/// A chain, its points' ids `names`, with forks from the points `forks` past the next.
 #[derive(Clone, Debug)]
 struct Net {
     kind: i16,
     names: Vec<u16>,
-    forks: Option<u32>,
+    forks: Vec<u32>,
     ring: bool,
     steps: f32,
-    more: u32,
+    /// How many parts are cleared (more than there are points), how many ids asked for.
+    parts: u32,
+    asked: u32,
 }
 
 fn net() -> BoxedStrategy<Net> {
-    (prop_oneof![1 => Just(1i16), 2 => prop::sample::select(vec![0i16, 2])], prop_oneof![1 => Just((0..N as u16).collect::<Vec<_>>()), 2 => prop::collection::vec(0u16..N as u16 + 2, N as usize)], prop::option::weighted(0.7, 0u32..N - 4), any::<bool>(), prop_oneof![1.5f32..5.0, (2i32..5).prop_map(|n| n as f32)], 0u32..3)
-        .prop_map(|(kind, names, forks, ring, steps, more)| Net { kind, names, forks, ring, steps, more })
+    (prop_oneof![1 => Just(1i16), 2 => prop::sample::select(vec![0i16, 2])], prop_oneof![1 => Just((0..N as u16).collect::<Vec<_>>()), 2 => prop::collection::vec(0u16..N as u16 + 2, N as usize)], prop_oneof![3 => prop::collection::btree_set(0u32..N - 4, 0..=1), 2 => prop::collection::btree_set(0u32..N - 4, 2..=4)], any::<bool>(), prop_oneof![1.5f32..5.0, (2i32..5).prop_map(|n| n as f32)], (prop_oneof![12 => 20u32..23, 1 => 0u32..3], prop_oneof![12 => Just(N), 1 => 0u32..3]))
+        .prop_map(|(kind, names, forks, ring, steps, (parts, asked))| Net { kind, names, forks: forks.into_iter().collect(), ring, steps, parts, asked })
         .boxed()
 }
 
 fn put_net(seed: u64, wk: &Walk, ids: &[[u16; 8]], c: &Net) -> State {
     let mut wk = wk.clone();
-    if let Some(a) = c.forks {
+    for &a in &c.forks {
         wk.points[a as usize].succ.push(a as u16 + 3);
         wk.points[a as usize + 3].pred.push(a as u16);
     }
@@ -1028,18 +1030,29 @@ fn put_net(seed: u64, wk: &Walk, ids: &[[u16; 8]], c: &Net) -> State {
     s.randomise_memory(seed ^ 0xFDC0, VIEW, 0x110);
     s.randomise_memory(seed ^ 0xFDC1, LAST_FRAME, 0x40);
     s.randomise_memory(seed ^ 0xFDC2, PARTS, 8 * 24);
+    // (Those that aren't cleared are read: numbers.)
+    for k in 0..48u32 {
+        wr(&mut s, PARTS + 4 * k, bits((seed >> (k % 40) & 0xFF) as f32 / 8.0 - 8.0) as u32);
+    }
     wh(&mut s, SPLINE, c.kind as u16);
-    wr(&mut s, SPLINE + 4, N);
-    // (More parts than points.)
-    wr(&mut s, SPLINE + 8, 20 + c.more);
+    wr(&mut s, SPLINE + 4, c.asked);
+    wr(&mut s, SPLINE + 8, c.parts);
     for (i, &x) in (0..).zip(&c.names) {
         wh(&mut s, pt(i) + 0x40, x);
     }
-    wr(&mut s, 0x8009_A2B8, 0);
+    // (The sound is on but paused, a frame of it always due: they are counted.)
+    for (a, v) in [(0x8009_A2B8, 1), (0x8009_A2C0, 1), (0x800A_26B0, 0), (0x800A_26B4, 1), (0x800B_05B0, 0)] {
+        wr(&mut s, a, v);
+    }
     wr(&mut s, LAST, -2i32 as u32);
     let g = &mut s.ctx.gpr;
     (g[A0], g[A1], g[A2]) = (sext(SPLINE), bits(c.steps), sext(NUMBERS));
     s
+}
+
+/// What the sound's frames ask.
+fn clocks() -> impl Sized {
+    (hw::install_count(vec![0x7234_5678, 0x7234_9999]), hw::install_devices(&[(hw::AI_STATUS, vec![0])]))
 }
 
 /// The number of part `i`, and how many there are.
@@ -1054,11 +1067,14 @@ proptest! {
     #[test]
     fn func_8007FDC0(seed: u64, wk in chained(), ids in ids(), c in net()) {
         let s = put_net(seed, &wk, &ids, &c);
+        let _clocks = clocks();
         let after = run("func_8007FDC0", misc::func_8007FDC0, &s)?;
         let next = (word(&after, SP_AT - 0xA8 + 0x5C) & 0xFFFF) as i16;
-        let numbers: Vec<i16> = (0..20 + c.more).map(|i| number(&after, i)).collect();
+        let numbers: Vec<i16> = (0..c.parts).map(|i| number(&after, i)).collect();
         prop_assert!(numbers.iter().all(|&x| (-1..next).contains(&x)), "{:?} {}", numbers, next);
-        prop_assert_eq!(number(&after, 20 + c.more), number(&s, 20 + c.more));
+        if c.parts >= 20 {
+            prop_assert_eq!(number(&after, c.parts), number(&s, c.parts));
+        }
     }
 }
 
@@ -1067,8 +1083,9 @@ proptest! {
 /// is a way for each point, the last part's.
 #[test]
 fn func_8007FDC0_straight() {
+    let _clocks = clocks();
     let ids = vec![[0; 8]; N as usize];
-    let c = Net { kind: 1, names: (0..N as u16).collect(), forks: None, ring: false, steps: 2.0, more: 0 };
+    let c = Net { kind: 1, names: (0..N as u16).collect(), forks: vec![], ring: false, steps: 2.0, parts: 20, asked: N };
     let after = run("func_8007FDC0", misc::func_8007FDC0, &put_net(1, &straight(), &ids, &c)).unwrap();
     assert_eq!(word(&after, SP_AT - 0xA8 + 0x5C) & 0xFFFF, 1);
     assert_eq!((0..14).map(|i| number(&after, i)).collect::<Vec<_>>(), [[0; 11].as_slice(), &[-1; 3]].concat());

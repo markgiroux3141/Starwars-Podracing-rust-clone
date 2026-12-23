@@ -75,12 +75,12 @@ struct Clip {
 
 fn clip() -> BoxedStrategy<Clip> {
     let bit = |b: u32, p: f64| prop::bool::weighted(p).prop_map(move |on| if on { b } else { 0 });
-    let flags = (any::<u32>(), bit(HELD, 0.1), bit(COMES_ROUND, 0.25), bit(COMES_ONCE, 0.25), bit(BLENDS, 0.3), bit(ROUND, 0.6), bit(SOFT, 0.4))
+    let flags = (prop_oneof![9 => any::<u32>(), 1 => Just(0u32)], bit(HELD, 0.1), bit(COMES_ROUND, 0.25), bit(COMES_ONCE, 0.25), bit(BLENDS, 0.3), bit(ROUND, 0.6), bit(SOFT, 0.4))
         .prop_map(|(x, a, b, c, d, e, f)| x & !(HELD | COMES_ROUND | COMES_ONCE | BLENDS | ROUND | SOFT) | a | b | c | d | e | f);
     let near = |x: f32| prop_oneof![1 => Just(x), 1 => (x - 0.1)..(x + 0.1)];
     (
         (any::<u64>(), flags, prop::collection::vec(0.0f32..2.0, 1..12), any::<prop::sample::Index>()),
-        (prop::array::uniform2(0.0f32..1.0), prop_oneof![4 => 0.0f32..1.0, 1 => near(0.0), 1 => near(1.0), 2 => -1.0f32..2.0], prop_oneof![1 => Just(0.0f32), 4 => 0.0f32..4.0, 2 => -4.0f32..0.0], prop_oneof![1 => Just(1.0f32), 1 => 0.1f32..3.0]),
+        (prop::array::uniform2(0.0f32..1.0), prop_oneof![4 => 0.0f32..1.0, 1 => near(0.0), 1 => near(1.0), 1 => prop_oneof![Just(-1.0f32), Just(2.0f32)], 2 => -1.0f32..2.0], prop_oneof![1 => Just(0.0f32), 4 => 0.0f32..4.0, 2 => -4.0f32..0.0], prop_oneof![1 => Just(1.0f32), 1 => 0.1f32..3.0]),
         (prop_oneof![1 => Just(0.0f64), 5 => 0.0f64..0.1], (0.05f32..2.0, 0.05f32..2.0, prop_oneof![3 => 0.0f32..1.0, 1 => 0.95f32..1.1]), (1.0f32..9.0, 0.0f32..5.0, 5.0f32..9.0)),
     )
         .prop_map(|((seed, flags, steps, at), (range, time, speed, game), (dt, blend, stack))| {

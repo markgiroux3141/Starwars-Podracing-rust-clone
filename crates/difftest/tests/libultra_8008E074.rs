@@ -113,6 +113,7 @@ fn stand_in(mut answer: impl FnMut(&mut Mem, Said, usize) -> u32 + 'static) -> (
         log.push(said);
         let v = answer(m, said, n);
         doubles::clobber_caller_saved(ctx, &[]);
+        ctx.gpr[RA] = 0x1234;
         ctx.gpr[V0] = sext(v);
     });
     (double, calls)
@@ -206,9 +207,10 @@ fn wave(blocks: bool) -> BoxedStrategy<Wave> {
             let long = 16 * sixteens + if blocks { 0 } else { more };
             // (A round of a sample or two takes many commands.)
             let least = least.clamp(1, long);
-            let end = if ends { long } else { least + u32::from(near) % (long - least + 1) };
-            let begin = u32::from(begin) % (end - least + 1);
-            let upto = if rounds == 0 { long + 20 } else { end };
+            // (Or far off, past the sign.)
+            let end = if ends && rounds == 1 { 0x9000_0000 } else if ends { long } else { least + u32::from(near) % (long - least + 1) };
+            let begin = u32::from(begin) % (end.min(long) - least + 1);
+            let upto = if rounds == 0 || end > long { long + 20 } else { end };
             Wave { long, looped: [begin, end], rounds, at: u32::from(at) % (upto + 1), base }
         })
         .boxed()
@@ -332,11 +334,13 @@ proptest! {
                 prop_assert_eq!(word(&after, HERE + 0x38), if on { w.at } else { was.at });
                 w.at = word(&after, HERE + 0x38).max(w.at);
             }
-            // (Sample and place part once it is past the end.)
-            if word(&after, HERE + 0x38) != w.at {
+            s = after;
+            // (Sample and place part once it is past the end: one more pull from there.)
+            if word(&s, HERE + 0x38) != w.at {
+                pulled(&mut s, seed, count, out, COMMANDS);
+                run("func_8008E074", libultra::func_8008E074, &s)?;
                 break;
             }
-            s = after;
         }
     }
 
@@ -385,11 +389,33 @@ proptest! {
             }
             prop_assert_eq!(word(&after, HERE + 0x24), w.rounds);
             if want.contains(&None) {
+                s = after;
+                pulled(&mut s, seed, count, out, COMMANDS);
+                run("func_8008E54C", libultra::func_8008E54C, &s)?;
                 break;
             }
             prop_assert_eq!([0x38, 0x3C].map(|off| word(&after, HERE + off)), [w.at, w.at % 16]);
             prop_assert_eq!(word(&after, HERE + 0x44) & 0x1FFF_FFFF, w.base + 9 * w.at.div_ceil(16));
             s = after;
+        }
+    }
+
+    /// Both with what they never get: counts below 0 or by far too many, places anywhere, a loop without a sense.
+    #[test]
+    fn func_8008E074_func_8008E54C_strange(seed: u64, raw: bool, w in wave(true), far in prop::array::uniform2(prop::option::of(any::<u32>())), bytes in 0u32..0x800, count in prop_oneof![2 => (-0x200i32..0).prop_map(|x| x as u32), 2 => 0x8000_0000u32..=u32::MAX, 1 => 0x7FFF_FF00u32..0x8000_0000, 1 => 0x3FFF_FF00u32..0x4000_0000, 2 => 1u32..0x200], out: u16) {
+        let mut s = state(seed);
+        // (A loop is not gone round but with a count below 0, or it may take for ever.)
+        let looped = [0, 1].map(|k| far[k].unwrap_or(w.looped[k]));
+        put_loader(&mut s, &Wave { looped, rounds: if (count as i32) < 0 { w.rounds } else { 0 }, ..w.clone() });
+        for (a, v) in [(HERE + 0x3C, w.at % 16), (HERE + 0x40, seed as u32), (HERE + 0x44, 0x8000_0000 | (w.base + bytes)), (WAVE + 4, if raw { 2 * w.long } else { 9 * (w.long / 16) }), (WAVE + 0x10, THERE + 0x80), (HERE + 0x2C, 0x80)] {
+            wr(&mut s, a, v);
+        }
+        let (_any, _) = stand_in(|_, [at, ..], _| at & 0x1FFF_FFFF);
+        pulled(&mut s, seed, count, out, COMMANDS);
+        if raw {
+            run("func_8008E074", libultra::func_8008E074, &s)?;
+        } else {
+            run("func_8008E54C", libultra::func_8008E54C, &s)?;
         }
     }
 
@@ -527,7 +553,7 @@ proptest! {
     }
 
     #[test]
-    fn func_8008EADC(seed: u64, plain in prop::bool::weighted(0.2), first in prop_oneof![1 => Just(0u32), 1 => Just(1u32), 1 => any::<u32>()], count in prop_oneof![1 => Just(0u32), 6 => 1u32..0x140], (pitch, left) in (prop_oneof![4 => 0.0f32..2.0, 1 => 1.99f32..2.01, 1 => 2.0f32..20.0, 1 => Just(1.0f32), 1 => -1.0f32..0.0], 0.0f32..1.0), out: u16, on in 0u16..0x20, made in 0u32..4) {
+    fn func_8008EADC(seed: u64, plain in prop::bool::weighted(0.2), first in prop_oneof![1 => Just(0u32), 1 => Just(1u32), 1 => any::<u32>()], count in prop_oneof![1 => Just(0u32), 6 => 1u32..0x140], (pitch, left) in (prop_oneof![4 => 0.0f32..2.0, 1 => 1.99f32..2.01, 1 => 2.0f32..20.0, 1 => Just(1.0f32), 1 => -1.0f32..0.0], 0.0f32..1.0), out: u16, on in prop_oneof![6 => 0u16..0x20, 1 => any::<u16>()], made in 0u32..4) {
         let mut s = state(seed);
         load_data(&mut s);
         for (a, v) in [(HERE, SOURCE), (SOURCE + 4, ANY), (HERE + 0x14, THERE), (HERE + 0x1C, u32::from(plain)), (HERE + 0x24, first)] {
@@ -538,7 +564,7 @@ proptest! {
         let (_any, calls) = stand_in(move |m, [_, begins, _, _, at], _| {
             let x = m.read_u16(begins);
             assert_eq!(x, 0x140);
-            m.write_u16(begins, x + on);
+            m.write_u16(begins, x.wrapping_add(on));
             at + 8 * made
         });
         let after = run("func_8008EADC", libultra::func_8008EADC, &s)?;
@@ -547,13 +573,13 @@ proptest! {
             return Ok(());
         }
         let at = COMMANDS + 8 * made;
-        let from = u32::from(0x140 + on);
+        let from = 0x140u16.wrapping_add(on);
         let to = u32::from(out) << 16 | 2 * count;
         let [source, _, many, offset, there] = calls.borrow()[0];
         prop_assert_eq!([source, offset, there], [SOURCE, seed as u32, COMMANDS]);
         if plain {
             prop_assert_eq!(many, count);
-            prop_assert_eq!(commands(&after, at, after.ctx.gpr[V0] as u32), [[0x0A00_0000 | from, to]]);
+            prop_assert_eq!(commands(&after, at, after.ctx.gpr[V0] as u32), [[0x0A00_0000 | from as i16 as u32 & 0xFF_FFFF, to]]);
             return Ok(());
         }
         let most = f64::from_bits(u64::from(word(&s, 0x800A_DF18)) << 32 | u64::from(word(&s, 0x800A_DF1C)));
@@ -564,7 +590,7 @@ proptest! {
         prop_assert_eq!(many, whole as i32 as u32);
         prop_assert_eq!([float(&after, HERE + 0x18), float(&after, HERE + 0x20)], [pitch, whole - (whole as i32) as f32]);
         prop_assert_eq!(word(&after, HERE + 0x24), 0);
-        prop_assert_eq!(commands(&after, at, after.ctx.gpr[V0] as u32), [[0x0800_0000 | from, to], [0x0500_0000 | (first & 0xFF) << 16 | rate as u32 & 0xFFFF, THERE & 0x1FFF_FFFF]]);
+        prop_assert_eq!(commands(&after, at, after.ctx.gpr[V0] as u32), [[0x0800_0000 | u32::from(from), to], [0x0500_0000 | (first & 0xFF) << 16 | rate as u32 & 0xFFFF, THERE & 0x1FFF_FFFF]]);
     }
 }
 
@@ -596,6 +622,18 @@ fn mixer() -> BoxedStrategy<Mixer> {
         .boxed()
 }
 
+/// A pan or a part wet far out of the table, either way (but in the data).
+fn far_out(x: u32) -> u32 {
+    (x as i32 % 0x2000) as u32
+}
+
+impl Mixer {
+    /// As it never is: volumes below 0, a pan out of the table; all comes at once then (a rate of such volumes is no number).
+    fn strange(self, by: [u16; 4]) -> Mixer {
+        Mixer { pan: far_out(by[0] as i16 as u32) as u16, volume: by[1], now: [by[2], by[3]], done: self.done | 0x1000, long: 0, ..self }
+    }
+}
+
 fn put_mixer(s: &mut State, x: &Mixer) {
     for (off, v) in [(0, SOURCE), (8, ANY), (0x14, THERE), (0x30, x.done), (0x34, x.long), (0x38, x.new), (0x48, x.going)] {
         wr(s, HERE + off, v);
@@ -608,23 +646,28 @@ fn put_mixer(s: &mut State, x: &Mixer) {
 
 /// The table that gives each side its part, by the pan.
 fn part(s: &State, k: u32) -> i32 {
-    i32::from(half(s, 0x800A_7D80 + 2 * k) as i16)
+    i32::from(half(s, 0x800A_7D80u32.wrapping_add(2u32.wrapping_mul(k))) as i16)
 }
 
 /// The volumes of both sides by a pan and a volume.
 fn sides(s: &State, pan: u16, volume: u16) -> [u16; 2] {
     let volume = i32::from(volume as i16);
-    [u32::from(pan), 127 - u32::from(pan)].map(|k| (part(s, k).wrapping_mul(volume) >> 15) as u16)
+    let pan = pan as i16 as u32;
+    [pan, 127u32.wrapping_sub(pan)].map(|k| (part(s, k).wrapping_mul(volume) >> 15) as u16)
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2000))]
 
     #[test]
-    fn func_8008F0B4(seed: u64, x in mixer(), count in prop_oneof![1 => Just(0u32), 6 => 1u32..0xA0], [at, begins]: [u16; 2], made in 0u32..4, on in 0u16..0x20) {
+    fn func_8008F0B4(seed: u64, mut x in mixer(), strange in prop::option::weighted(0.3, any::<[u16; 4]>()), count in prop_oneof![1 => Just(0u32), 6 => 1u32..0xA0], [at, begins]: [u16; 2], made in 0u32..4, on in 0u16..0x20) {
         let mut s = state(seed);
         load_data(&mut s);
+        if let Some(by) = strange {
+            x = x.strange(by);
+        }
         put_mixer(&mut s, &x);
+        wr(&mut s, SOURCE + 8, 0);
         let (to, from) = (THERE + 0x100, THERE + 0x106);
         (wh(&mut s, to, at), wh(&mut s, from, begins));
         for (r, v) in [(S3, HERE), (S5, count), (S6, from), (S0, to), (T0, COMMANDS), (A3, seed as u32)] {
@@ -679,7 +722,7 @@ struct Change {
 }
 
 fn change() -> BoxedStrategy<Change> {
-    let kind = prop_oneof![4 => Just(0xBu16), 3 => Just(0xCu16), 3 => Just(0x10u16), 3 => Just(0xDu16), 2 => Just(0xEu16), 2 => Just(0xFu16), 1 => Just(0u16), 1 => 1u16..0xB, 1 => 0x11u16..0x20];
+    let kind = prop_oneof![4 => Just(0xBu16), 3 => Just(0xCu16), 3 => Just(0x10u16), 3 => Just(0xDu16), 2 => Just(0xEu16), 2 => Just(0xFu16), 1 => Just(0u16), 1 => 1u16..0xB, 1 => 0x11u16..0x20, 1 => 0x8000u16..];
     (kind, prop_oneof![1 => Just(0u32), 4 => 1u32..0x80], prop_oneof![1 => Just(0u16), 1 => any::<u16>()], any::<[u32; 4]>())
         .prop_map(|(kind, later, plain, [a, b, c, d])| {
             let long = 16 * (b % 0x40);
@@ -694,17 +737,40 @@ fn change() -> BoxedStrategy<Change> {
         .boxed()
 }
 
+impl Change {
+    /// As it never is, all at once: any volume, pans out of the table.
+    fn strange(self) -> Change {
+        let [a, b, c, d] = self.words;
+        let words = match self.kind {
+            0xB => [c, 0, a, d],
+            0xC | 0x10 => [far_out(c), b, c, d],
+            // (The least volume there is; a pan that finds a part below 0 before the table.)
+            0xD => [a, match d % 8 { 0 => 0x8000_0000 | b & 0xFFFF, 1 => b & 0xFFFF_00FF | 0xF800, _ => b ^ d }, 0, c],
+            _ => self.words,
+        };
+        Change { words, ..self }
+    }
+}
+
 const CHANGES: u32 = 0x8033_0000;
 const VOICES: u32 = 0x8033_1000;
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(2500))]
+    #![proptest_config(ProptestConfig::with_cases(3000))]
 
     /// A voice with its changes; the mixer's own function and the source's are the double too.
     #[test]
-    fn func_8008F3FC(seed: u64, x in mixer(), count in prop_oneof![1 => Just(0u32), 6 => 1u32..0xA0], changes in prop::collection::vec(change(), 0..6), offset in 0u32..0x10000, made in 0u32..4, there in prop::bool::weighted(0.8)) {
+    fn func_8008F3FC(seed: u64, mut x in mixer(), strange in prop::option::weighted(0.3, any::<[u16; 4]>()), count in prop_oneof![1 => Just(0u32), 6 => 1u32..0xA0], mut changes in prop::collection::vec(change(), 0..6), offset in 0x100u32..0x10000, made in 0u32..4, there in prop::bool::weighted(0.8)) {
         let mut s = state(seed);
         load_data(&mut s);
+        if let Some(by) = strange {
+            x = x.strange(by);
+            changes = changes.into_iter().map(Change::strange).collect();
+            // (And the first one may be past.)
+            if let Some(c) = changes.first_mut().filter(|c| c.later < 0x20) {
+                c.later = c.later.wrapping_neg();
+            }
+        }
         put_mixer(&mut s, &x);
         s.randomise_memory(seed ^ 0xF3FC, DRIVER, 0x40);
         s.randomise_memory(seed ^ 0xF3FD, CHANGES, 0x200);
@@ -716,7 +782,7 @@ proptest! {
         let mut voices = vec![];
         for (k, c) in (0..).zip(&changes) {
             let at = CHANGES + 0x40 * k;
-            now += c.later;
+            now = now.wrapping_add(c.later);
             wr(&mut s, at, if k + 1 < changes.len() as u32 { at + 0x40 } else { 0 });
             wr(&mut s, at + 4, now);
             (wh(&mut s, at + 8, c.kind), wh(&mut s, at + 0xA, c.plain));
@@ -749,19 +815,20 @@ proptest! {
         let pull = |want: &mut Vec<[u32; 3]>, many: u32, n: &mut u32, new: &mut bool| {
             if going == 1 && many != 0 {
                 want.push([SOURCE, u32::MAX, many]);
-                *n += many;
+                *n = n.wrapping_add(many);
                 *new = false;
             }
         };
         let mut gone = 0;
         let mut back = vec![];
         let square = |v: u32| (v.wrapping_mul(v) as i32 >> 15) as u16;
+        let sided = |k: u32| [k, 127u32.wrapping_sub(k)].map(|k| part(&s, k) as u16);
         for (k, c) in (0u32..).zip(&changes) {
-            if left < c.later {
+            if (left as i32) < c.later as i32 {
                 break;
             }
             gone += 1;
-            left -= c.later;
+            left = left.wrapping_sub(c.later);
             let at = CHANGES + 0x40 * k;
             let told = |want: &mut Vec<[u32; 3]>, wave: u32| {
                 if c.plain != 0 {
@@ -777,11 +844,11 @@ proptest! {
                 }
                 0xB | 0xC | 0x10 => {
                     pull(&mut want, c.later, &mut n, &mut new);
-                    volumes = if n >= long { n = long; sides(&s, pan, volume).map(|v| Some(v.max(1))) } else { [None; 2] };
+                    volumes = if n >= long { n = long; sides(&s, pan, volume).map(|v| Some(if v == 0 { 1 } else { v })) } else { [None; 2] };
                     match c.kind {
                         0xB => (n, volume, long) = (0, square(c.words[0]), c.words[1]),
                         0xC => pan = c.words[0] as u16,
-                        _ => parts = [c.words[0], 127 - c.words[0]].map(|k| part(&s, k) as u16),
+                        _ => parts = sided(c.words[0]),
                     }
                     new = true;
                 }
@@ -789,10 +856,10 @@ proptest! {
                     told(&mut want, c.words[3]);
                     (new, n, long) = (true, 0, c.words[2]);
                     let v = c.words[1] >> 16;
-                    volume = square(v);
+                    volume = square(v as i16 as u32);
                     pan = (c.words[1] >> 8 & 0xFF) as u16;
                     let wet = c.words[1] & 0xFF;
-                    parts = [wet, 127 - wet].map(|k| part(&s, k) as u16);
+                    parts = sided(wet);
                     volumes = if long == 0 { sides(&s, pan, volume).map(Some) } else { [Some(1); 2] };
                     if there {
                         want.push([SOURCE, 7, c.words[0]]);
@@ -805,7 +872,7 @@ proptest! {
                 }
                 _ => {
                     pull(&mut want, c.later, &mut n, &mut new);
-                    want.push([HERE, u32::from(c.kind), c.words[0]]);
+                    want.push([HERE, c.kind as i16 as u32, c.words[0]]);
                 }
             }
             // Free, the last first.
@@ -834,7 +901,7 @@ proptest! {
 
     /// An effect of a few lines, each kind of them.
     #[test]
-    fn func_800963CC(seed: u64, count in 0u32..0xA0, at in any::<u16>(), long in 0x400u32..0x1000, lines in prop::collection::vec(([0u32..0x200, 0u32..0x180], prop::array::uniform3(prop_oneof![1 => Just(0u16), 2 => any::<u16>()]), prop::array::uniform2(prop::bool::weighted(0.35)), (prop::bool::weighted(0.4), prop::bool::weighted(0.3)), (0.0f32..0.01, -2.0f32..2.0, -0.99f32..0.99, 0.0f32..1.0)), 0..5), made in 0u32..4, offset: u32, out: u32) {
+    fn func_800963CC(seed: u64, count in 0u32..0xA0, at in any::<u16>(), long in 0x400u32..0x1000, lines in prop::collection::vec(((prop_oneof![1 => Just(0u32), 6 => 0u32..0x200], 0u32..0x180), prop::array::uniform3(prop_oneof![1 => Just(0u16), 2 => any::<u16>()]), prop::array::uniform2(prop::bool::weighted(0.35)), (prop::bool::weighted(0.4), prop::bool::weighted(0.3)), (0.0f32..0.01, -2.0f32..2.0, -0.99f32..0.99, 0.0f32..1.0)), 0..5), made in 0u32..4, offset: u32, out: u32) {
         let (ring, at) = (0x8034_0000, u32::from(at) % long);
         let mut s = state(seed);
         load_data(&mut s);
@@ -844,7 +911,7 @@ proptest! {
         wb(&mut s, HERE + 0x24, lines.len() as u8);
         s.randomise_memory(seed ^ 0x63CC, THERE, 0x400);
         let mut last = None;
-        for (k, ([input, more], by, [filter, wavers], (same, now), (step, place, height, left))) in (0u32..).zip(&lines) {
+        for (k, ((input, more), by, [filter, wavers], (same, now), (step, place, height, left))) in (0u32..).zip(&lines) {
             let line = THERE + 0x28 * k;
             // (Some begin where the last one ended.)
             let input = if *same { last.unwrap_or(*input) } else { *input };

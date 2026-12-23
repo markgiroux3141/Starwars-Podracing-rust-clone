@@ -742,7 +742,8 @@ unsafe fn output_made(m: &mut Mem, ctx: &mut RecompContext) {
 /// Frame (`sp - 0x78`): `s0`..`s7`, `fp`, `ra` at `+0x20`..`+0x44`, restored; the free list at `+0x48`, the output at `+0x5C`.
 /// Leaves `v0` the changes, `v1` their end, and the last callee's registers.
 ///
-/// Domain: `synth` and `config` in RDRAM, room for all in the heap.
+/// Domain: `synth` and `config` in RDRAM, room for all in the heap; one voice at least (the buses have room for as many
+/// sources).
 ///
 /// # Safety
 /// N64Recomp entry point: see [`crate::recomp::enter`].
@@ -1055,7 +1056,8 @@ pub unsafe extern "C" fn func_80088BF4(_rdram: *mut u8, _ctx: *mut RecompContext
 /// [`func_8008FD60`]'s registers.
 ///
 /// Domain: the player, its queue with free events, its sounds and theirs, the synthesizer in RDRAM; pitches
-/// not 0/0. `osSetIntMask` is a double in the tests.
+/// not 0/0; a sound of an event 6 that plays something (the C doesn't look); an event later than now in the queue that
+/// is no sound's (with none it goes on for ever). `osSetIntMask` is a double in the tests.
 ///
 /// # Safety
 /// N64Recomp entry point: see [`crate::recomp::enter`].
@@ -1071,7 +1073,6 @@ pub unsafe extern "C" fn func_80088BFC(rdram: *mut u8, ctx: *mut RecompContext) 
     }
     sd(m, sp, 0x18, ctx.fpr[20].u64);
     ctx.fpr[20].u64 = ld(m, li(0x800A_DD90), 0);
-    g[AT] = li(0x800B_0000);
     (g[S6], g[S4], g[S7], g[FP]) = (player, addu(player, 0x28), addu(player, 0x14), 1);
     loop {
         let g = &mut ctx.gpr;
@@ -1134,7 +1135,7 @@ unsafe fn at_pitch(m: &mut Mem, ctx: &mut RecompContext, time: u64, r: usize, [w
 }
 
 /// `v1`, a pan less 0x40, within 0 and 0x7F, to `t0`; by way of `r`.
-fn pan_within(g: &mut [u64; 32], r: usize) {
+unsafe fn pan_within(g: &mut [u64; 32], r: usize) {
     g[T0] = 0x7F;
     g[V1] = subu(g[V1], 0x40);
     g[r] = sll(g[V1], 16);
@@ -1183,7 +1184,6 @@ unsafe fn sound_does(m: &mut Mem, ctx: &mut RecompContext) {
         0 => {
             g[T8] = lw(m, sound, 0x28);
             if g[T8] == 0 {
-                g[A1] = sound;
                 if plays != 0 {
                     sound_starts(m, ctx);
                 }
@@ -1194,7 +1194,6 @@ unsafe fn sound_does(m: &mut Mem, ctx: &mut RecompContext) {
             if g[T9] != 1 {
                 return;
             }
-            g[A1] = sound;
             if plays == 0 {
                 return;
             }
@@ -1222,7 +1221,6 @@ unsafe fn sound_does(m: &mut Mem, ctx: &mut RecompContext) {
             if g[T7] != 1 {
                 return;
             }
-            g[A1] = sound;
             if plays == 0 {
                 return;
             }
@@ -1256,7 +1254,6 @@ unsafe fn sound_does(m: &mut Mem, ctx: &mut RecompContext) {
         8 => {
             g[T6] = lw(m, sound, 0x28);
             g[T9] = lbu(m, event, 8);
-            g[A1] = sound;
             sb(m, sound, 0x2F, g[T9]);
             if g[T6] == 1 {
                 let (synth, mix) = (lw(m, player, 0x38), g[T9]);
@@ -1321,7 +1318,6 @@ unsafe fn sound_pitched(m: &mut Mem, ctx: &mut RecompContext) {
     let (g, f) = (&mut ctx.gpr, &mut ctx.fpr);
     let (player, sound) = (g[S6], g[S5]);
     f[0].set_u32l(lw(m, g[S4], 8) as u32);
-    g[A1] = sound;
     sw(m, sound, 0x24, u64::from(f[0].u32l()));
     f[8].u64 = ld(m, li(0x800A_DDC0), 0);
     f[6].set_d(f64::from(f[0].fl()));
@@ -1343,7 +1339,6 @@ unsafe fn sound_decays(m: &mut Mem, ctx: &mut RecompContext) {
     let (player, sound) = (g[S6], g[S5]);
     g[A3] = lw(m, g[S1], 0);
     g[AT] = u64::MAX;
-    g[A1] = sound;
     g[V1] = lw(m, g[A3], 4);
     if g[V1] == u64::MAX {
         return;
@@ -5762,8 +5757,7 @@ pub unsafe extern "C" fn func_8008D684(rdram: *mut u8, ctx: *mut RecompContext) 
     sw(m, sp, 0x20, g[S0]);
     g[S0] = loader;
     call_with(m, ctx, imports::func_80095AA0, &[loader, li(0x8008_E54C), li(0x8008_DEA0), 0]);
-    for (r, off) in [(T6, 0x14), (T7, 0x18)] {
-        ctx.gpr[r] = 0x20;
+    for off in [0x14, 0x18] {
         sw(m, sp, 0x10, 0x20);
         let heap = lw(m, sp, 0x30);
         call_with(m, ctx, imports::func_80087FC0, &[0, 0, heap, 1]);
@@ -6541,13 +6535,11 @@ unsafe fn raw_round(m: &mut Mem, ctx: &mut RecompContext) {
     if g[V1] == 0 {
         g[A2] = 0;
     } else {
-        g[T6] = 8;
         g[A2] = subu(8, g[V1]);
     }
     g[T7] = addu(g[T0], g[A2]);
     g[T4] = g[A3] & 7;
     g[T5] = subu(g[A3], g[T4]);
-    g[AT] = 0x0800_0000;
     g[T3] = g[T7] & 0xFFFF | 0x0800_0000;
     (g[V1], g[A0]) = (g[T1], addu(g[T1], 8));
     g[T9] = addu(g[T5], 8);
@@ -6565,7 +6557,6 @@ unsafe fn raw_round(m: &mut Mem, ctx: &mut RecompContext) {
         g[T4] = addu(g[T3], g[A2]);
         g[T5] = g[T4] & 0xFF_FFFF;
         g[V0] = g[T1];
-        g[AT] = 0x0A00_0000;
         g[T7] = sll(g[T0], 16);
         g[T8] = g[S1] & 0xFFFF;
         g[T3] = g[T7] | g[T8];
@@ -6675,7 +6666,6 @@ pub unsafe extern "C" fn func_8008E420(rdram: *mut u8, ctx: *mut RecompContext) 
         let g = &mut ctx.gpr;
         g[A2] = g[V0] & 7;
         g[S1] = addu(g[S1], g[A2]);
-        g[AT] = 0x0800_0000;
         (g[A0], g[A1]) = (g[S0], addu(g[S0], 8));
         g[T7] = g[S3] & 0xFFFF | 0x0800_0000;
         sw(m, g[A0], 0, g[T7]);
@@ -6893,7 +6883,6 @@ unsafe fn adpcm_round(m: &mut Mem, ctx: &mut RecompContext) {
     g[T6] = sll(addu(g[FP], 1), 5);
     g[V0] = lw(m, loader, 0x24);
     g[A3] = addu(g[T6], g[A2]) & (-0x20i64) as u64;
-    g[T7] = g[A3];
     g[T0] = subu(g[T0], g[A1]);
     g[A2] = addu(g[A2], g[V1]);
     if g[V0] != u64::MAX {
@@ -6916,9 +6905,7 @@ unsafe fn adpcm_round(m: &mut Mem, ctx: &mut RecompContext) {
         g[A0] = 0;
     }
     adpcm_blocks(g, T9);
-    g[T8] = g[S5];
     g[S4] = lw(m, loader, 0x40) | 2;
-    g[T6] = g[S4];
     (g[S1], g[S6]) = (g[T1], g[A0]);
     for (off, r) in [(0x5C, T1), (0xB8, T0), (0x88, A3), (0x80, A2), (0x8C, A1)] {
         sw(m, sp, off, g[r]);
@@ -7170,7 +7157,6 @@ unsafe fn resampled(m: &mut Mem, ctx: &mut RecompContext) {
     // In 1/32768ths, a whole number of them.
     f[12].set_u32l(0x4700_0000);
     let pitch = f[2].fl() * f[12].fl();
-    f[10].set_fl(pitch);
     f[18].set_u32l(fpu::trunc_w_s(pitch));
     g[T7] = s32(f[18].u32l());
     f[16].set_u32l(count as u32);
@@ -7511,13 +7497,11 @@ pub unsafe extern "C" fn func_8008F0B4(rdram: *mut u8, ctx: *mut RecompContext) 
         sw(m, g[V0], 8, g[T7]);
         g[V1] = lh(m, g[S0], 0);
         g[S0] = g[S4];
-        g[AT] = 0x0808_0000;
         g[T6] = addu(g[V1], 0x800) & 0xFFFF;
         g[T8] = sll(addu(g[V1], 0x6C0), 16);
         g[T9] = g[T6] | g[T8];
         sw(m, g[V0], 0xC, g[T9]);
         g[T7] = lw(m, mixer, 0x38);
-        g[T9] = li(0x800A_0000);
         let kind = if g[T7] == 0 {
             g[T7] = 0x0308_0000;
             g[T7]
@@ -7602,7 +7586,7 @@ unsafe fn mixer_volumes(m: &mut Mem, ctx: &mut RecompContext) {
     let right = half(m, 0x1E) | 0x0904_0000;
     sw(m, at, 8, right);
     sw(m, at, 0xC, 0);
-    (g[V1], g[A0], g[A1], g[A2]) = (at, addu(at, 8), addu(at, 0x10), addu(at, 0x18));
+    (g[V1], g[A1], g[A2]) = (at, addu(at, 0x10), addu(at, 0x18));
     for (to, target, whole, part, command) in [(g[A1], 0x28, 0x26, 0x24, 0x0902_0000), (g[A2], 0x2E, 0x2C, 0x2A, 0x0900_0000)] {
         let target = half(m, target) | command;
         sw(m, to, 0, target);
@@ -7613,10 +7597,8 @@ unsafe fn mixer_volumes(m: &mut Mem, ctx: &mut RecompContext) {
     }
     g[V0] = addu(at, 0x20);
     let dry = half(m, 0x20) | 0x0908_0000;
-    g[T7] = dry;
     sw(m, g[V0], 0, dry);
     g[T8] = lh(m, mixer, 0x22);
-    g[AT] = 0x0908_0000;
     g[T9] = g[T8] & 0xFFFF;
     sw(m, g[V0], 4, g[T9]);
     g[S4] = addu(at, 0x28);
@@ -7876,7 +7858,6 @@ unsafe fn change_starts(m: &mut Mem, ctx: &mut RecompContext) {
         g[V0] = lh(m, mixer, 0x18);
         g[V1] = lh(m, mixer, 0x1A);
         let [left, right] = [addu(li(0x800A_7D80), sll(g[V0], 1)), subu(li(0x800A_7E7E), sll(g[V0], 1))];
-        g[T9] = subu(0, sll(g[V0], 1));
         let volume = lh(m, left, 0);
         g[T6] = sra(multu(volume, g[V1]).0, 15);
         sh(m, mixer, 0x1C, g[T6]);
@@ -7967,7 +7948,6 @@ unsafe fn change_of_volumes(m: &mut Mem, ctx: &mut RecompContext) {
         sw(m, mixer, 0x34, samples);
         kind = lh(m, change, 8);
     }
-    (g[A0], g[AT]) = (kind, 0x10);
     if kind == 0x10 {
         let wet = sll(lw(m, change, 0xC), 1);
         let part = lh(m, addu(li(0x800A_7D80), wet), 0);
@@ -8795,6 +8775,9 @@ pub unsafe extern "C" fn func_800900E0(rdram: *mut u8, ctx: *mut RecompContext) 
     });
 }
 
+/// What a change is made of besides its kind and time ([`voice_change`]); the register the real voice comes to.
+type ChangeOf = unsafe fn(&mut Mem, &mut RecompContext) -> usize;
+
 /// What libaudio's functions on a voice (`a1`) of the synthesizer `a0` share: nothing without a real voice
 /// (`[voice + 8]`) or a free change ([`func_80088500`]); else the change gets its `kind` (halfword `+8`),
 /// its time (`+4`: the synthesizer's `+0x1C` and the real voice's offset `+0xD8`) and by `own` the rest, and
@@ -8806,7 +8789,7 @@ pub unsafe extern "C" fn func_800900E0(rdram: *mut u8, ctx: *mut RecompContext) 
 /// registers.
 ///
 /// Domain: `synth`, the voices, the filter and the change in RDRAM.
-unsafe fn voice_change(m: &mut Mem, ctx: &mut RecompContext, kind: u64, own: impl FnOnce(&mut Mem, &mut RecompContext) -> usize) {
+unsafe fn voice_change(m: &mut Mem, ctx: &mut RecompContext, kind: u64, own: ChangeOf) {
     let g = &mut ctx.gpr;
     let sp = subu(g[SP], 0x18);
     g[SP] = sp;
@@ -14261,7 +14244,6 @@ unsafe fn ring_saved(m: &mut Mem, ctx: &mut RecompContext, at: u64, buffer: u64)
 unsafe fn mixed(m: &mut Mem, g: &mut [u64; 32], by: u64, words: [usize; 4], from: usize, to: u64) {
     let [part, first, high, second] = words;
     g[V0] = g[S0];
-    g[AT] = 0x0C00_0000;
     g[part] = by & 0xFFFF;
     g[high] = sll(g[from], 16);
     g[second] = g[high] | to;
@@ -14283,7 +14265,6 @@ unsafe fn echo_line(m: &mut Mem, ctx: &mut RecompContext) {
     let line = g[S1];
     g[T2] = lw(m, line, 0);
     g[T5] = lw(m, line, 4);
-    g[A0] = effect;
     g[T3] = subu(0, g[T2]);
     g[T4] = sll(g[T3], 1);
     g[T6] = subu(0, g[T5]);
@@ -14309,12 +14290,9 @@ unsafe fn echo_line(m: &mut Mem, ctx: &mut RecompContext) {
     let g = &mut ctx.gpr;
     g[A0] = lh(m, line, 8);
     g[S0] = g[V0];
-    g[AT] = 0x0C00_0000;
-    g[T4] = g[A0] & 0xFFFF;
     if g[A0] != 0 {
         let (by, to) = (g[A0], g[S2] & 0xFFFF);
         mixed(m, g, by, [T4, T5, T9, T8], S5, to);
-        g[T7] = to;
         g[T2] = lw(m, line, 0x24);
         if g[T2] == 0 {
             g[T3] = lw(m, line, 0x20);
@@ -14327,13 +14305,10 @@ unsafe fn echo_line(m: &mut Mem, ctx: &mut RecompContext) {
     }
     let g = &mut ctx.gpr;
     g[V1] = lh(m, line, 0xA);
-    g[V0] = g[S0];
-    g[AT] = 0x0C00_0000;
     g[T5] = g[V1] & 0xFFFF;
     if g[V1] != 0 {
         let (by, to) = (g[V1], g[S5] & 0xFFFF);
         mixed(m, g, by, [T5, T6, T7, T2], S2, to);
-        g[T8] = to;
         let (at, buffer) = (g[S4], g[S5]);
         ring_saved(m, ctx, at, buffer);
     }

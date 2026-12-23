@@ -314,8 +314,8 @@ fn air() -> BoxedStrategy<Air> {
 /// The numbers before the camera, the two arguments.
 fn put_air(c: &Air) -> State {
     let mut s = put(c.seed, c.n, &[PORT, if c.second { c.seed as u32 | 1 } else { 0 }]);
-    let size = picture_of(c);
-    wr(&mut s, 0x8011_4470, (size[0] as u32) << 16 | size[1] as u32);
+    let (size, screen) = (picture_of(c), screen_of(c));
+    wr(&mut s, 0x8011_4470, (screen[0] as u32) << 16 | screen[1] as u32);
     // A picture's viewport: quarters of dots, the depth's whole range.
     let port = [2 * size[0], 2 * size[1], 511, 0, 2 * size[0], 2 * size[1], 511, 0];
     for (k, x) in port.chunks(2).enumerate() {
@@ -346,13 +346,19 @@ fn picture_of(c: &Air) -> [i16; 2] {
     if c.large { [640, 480] } else { [320, 240] }
 }
 
+/// The screen is as large, or less high (else nothing in the picture is below it).
+fn screen_of(c: &Air) -> [i16; 2] {
+    let size = picture_of(c);
+    if c.seed >> 8 & 3 == 0 { [size[0], size[1] / 2 + (c.seed >> 16 & 0x7F) as i16] } else { size }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
     #[test]
     fn func_80010080(c in air()) {
         let s = put_air(&c);
-        let size = picture_of(&c);
+        let size = screen_of(&c);
         let after = run("func_80010080", misc::func_80010080, &s)?;
         let float = |s: &State, a: u32| f32::from_bits(word(s, a));
         let mut want = vec![];

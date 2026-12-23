@@ -114,6 +114,7 @@ fn stand_in(answer: u32) -> (Installed, Rc<RefCell<Vec<[u32; 3]>>>) {
         }
         log.push([ctx.gpr[A0], ctx.gpr[A1], ctx.gpr[A2]].map(|x| x as u32));
         doubles::clobber_caller_saved(ctx, &[]);
+        ctx.gpr[RA] = 0x1234;
         ctx.gpr[V0] = sext(answer);
     });
     (double, calls)
@@ -312,11 +313,16 @@ proptest! {
         drop(double);
     }
 
-    /// The way back is the double of any function.
+    /// The way back is the double of any function, which leaves all as it is here. (`odd`: numbers a queue never has.)
     #[test]
-    fn func_8008D044(seed: u64, event in 0u32..16, there in prop::bool::weighted(0.9), (count, held) in (0u32..5).prop_flat_map(|n| (Just(n), 0..n + 2)), first: u32, message: u32, waiting in prop::collection::vec(0i32..200, 0..3), ready in prop::collection::vec(0i32..200, 0..3)) {
+    fn func_8008D044(seed: u64, event in 0u32..16, there in prop::bool::weighted(0.9), (count, held) in (0u32..5).prop_flat_map(|n| (Just(n), 0..n + 2)), first: u32, message: u32, odd in prop::option::weighted(0.2, any::<bool>()), waiting in prop::collection::vec(0i32..200, 0..3), ready in prop::collection::vec(0i32..200, 0..3)) {
         let (queue, table, messages, threads, tail, running) = (0x8030_0000, 0x8014_9D00 + 8 * event, 0x8030_0100, 0x8030_0200, 0x800A_7BB0, 0x800A_7BB8);
         let first = if count == 0 { first } else { first % count };
+        let (count, held, first) = match odd {
+            None => (count, held, first),
+            Some(true) => (count.max(1), u32::MAX, first + 1),
+            Some(false) => (count.max(2), 1, 0x7FFF_FFFF),
+        };
         let mut s = state(seed);
         s.randomise_memory(seed ^ 0xD044, queue, 0x400);
         // Each list by priority, the highest first; the tail's -1.
@@ -336,14 +342,13 @@ proptest! {
         }
         args(&mut s, &[8 * event]);
         s.ctx.gpr[RA] = sext(ANY);
-        let (_any, calls) = stand_in(7);
+        let _back = doubles::install("func_800827C0", |_, _| {});
         let after = run("func_8008D044", libultra::func_8008D044, &s)?;
-        prop_assert_eq!(calls.borrow().len(), 1);
         prop_assert_eq!(after.ctx.gpr[S2], sext(ANY));
-        let sent = there && held < count;
-        prop_assert_eq!(word(&after, queue + 8), held + u32::from(sent));
+        let sent = there && (held as i32) < count as i32;
+        prop_assert_eq!(word(&after, queue + 8), held.wrapping_add(u32::from(sent)));
         if sent {
-            prop_assert_eq!(word(&after, messages + 4 * ((first + held) % count)), message);
+            prop_assert_eq!(word(&after, messages.wrapping_add_signed(4 * (first.wrapping_add(held) as i32 % count as i32))), message);
         }
         if sent && !waiters.is_empty() {
             prop_assert_eq!([word(&after, queue), word(&after, waiters[0] + 8)], [waiters.get(1).copied().unwrap_or(tail), running]);
@@ -492,7 +497,7 @@ fn event() -> BoxedStrategy<Event> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(3000))]
+    #![proptest_config(ProptestConfig::with_cases(4000))]
 
     #[test]
     fn func_80088BFC(seed: u64, x in synth(), many in 0u32..3, sounds in prop::array::uniform3(sound()), first in event(), events in prop::collection::vec(event(), 0..4), last in 1u32..100_000, free in prop_oneof![1 => 0u32..3, 5 => Just(12u32)], own in 1u32..100_000, mask in 0u32..64) {
