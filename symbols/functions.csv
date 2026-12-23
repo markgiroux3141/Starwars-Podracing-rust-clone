@@ -632,11 +632,11 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x8003E18C,func_8003E18C,ours,1,,rust_verified,unit_diff,high,"8003E0A0([p], sx, sy) (game::misc)"
 0x8003E1D0,func_8003E1D0,ours,0,,rust_verified,unit_diff,high,clear 0x800A4984/70/78 (game::misc)
 0x8003E1EC,func_8003E1EC,ours,6,,recomp,,,
-0x8003E2B0,func_8003E2B0,ours,3,,recomp,,,
+0x8003E2B0,func_8003E2B0,ours,3,,rust_verified,unit_diff,high,"message line (guess): a text that flashes white, flickers green by random numbers and slides off as its time [0x800A4A90] runs out, with a blinking prompt below (game::misc)"
 0x8003E54C,func_8003E54C,ours,0,,rust_verified,unit_diff,high,"append (x, y, b) to 190-entry list (game::misc)"
 0x8003E59C,func_8003E59C,ours,3,,rust_verified,unit_diff,high,"draw the marks func_8003E54C lists: flicker factors, colour by kind, glyph . or X (game::misc)"
-0x8003E870,func_8003E870,ours,3,,recomp,,,
-0x8003E920,func_8003E920,ours,3,,recomp,,,
+0x8003E870,func_8003E870,ours,3,,rust_verified,unit_diff,high,"draw the queued string list at 0x80114550 (count [0x800A4970], colours, positions) and empty it (game::misc)"
+0x8003E920,func_8003E920,ours,3,,rust_verified,unit_diff,high,draw the queued string list at 0x80116750 (count [0x800A4978]) and empty it (game::misc)
 0x8003E9D0,func_8003E9D0,ours,4,,recomp,,,
 0x8003EA24,func_8003EA24,ours,4,,recomp,,,
 0x8003EA84,func_8003EA84,ours,6,,recomp,,,
@@ -1070,7 +1070,7 @@ vram,name,name_source,depth,subsystem,status,test_kind,confidence,notes
 0x80084A3C,func_80084A3C,ours,8,,recomp,,,
 0x80084BDC,func_80084BDC,ours,2,,rust_verified,unit_diff,high,"path matrix (func_80083190), point and direction through it; inherits the uninitialised-pivot QUIRK (game::misc)"
 0x80084C30,func_80084C30,ours,0,render,rust_verified,unit_diff,high,"fill the RSP graphics OSTask at [0x801488C0] (rspboot, F3DEX2 for type 5) (game::render)"
-0x80084CC4,func_80084CC4,ours,2,,recomp,,,
+0x80084CC4,func_80084CC4,ours,2,,rust_verified,unit_diff,high,"osViSwapBuffer([0x800A68AC]), a 0..2 counter and a toggle stepped, a pending save request served (guess: show the finished frame) (game::misc)"
 0x80084D44,func_80084D44,ours,15,,recomp,,,
 0x80084EB8,func_80084EB8,ours,2,,recomp,,,
 0x8008528C,func_8008528C,ours,2,,recomp,,,

@@ -18221,6 +18221,269 @@ pub unsafe extern "C" fn func_8003E1D0(rdram: *mut u8, ctx: *mut RecompContext) 
     }
 }
 
+/// `func_8003E2B0()` (the message line, **guess**: a message that flashes
+/// white, flickers green and slides off the bottom as its time runs out):
+/// with the time left `T = [0x800A4A90]`, nothing unless `0 < T`. If the
+/// text `0x800A498C` (256 bytes) isn't empty:
+///
+/// 1. `u = (f32)(T * 4.0)` (double), capped at 1.0 (`1.0 < u`), and `r =
+///    (f32)(1.0 - u)`: 0 until the last quarter second, then up to 1.
+/// 2. Colour ([`func_80011F04`]): while the flash `B = [0x800A4A94]` is
+///    above 0, `(c, 255, c, 255)` with `c = (s16)trunc(B * 255)`; then `(0,
+///    g, 0, 255)` with `g = (s16)trunc(R / 2^31 * 55 + 200)`, `R` a random
+///    number ([`func_80082BE0`](crate::math::func_80082BE0), drawn only
+///    then).
+/// 3. Position `(26, (s16)trunc(20 * r + 215))` ([`func_80011ECC`]), the
+///    text drawn ([`func_80013DC0`]).
+/// 4. If `[0x800A4A8C] != 0`: the prompt string `0x800AAB28` in `(0,
+///    (s16)trunc(P * K), 0, 255)`, `P = [0x800A4A98]` and `K` the double at
+///    `0x800AAB88`, 5 below the cursor the text left
+///    ([`func_80011EE8`]).
+/// 5. `B` and `P` fall by `dt * 2.0` (`dt` the double at `0x80120BF0`; the
+///    differences are double, stored as f32); `P < 0` starts again at 1.0.
+///
+/// Then `T = (f32)(T - dt)` (`T` re-read), with or without a text.
+///
+/// Frame (`sp - 0x38`): `ra` at `+0x14`, `r` at `+0x34` across the colour
+/// call, the cursor halfwords at `+0x32` (x) and `+0x30` (y). Leaves the
+/// callees' registers under its own: `v0 = 0x800A4A90`, `at = 0x80120000`,
+/// `f4`..`f11`, `f18` from the last subtraction.
+///
+/// Domain: the text drawer's (canonical pointers, a selected font, NUL-
+/// terminated strings); no NaN, truncated values in the i32 range.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8003E2B0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[V0] = li(0x800A_4A90);
+    f[16].set_u32l(0);
+    f[12].set_u32l(lw(m, g[V0], 0) as u32);
+    g[SP] = addu(g[SP], (-0x38i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    g[T6] = li(0x800A_0000);
+    if f[16].fl() < f[12].fl() {
+        g[T6] = lbu(m, g[T6], 0x498C);
+        g[AT] = li(0x3FF0_0000);
+        if g[T6] != 0 {
+            // u = min(4 T, 1), r = 1 - u.
+            f[14].set_u32h(g[AT] as u32);
+            g[AT] = li(0x4010_0000);
+            f[6].set_u32h(g[AT] as u32);
+            f[6].set_u32l(0);
+            f[4].set_d(f64::from(f[12].fl()));
+            f[14].set_u32l(0);
+            f[8].set_d(f[4].d() * f[6].d());
+            g[AT] = li(0x3F80_0000);
+            f[2].set_fl(fpu::cvt_s_d(f[8].d(), fpu::NEAREST));
+            f[0].set_d(f64::from(f[2].fl()));
+            if f[14].d() < f[0].d() {
+                f[2].set_u32l(g[AT] as u32);
+                f[0].set_d(f64::from(f[2].fl()));
+            }
+            g[AT] = li(0x800A_0000);
+            f[12].set_u32l(lw(m, g[AT], 0x4A94) as u32);
+            f[10].set_d(f[14].d() - f[0].d());
+            g[AT] = li(0x437F_0000);
+            f[2].set_fl(fpu::cvt_s_d(f[10].d(), fpu::NEAREST));
+            // The colour: the flash fading from white, or a flickering green.
+            if f[16].fl() < f[12].fl() {
+                f[18].set_u32l(g[AT] as u32);
+                g[A1] = 0xFF;
+                g[A3] = 0xFF;
+                f[4].set_fl(f[18].fl() * f[12].fl());
+                sw(m, g[SP], 0x34, u64::from(f[2].u32l()));
+                f[6].set_u32l(fpu::trunc_w_s(f[4].fl()));
+                g[A0] = s32(f[6].u32l());
+                g[T8] = sll(g[A0], 16);
+                g[A0] = sra(g[T8], 16);
+                g[A2] = sll(g[A0], 16);
+                g[T0] = sra(g[A2], 16);
+                g[A2] = g[T0];
+            } else {
+                sw(m, g[SP], 0x34, u64::from(f[2].u32l()));
+                call(imports::func_80082BE0, m, ctx);
+                let g = &mut ctx.gpr;
+                let f = &mut ctx.fpr;
+                f[8].set_u32l(g[V0] as u32);
+                g[AT] = li(0x4F00_0000);
+                f[18].set_u32l(g[AT] as u32);
+                f[10].set_fl(fpu::cvt_s_w(f[8].u32l(), fpu::NEAREST));
+                g[AT] = li(0x425C_0000);
+                f[6].set_u32l(g[AT] as u32);
+                g[AT] = li(0x4348_0000);
+                g[A0] = 0;
+                g[A2] = 0;
+                f[4].set_fl(f[10].fl() / f[18].fl());
+                f[10].set_u32l(g[AT] as u32);
+                g[A3] = 0xFF;
+                f[8].set_fl(f[4].fl() * f[6].fl());
+                f[18].set_fl(f[8].fl() + f[10].fl());
+                f[4].set_u32l(fpu::trunc_w_s(f[18].fl()));
+                g[A1] = s32(f[4].u32l());
+                g[T2] = sll(g[A1], 16);
+                g[A1] = sra(g[T2], 16);
+            }
+            call(imports::func_80011F04, m, ctx);
+            // The text, sliding from y = 215 to 235 at the end.
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            f[2].set_u32l(lw(m, g[SP], 0x34) as u32);
+            g[AT] = li(0x41A0_0000);
+            f[6].set_u32l(g[AT] as u32);
+            g[AT] = li(0x4357_0000);
+            f[10].set_u32l(g[AT] as u32);
+            f[8].set_fl(f[6].fl() * f[2].fl());
+            g[A0] = 0x1A;
+            f[18].set_fl(f[8].fl() + f[10].fl());
+            f[4].set_u32l(fpu::trunc_w_s(f[18].fl()));
+            g[A1] = s32(f[4].u32l());
+            g[T5] = sll(g[A1], 16);
+            g[A1] = sra(g[T5], 16);
+            call(imports::func_80011ECC, m, ctx);
+            ctx.gpr[A0] = li(0x800A_498C);
+            call(imports::func_80013DC0, m, ctx);
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            g[T7] = li(0x800A_0000);
+            g[T7] = lw(m, g[T7], 0x4A8C);
+            g[AT] = li(0x800A_0000);
+            if g[T7] != 0 {
+                // The prompt, 5 below the text's end.
+                f[6].set_u32l(lw(m, g[AT], 0x4A98) as u32);
+                g[AT] = li(0x800B_0000);
+                f[10].u64 = ld(m, g[AT], -0x5478);
+                f[8].set_d(f64::from(f[6].fl()));
+                g[A0] = 0;
+                f[18].set_d(f[8].d() * f[10].d());
+                g[A2] = 0;
+                g[A3] = 0xFF;
+                f[4].set_u32l(fpu::trunc_w_d(f[18].d()));
+                g[A1] = s32(f[4].u32l());
+                g[T9] = sll(g[A1], 16);
+                g[A1] = sra(g[T9], 16);
+                call(imports::func_80011F04, m, ctx);
+                let g = &mut ctx.gpr;
+                g[A0] = addu(g[SP], 0x32);
+                g[A1] = addu(g[SP], 0x30);
+                call(imports::func_80011EE8, m, ctx);
+                let g = &mut ctx.gpr;
+                g[A1] = lh(m, g[SP], 0x30);
+                g[A0] = lh(m, g[SP], 0x32);
+                g[A1] = addu(g[A1], 5);
+                g[T1] = sll(g[A1], 16);
+                g[A1] = sra(g[T1], 16);
+                call(imports::func_80011ECC, m, ctx);
+                ctx.gpr[A0] = li(0x800A_AB28);
+                call(imports::func_80013DC0, m, ctx);
+            }
+            // The flash and the blink run down at twice the frame time.
+            let g = &mut ctx.gpr;
+            let f = &mut ctx.fpr;
+            g[AT] = li(0x8012_0000);
+            f[6].u64 = ld(m, g[AT], 0xBF0);
+            g[AT] = li(0x4000_0000);
+            f[8].set_u32h(g[AT] as u32);
+            f[8].set_u32l(0);
+            g[AT] = li(0x800A_0000);
+            f[10].set_u32l(lw(m, g[AT], 0x4A94) as u32);
+            f[0].set_d(f[6].d() * f[8].d());
+            f[18].set_d(f64::from(f[10].fl()));
+            g[V0] = li(0x800A_4A98);
+            f[4].set_d(f[18].d() - f[0].d());
+            f[6].set_fl(fpu::cvt_s_d(f[4].d(), fpu::NEAREST));
+            sw(m, g[AT], 0x4A94, u64::from(f[6].u32l()));
+            f[8].set_u32l(lw(m, g[V0], 0) as u32);
+            g[AT] = li(0x3F80_0000);
+            f[10].set_d(f64::from(f[8].fl()));
+            f[8].set_u32l(0);
+            f[18].set_d(f[10].d() - f[0].d());
+            f[4].set_fl(fpu::cvt_s_d(f[18].d(), fpu::NEAREST));
+            sw(m, g[V0], 0, u64::from(f[4].u32l()));
+            f[6].set_u32l(lw(m, g[V0], 0) as u32);
+            if f[6].fl() < f[8].fl() {
+                f[10].set_u32l(g[AT] as u32);
+                sw(m, g[V0], 0, u64::from(f[10].u32l()));
+            }
+        }
+        // The time left.
+        let g = &mut ctx.gpr;
+        let f = &mut ctx.fpr;
+        g[V0] = li(0x800A_4A90);
+        f[18].set_u32l(lw(m, g[V0], 0) as u32);
+        g[AT] = li(0x8012_0000);
+        f[6].u64 = ld(m, g[AT], 0xBF0);
+        f[4].set_d(f64::from(f[18].fl()));
+        f[8].set_d(f[4].d() - f[6].d());
+        f[10].set_fl(fpu::cvt_s_d(f[8].d(), fpu::NEAREST));
+        sw(m, g[V0], 0, u64::from(f[10].u32l()));
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x38);
+}
+
+/// Draws a queued string list and empties it: the body of
+/// [`func_8003E870`] and [`func_8003E920`]. `count`, `texts`, `places` and
+/// `colours` are the list's addresses.
+unsafe fn draw_string_list(rdram: *mut u8, ctx: *mut RecompContext, count: u32, texts: u32, places: u32, colours: u32) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x30i64) as u64);
+    sw(m, g[SP], 0x28, g[S4]);
+    g[S4] = li(count);
+    g[T6] = lw(m, g[S4], 0);
+    sw(m, g[SP], 0x24, g[S3]);
+    sw(m, g[SP], 0x2C, g[RA]);
+    sw(m, g[SP], 0x20, g[S2]);
+    sw(m, g[SP], 0x1C, g[S1]);
+    sw(m, g[SP], 0x18, g[S0]);
+    g[S3] = 0;
+    if (g[T6] as i64) > 0 {
+        g[S0] = li(colours);
+        g[S1] = li(places);
+        g[S2] = li(texts);
+        loop {
+            let g = &mut ctx.gpr;
+            g[A0] = lbu(m, g[S0], 0);
+            g[A1] = lbu(m, g[S0], 1);
+            g[A2] = lbu(m, g[S0], 2);
+            g[A3] = lbu(m, g[S0], 3);
+            call(imports::func_80011F04, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A0] = lh(m, g[S1], 0);
+            g[A1] = lh(m, g[S1], 2);
+            call(imports::func_80011ECC, m, ctx);
+            let g = &mut ctx.gpr;
+            g[A0] = g[S2];
+            call(imports::func_80013DC0, m, ctx);
+            let g = &mut ctx.gpr;
+            g[T7] = lw(m, g[S4], 0);
+            g[S3] = addu(g[S3], 1);
+            g[S0] = addu(g[S0], 4);
+            g[AT] = slt(g[S3], g[T7]);
+            g[S1] = addu(g[S1], 4);
+            g[S2] = addu(g[S2], 0x80);
+            if g[AT] == 0 {
+                break;
+            }
+        }
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x2C);
+    sw(m, g[S4], 0, 0);
+    g[S4] = lw(m, g[SP], 0x28);
+    g[S0] = lw(m, g[SP], 0x18);
+    g[S1] = lw(m, g[SP], 0x1C);
+    g[S2] = lw(m, g[SP], 0x20);
+    g[S3] = lw(m, g[SP], 0x24);
+    g[SP] = addu(g[SP], 0x30);
+}
+
 /// `func_8003E54C(b, x, y)`: append to a list of up to 190 entries: `n =
 /// [0x800A4984]`; if `n < 190` (signed), the halfwords `x`, `y` at
 /// `0x80118958 + 4n`, the byte `b` at `0x80118C50 + n`, and `n + 1`. Spills
@@ -18485,6 +18748,41 @@ pub unsafe extern "C" fn func_8003E59C(rdram: *mut u8, ctx: *mut RecompContext) 
     g[S7] = lw(m, g[SP], 0x44);
     g[FP] = lw(m, g[SP], 0x48);
     g[SP] = addu(g[SP], 0x60);
+}
+
+/// `func_8003E870()`: draw the first list of queued strings and empty it.
+/// For each `i` below the count `[0x800A4970]` (signed, re-read after each
+/// string): the colour from the four bytes at `0x80116650 + 4i`
+/// ([`func_80011F04`]), the position from the halfword pair (signed) at
+/// `0x80116550 + 4i` ([`func_80011ECC`]), the string at `0x80114550 +
+/// 0x80i` ([`func_80013DC0`]). Then the count is 0. The gaps between the
+/// arrays hold 64 entries; the count isn't checked here.
+///
+/// Frame (`sp - 0x30`): `ra` at `+0x2C`, `s4`..`s0` at `+0x28`..`+0x18`,
+/// restored (sign-extended words). Meanwhile `s0`, `s1`, `s2` point at the
+/// colour, position and string, `s3 = i`, `s4` = the count's address.
+/// Leaves `t6` = the count (empty list) or the callees' registers under
+/// `t7` = the count, `at = 0`.
+///
+/// Domain: the text drawer's ([`func_80013DC0`]).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8003E870(rdram: *mut u8, ctx: *mut RecompContext) {
+    draw_string_list(rdram, ctx, 0x800A_4970, 0x8011_4550, 0x8011_6550, 0x8011_6650);
+}
+
+/// `func_8003E920()`: draw the second list of queued strings and empty it.
+/// As [`func_8003E870`] with the count `[0x800A4978]`, strings
+/// `0x80116750 + 0x80i`, positions `0x80118750 + 4i` and colours
+/// `0x80118850 + 4i`.
+///
+/// Domain: the text drawer's ([`func_80013DC0`]).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8003E920(rdram: *mut u8, ctx: *mut RecompContext) {
+    draw_string_list(rdram, ctx, 0x800A_4978, 0x8011_6750, 0x8011_8750, 0x8011_8850);
 }
 
 /// `func_80040050(o, x)` (a timer with a warning sound, **guess**): `x`
@@ -42996,6 +43294,59 @@ pub unsafe extern "C" fn func_80084BDC(rdram: *mut u8, ctx: *mut RecompContext) 
     let g = &mut ctx.gpr;
     g[RA] = lw(m, g[SP], 0x14);
     g[SP] = addu(g[SP], 0x58);
+}
+
+/// `func_80084CC4()` (show the finished frame, **guess**): the framebuffer
+/// `[0x800A68AC]` given to `osViSwapBuffer`
+/// ([`func_8008A360`](crate::libultra::func_8008A360)); then the byte
+/// `[0x800D9DB0]` steps 0, 1, 2 round (`+ 1`, 0 unless the low byte is
+/// below 3), and `[0x800D9DB1] = 1 - [0x800D9DB1]` (a 0/1 toggle, mod 256).
+/// If the word `[0x800A40F0]` is nonzero: [`func_80039CD8`]`(0)` (save
+/// three words) and the request is cleared.
+///
+/// Frame (`sp - 0x18`): `ra` at `+0x14`. Leaves the callees' registers
+/// under `v0 = 0x800D9DB1`, `t6`..`t9`, `t0 = 1`, `t1`, `t2`, `at` (without
+/// a request; [`func_80039CD8`] rewrites `v0`, `t6`..`t8`, and `at =
+/// 0x800A0000`).
+///
+/// Domain: `__osViNext` in RDRAM.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80084CC4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0x18i64) as u64);
+    sw(m, g[SP], 0x14, g[RA]);
+    g[A0] = li(0x800A_0000);
+    g[A0] = lw(m, g[A0], 0x68AC);
+    call(imports::func_8008A360, m, ctx);
+    let g = &mut ctx.gpr;
+    g[V0] = li(0x800D_9DB0);
+    g[T6] = lbu(m, g[V0], 0);
+    g[T7] = addu(g[T6], 1);
+    g[T8] = g[T7] & 0xFF;
+    g[AT] = slt(g[T8], 3);
+    sb(m, g[V0], 0, g[T7]);
+    if g[AT] == 0 {
+        sb(m, g[V0], 0, 0);
+    }
+    g[V0] = li(0x800D_9DB1);
+    g[T9] = lbu(m, g[V0], 0);
+    g[T0] = 1;
+    g[T1] = subu(g[T0], g[T9]);
+    sb(m, g[V0], 0, g[T1]);
+    g[T2] = lw(m, li(0x800A_0000), 0x40F0);
+    if g[T2] != 0 {
+        g[A0] = 0;
+        call(imports::func_80039CD8, m, ctx);
+        ctx.gpr[AT] = li(0x800A_0000);
+        sw(m, ctx.gpr[AT], 0x40F0, 0);
+    }
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x18);
 }
 
 /// `func_80085EB0(p)` (**guess**: the distance to the nearest of a point

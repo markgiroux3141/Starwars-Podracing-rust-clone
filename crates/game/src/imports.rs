@@ -82,11 +82,14 @@ recomp_imports! {
     func_80011D60, // rom_read_small
     func_80011E54, // select pointer k
     func_80011EA4, // select font k
+    func_80011ECC, // text position
+    func_80011EE8, // text position, read
     func_80011F04, // colour
     func_80011F38, // glyph rectangle
     func_800125E4, // texture load
     func_800129E4, // text width
     func_80012BF0, // text drawer
+    func_80013DC0, // draw a string
     func_800141EC, // set up a glyph
     func_80014568, // a glyph with outline copies
     func_80014C98, // pipe sync
@@ -202,6 +205,7 @@ recomp_imports! {
     func_80038FE8, // light slot second light
     func_800390C0, // crc32_table_init
     func_80039178, // crc32
+    func_80039CD8, // save or restore three words
     func_8003A568, // spline walker point
     func_8003A5D0, // evaluate a spline segment
     func_8003ABA0, // spline walker step
@@ -298,6 +302,7 @@ recomp_imports! {
     func_800883E0, // osAiGetLength (a double)
     func_80089290, // bank patching
     func_800894D0, // sound player record allocate
+    func_8008A360, // osViSwapBuffer
     func_8008A750, // cosf
     func_8008A8C0, // sinf
     func_8008AB48, // __ull_div
