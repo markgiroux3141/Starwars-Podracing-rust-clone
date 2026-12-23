@@ -1091,6 +1091,91 @@ pub unsafe extern "C" fn func_8003B02C(rdram: *mut u8, ctx: *mut RecompContext) 
     g[SP] = addu(g[SP], 0x80);
 }
 
+/// `func_8003B184(w, mat, d)` (the frame a little further along the spline,
+/// **guess**): [`func_8003B02C`]`(c, mat)` for a copy `c` of the walker `w`
+/// (0x30 bytes) with `[c + 4] = 0.0` and `[c + 8] = [w + 8] + d` (`d` the
+/// float in `a2`), so `w` itself doesn't advance.
+///
+/// Frame (`sp - 0x48`): `ra` at `+0x14`, `c` at `+0x18`; `w` spilled to its
+/// home slot `+0x48`. Leaves the callee's registers under `t9 = t8 = w +
+/// 0x30`, `t0 = c + 0x30`, `f4` = `[w + 8]`, `f6` the sum, `f8 = 0.0`,
+/// `f12 = d`.
+///
+/// Domain: the callee's; `[w + 8]` and `d` not NaN; `w` not overlapping the
+/// frame.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8003B184(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x48i64) as u64);
+    sw(m, g[SP], 0x48, g[A0]);
+    g[T9] = lw(m, g[SP], 0x48);
+    g[A0] = addu(g[SP], 0x18);
+    f[12].set_u32l(g[A2] as u32);
+    sw(m, g[SP], 0x14, g[RA]);
+    g[T0] = g[A0];
+    for off in (0..0x30).step_by(4) {
+        g[AT] = lw(m, g[T9], off);
+        sw(m, g[T0], off, g[AT]);
+    }
+    g[T9] = addu(g[T9], 0x30);
+    g[T8] = g[T9];
+    g[T0] = addu(g[T0], 0x30);
+    f[4].set_u32l(lw(m, g[SP], 0x20) as u32);
+    f[8].set_u32l(0);
+    f[6].set_fl(f[4].fl() + f[12].fl());
+    sw(m, g[SP], 0x1C, u64::from(f[8].u32l()));
+    sw(m, g[SP], 0x20, u64::from(f[6].u32l()));
+    call(imports::func_8003B02C, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x48);
+}
+
+/// `func_8003B1F0(s, mat, a, b, c, d, t)` (the frame at a point of a spline,
+/// **guess**): [`func_8003B02C`]`(w, mat)` for a walker `w` made here: the
+/// spline `[w + 0] = s`, no step (`[w + 4] = 0.0`), the place `[w + 8] = t`
+/// (a float), `[w + 0xC] = 0.0`, the four control points `[w + 0x10..0x1C] =
+/// a, b, c, d` and `[w + 0x20..0x28] = 0`. The word `[w + 0x2C]` is left
+/// uninitialised.
+///
+/// Frame (`sp - 0x48`): `ra` at `+0x14`, `w` at `+0x18`; `s` spilled to its
+/// home slot `+0x48`. Leaves the callee's registers under `f0 = 0.0`, `f4 =
+/// t`, `t7 = c`, `t8 = d`.
+///
+/// Domain: the callee's.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_8003B1F0(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[SP] = addu(g[SP], (-0x48i64) as u64);
+    f[0].set_u32l(0);
+    f[4].set_u32l(lw(m, g[SP], 0x60) as u32);
+    g[T7] = lw(m, g[SP], 0x58);
+    g[T8] = lw(m, g[SP], 0x5C);
+    sw(m, g[SP], 0x14, g[RA]);
+    sw(m, g[SP], 0x48, g[A0]);
+    let zero = u64::from(f[0].u32l());
+    let t = u64::from(f[4].u32l());
+    let walker = [g[A0], zero, t, zero, g[A2], g[A3], g[T7], g[T8], 0, 0, 0];
+    for (k, v) in walker.into_iter().enumerate() {
+        sw(m, g[SP], 0x18 + 4 * k as i32, v);
+    }
+    g[A0] = addu(g[SP], 0x18);
+    call(imports::func_8003B02C, m, ctx);
+    let g = &mut ctx.gpr;
+    g[RA] = lw(m, g[SP], 0x14);
+    g[SP] = addu(g[SP], 0x48);
+}
+
 /// `func_8003B250(w, p)`: start the spline walker `w` ([`func_8003ABA0`]) at
 /// point `p`: all four indices `+0x10..+0x1C = p`, then `+0x14` = `p`'s
 /// first successor if it has any. With the spline flag (`[spline]`, `spline

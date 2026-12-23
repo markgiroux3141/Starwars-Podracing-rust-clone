@@ -12,7 +12,7 @@
 
 use crate::imports;
 pub use crate::misc::TRACKED;
-use crate::recomp::{addu, call, enter, fpu, ld, lh, lhu, li, lw, multu, reg::*, s32, sd, sh, sll, sltu, sra, subu, sw, Fpr, RecompContext};
+use crate::recomp::{addu, call, enter, fpu, ld, lh, lhu, li, lw, multu, reg::*, s32, sd, sh, sll, slt, sltu, sra, subu, sw, Fpr, RecompContext};
 use n64mem::Mem;
 
 /// The query's mode (s16): 3 when [`func_80004000`] set up a plane pair, 2
@@ -590,6 +590,329 @@ fn e94_two_sides(m: &mut Mem, ctx: &mut RecompContext) {
     let sp = g[SP];
     e94_t(m, ctx, T8, true, addu(sp, 0x88), addu(sp, 0x7C), addu(sp, 0x70));
     e94_t(m, ctx, T9, true, addu(sp, 0x88), addu(sp, 0x70), addu(sp, 0x64));
+}
+
+/// `func_80001864(n, a, b, c, q)` (the query's centre against a triangle in
+/// the plane `n`, **guess**; `q` is a stack argument): with `P` the foot of
+/// `q` on the plane ([`func_800819A4`](crate::math::func_800819A4)), `D(x) =
+/// dz*dz + (dx*dx + dy*dy)` for `d = q - x`:
+/// - if `q` is behind (`dy*n.y`.. summed as `n.z*d.z + (d.x*n.x + d.y*n.y) <
+///   0` for `d = q - a`): nothing, unless the word `[0x8009A27C]` lets back
+///   faces in.
+/// - nothing if `P` is too far (not `D(P) <= [0x800AE8DC]`).
+/// - `P` outside the triangle ([`func_800005B4`](crate::math::func_800005B4)
+///   with the edges `b - a`, `c - b`, `a - c`) is replaced by the closest
+///   point of the edges `a b`, `b c`, `c a`
+///   ([`func_80081A2C`](crate::math::func_80081A2C)), a later one only if
+///   strictly nearer.
+/// - With `[0x8009A288]` set, `P` is appended to the list at `0x800AE978`
+///   (**guess**: for a debug display), up to 63 by the count `[0x8009A284]`
+///   (s16; QUIRK: a negative count writes before the list).
+/// - If `D(P) <= T` (`T = [TRACKED]`): in [`MODE`] 3 the triangle is clipped
+///   to the plane pair, [`func_80000E94`]`(P, a, b, c, q, D(P), n)`, from
+///   behind as `(P, a, c, b, ..)` with `n.xyz` negated in place first.
+///   Otherwise `P` is the best point: `[TRACKED] = D(P)`, `[0x800AE8B8] = P`,
+///   `[0x800AEC7C] = 1` and `[0x800AE8D8] = [0x800AE938]`.
+///
+/// Frame (`sp - 0xB0`): `ra`, `s4`..`s0` at `+0x44..+0x30`, `f20` (64-bit) at
+/// `+0x28`, restored; "from behind" at `+0x68`, `P` at `+0x74`, `q - a` at
+/// `+0x80`, the edges and then their closest points at `+0xA4`, `+0x98`,
+/// `+0x8C`; `q`'s components at `+0x5C` (z), `+0x60` (y), `+0x64` (x), `d.y`
+/// at `+0x50` and a z at `+0x48`; outgoing arguments at `+0x10..+0x18`.
+/// Meanwhile `s0 = q`, `s1 = a`, `s2 = n`, `s3 = b`, `s4 = c`, `f20 = D(P)`.
+///
+/// Domain: canonical pointers to 12 bytes (16 for `n`), not overlapping the
+/// frame; no NaN operand of the differences, products and sums, nor in the
+/// callees (their domains).
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80001864(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    const SAVED: [(i32, usize); 6] = [(0x30, S0), (0x44, RA), (0x40, S4), (0x3C, S3), (0x38, S2), (0x34, S1)];
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0xB0i64) as u64);
+    for (off, r) in SAVED {
+        sw(m, g[SP], off, g[r]);
+    }
+    sd(m, g[SP], 0x28, ctx.fpr[20].u64);
+    triangle_query(m, ctx);
+    let g = &mut ctx.gpr;
+    ctx.fpr[20].u64 = ld(m, g[SP], 0x28);
+    for (off, r) in SAVED {
+        g[r] = lw(m, g[SP], off);
+    }
+    g[SP] = addu(g[SP], 0xB0);
+}
+
+/// [`func_80001864`] inside its frame.
+unsafe fn triangle_query(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[S0] = lw(m, g[SP], 0xC0);
+    sw(m, g[SP], 0x68, 0);
+    f[8].set_u32l(lw(m, g[A1], 0) as u32);
+    f[10].set_u32l(lw(m, g[S0], 0) as u32);
+    g[S1] = g[A1];
+    g[S2] = g[A0];
+    f[6].set_fl(f[10].fl() - f[8].fl());
+    g[S3] = g[A2];
+    g[S4] = g[A3];
+    g[T9] = li(0x800A_0000);
+    sw(m, g[SP], 0x80, u64::from(f[6].u32l()));
+    f[10].set_u32l(lw(m, g[A1], 4) as u32);
+    f[4].set_u32l(lw(m, g[S0], 4) as u32);
+    f[8].set_fl(f[4].fl() - f[10].fl());
+    sw(m, g[SP], 0x84, u64::from(f[8].u32l()));
+    f[4].set_u32l(lw(m, g[A1], 8) as u32);
+    f[6].set_u32l(lw(m, g[S0], 8) as u32);
+    f[8].set_u32l(lw(m, g[SP], 0x80) as u32);
+    g[A1] = g[S0];
+    f[10].set_fl(f[6].fl() - f[4].fl());
+    sw(m, g[SP], 0x88, u64::from(f[10].u32l()));
+    f[6].set_u32l(lw(m, g[A0], 0) as u32);
+    f[10].set_u32l(lw(m, g[SP], 0x84) as u32);
+    f[4].set_fl(f[8].fl() * f[6].fl());
+    f[8].set_u32l(lw(m, g[A0], 4) as u32);
+    f[6].set_fl(f[10].fl() * f[8].fl());
+    f[8].set_u32l(lw(m, g[A0], 8) as u32);
+    f[10].set_fl(f[4].fl() + f[6].fl());
+    f[4].set_u32l(lw(m, g[SP], 0x88) as u32);
+    f[6].set_fl(f[8].fl() * f[4].fl());
+    f[4].set_u32l(0);
+    f[8].set_fl(f[6].fl() + f[10].fl());
+    if f[8].fl() < f[4].fl() {
+        g[T9] = lw(m, g[T9], -0x5D84);
+        g[T0] = 1;
+        if g[T9] == 0 {
+            return;
+        }
+        sw(m, g[SP], 0x68, g[T0]);
+    }
+    g[A2] = addu(g[SP], 0x74);
+    call(imports::func_800819A4, m, ctx);
+    // D(P), to f20.
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    f[6].set_u32l(lw(m, g[S0], 8) as u32);
+    f[10].set_u32l(lw(m, g[SP], 0x7C) as u32);
+    f[8].set_u32l(lw(m, g[S0], 0) as u32);
+    f[4].set_u32l(lw(m, g[SP], 0x74) as u32);
+    f[0].set_fl(f[6].fl() - f[10].fl());
+    f[10].set_u32l(lw(m, g[SP], 0x78) as u32);
+    f[6].set_u32l(lw(m, g[S0], 4) as u32);
+    f[2].set_fl(f[8].fl() - f[4].fl());
+    g[AT] = li(0x800B_0000);
+    f[12].set_fl(f[6].fl() - f[10].fl());
+    f[8].set_fl(f[2].fl() * f[2].fl());
+    f[4].set_fl(f[12].fl() * f[12].fl());
+    f[6].set_fl(f[8].fl() + f[4].fl());
+    f[10].set_fl(f[0].fl() * f[0].fl());
+    f[8].set_u32l(lw(m, g[AT], -0x1724) as u32);
+    f[20].set_fl(f[10].fl() + f[6].fl());
+    if !(f[20].fl() <= f[8].fl()) {
+        return;
+    }
+    triangle_edges(m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = addu(g[SP], 0x74);
+    if g[V0] == 0 {
+        triangle_nearest(m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[T4] = lw(m, li(0x800A_0000), -0x5D78);
+    g[A0] = li(0x8009_A284);
+    g[T8] = li(0x800B_0000);
+    if g[T4] != 0 {
+        g[V1] = lh(m, g[A0], 0);
+        g[T6] = li(0x800A_E978);
+        g[AT] = slt(g[V1], 0x3F);
+        g[T5] = sll(g[V1], 2);
+        if g[AT] != 0 {
+            // 12 count.
+            g[T5] = subu(g[T5], g[V1]);
+            g[T5] = sll(g[T5], 2);
+            g[V0] = addu(g[T5], g[T6]);
+            g[T7] = addu(g[V1], 1);
+            sh(m, g[A0], 0, g[T7]);
+            for (r, off) in [(10, 0), (4, 4), (6, 8)] {
+                f[r].set_u32l(lw(m, g[SP], 0x74 + off) as u32);
+                sw(m, g[V0], off, u64::from(f[r].u32l()));
+            }
+        }
+    }
+    g[V1] = li(TRACKED);
+    f[8].set_u32l(lw(m, g[V1], 0) as u32);
+    if !(f[20].fl() <= f[8].fl()) {
+        return;
+    }
+    g[T8] = lh(m, g[T8], -0x16CC);
+    g[AT] = 3;
+    g[V0] = li(TRACKED + 8);
+    if g[T8] == g[AT] {
+        g[T9] = lw(m, g[SP], 0x68);
+        g[A0] = addu(g[SP], 0x74);
+        g[A1] = g[S1];
+        if g[T9] == 0 {
+            g[A2] = g[S3];
+            g[A3] = g[S4];
+        } else {
+            f[10].set_u32l(lw(m, g[S2], 0) as u32);
+            f[6].set_u32l(lw(m, g[S2], 4) as u32);
+            f[4].set_fl(-f[10].fl());
+            f[10].set_u32l(lw(m, g[S2], 8) as u32);
+            sw(m, g[S2], 0, u64::from(f[4].u32l()));
+            f[8].set_fl(-f[6].fl());
+            f[4].set_fl(-f[10].fl());
+            sw(m, g[S2], 4, u64::from(f[8].u32l()));
+            sw(m, g[S2], 8, u64::from(f[4].u32l()));
+            g[A2] = g[S4];
+            g[A3] = g[S3];
+        }
+        sw(m, g[SP], 0x10, g[S0]);
+        sw(m, g[SP], 0x14, u64::from(f[20].u32l()));
+        sw(m, g[SP], 0x18, g[S2]);
+        call(imports::func_80000E94, m, ctx);
+        return;
+    }
+    g[T0] = 1;
+    g[AT] = li(0x800B_0000);
+    sw(m, g[AT], -0x1384, g[T0]);
+    sw(m, g[V1], 0, u64::from(f[20].u32l()));
+    g[T1] = lw(m, li(0x800B_0000), -0x16C8);
+    sw(m, g[AT], -0x1728, g[T1]);
+    for (r, off) in [(6, 0), (8, 4), (10, 8)] {
+        f[r].set_u32l(lw(m, g[SP], 0x74 + off) as u32);
+        sw(m, g[V0], off, u64::from(f[r].u32l()));
+    }
+}
+
+/// Step 3 of [`func_80001864`]: the edges to the frame, `v0` = whether `P`
+/// is inside.
+unsafe fn triangle_edges(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    g[T1] = addu(g[SP], 0xA4);
+    g[T2] = addu(g[SP], 0x98);
+    g[T3] = addu(g[SP], 0x8C);
+    g[A0] = addu(g[SP], 0x74);
+    g[A1] = g[S1];
+    g[A2] = g[S3];
+    g[A3] = g[S4];
+    // (to, from, slot), and per component the registers the C used: the
+    // minuend, the subtrahend, the difference.
+    const EDGES: [(usize, usize, i32, [(usize, usize, usize); 3]); 3] = [
+        (S3, S1, 0xA4, [(4, 10, 6), (8, 4, 10), (6, 8, 4)]),
+        (S4, S3, 0x98, [(10, 6, 8), (4, 10, 6), (8, 4, 10)]),
+        (S1, S4, 0x8C, [(6, 8, 4), (10, 6, 8), (4, 10, 6)]),
+    ];
+    for (to, from, slot, regs) in EDGES {
+        for (k, (x, y, d)) in regs.into_iter().enumerate() {
+            let off = 4 * k as i32;
+            f[x].set_u32l(lw(m, g[to], off) as u32);
+            f[y].set_u32l(lw(m, g[from], off) as u32);
+            f[d].set_fl(f[x].fl() - f[y].fl());
+            sw(m, g[SP], slot + off, u64::from(f[d].u32l()));
+        }
+    }
+    sw(m, g[SP], 0x18, g[T3]);
+    sw(m, g[SP], 0x14, g[T2]);
+    sw(m, g[SP], 0x10, g[T1]);
+    call(imports::func_800005B4, m, ctx);
+}
+
+/// Step 4 of [`func_80001864`] (`a0 = P`): `P` and `f20` from the edges'
+/// closest points.
+unsafe fn triangle_nearest(m: &mut Mem, ctx: &mut RecompContext) {
+    for (from, to, slot) in [(S1, S3, 0xA4), (S3, S4, 0x98), (S4, S1, 0x8C)] {
+        let g = &mut ctx.gpr;
+        g[A0] = addu(g[SP], 0x74);
+        g[A1] = g[from];
+        g[A2] = g[to];
+        g[A3] = addu(g[SP], slot);
+        call(imports::func_80081A2C, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    let f = &mut ctx.fpr;
+    // The first: P = k1, f20 = D(k1).
+    f[8].set_u32l(lw(m, g[S0], 8) as u32);
+    f[4].set_u32l(lw(m, g[SP], 0xAC) as u32);
+    f[10].set_u32l(lw(m, g[S0], 0) as u32);
+    f[6].set_u32l(lw(m, g[SP], 0xA4) as u32);
+    f[0].set_fl(f[8].fl() - f[4].fl());
+    f[8].set_u32l(lw(m, g[S0], 4) as u32);
+    sw(m, g[SP], 0x48, u64::from(f[4].u32l()));
+    f[2].set_fl(f[10].fl() - f[6].fl());
+    f[10].set_u32l(lw(m, g[SP], 0xA8) as u32);
+    sw(m, g[SP], 0x74, u64::from(f[6].u32l()));
+    f[12].set_fl(f[8].fl() - f[10].fl());
+    f[8].set_fl(f[2].fl() * f[2].fl());
+    sw(m, g[SP], 0x78, u64::from(f[10].u32l()));
+    f[10].set_u32l(lw(m, g[SP], 0xA0) as u32);
+    f[4].set_fl(f[12].fl() * f[12].fl());
+    f[8].set_fl(f[8].fl() + f[4].fl());
+    f[4].set_fl(f[0].fl() * f[0].fl());
+    f[20].set_fl(f[4].fl() + f[8].fl());
+    f[4].set_u32l(lw(m, g[SP], 0x48) as u32);
+    sw(m, g[SP], 0x7C, u64::from(f[4].u32l()));
+    // The second, k2 = (f6, [+0x9C], f10).
+    f[8].set_u32l(lw(m, g[S0], 8) as u32);
+    sw(m, g[SP], 0x5C, u64::from(f[8].u32l()));
+    f[4].set_u32l(lw(m, g[S0], 0) as u32);
+    f[6].set_u32l(lw(m, g[SP], 0x5C) as u32);
+    sw(m, g[SP], 0x64, u64::from(f[4].u32l()));
+    f[16].set_fl(f[6].fl() - f[10].fl());
+    f[4].set_u32l(lw(m, g[S0], 4) as u32);
+    f[6].set_u32l(lw(m, g[SP], 0x98) as u32);
+    f[8].set_u32l(lw(m, g[SP], 0x64) as u32);
+    sw(m, g[SP], 0x60, u64::from(f[4].u32l()));
+    f[4].set_u32l(lw(m, g[SP], 0x9C) as u32);
+    f[18].set_fl(f[8].fl() - f[6].fl());
+    f[8].set_u32l(lw(m, g[SP], 0x60) as u32);
+    f[8].set_fl(f[8].fl() - f[4].fl());
+    sw(m, g[SP], 0x50, u64::from(f[8].u32l()));
+    f[4].set_fl(f[8].fl() * f[8].fl());
+    f[8].set_fl(f[18].fl() * f[18].fl());
+    f[8].set_fl(f[8].fl() + f[4].fl());
+    f[4].set_fl(f[16].fl() * f[16].fl());
+    f[14].set_fl(f[4].fl() + f[8].fl());
+    if f[14].fl() < f[20].fl() {
+        f[4].set_u32l(lw(m, g[SP], 0x9C) as u32);
+        sw(m, g[SP], 0x74, u64::from(f[6].u32l()));
+        sw(m, g[SP], 0x7C, u64::from(f[10].u32l()));
+        sw(m, g[SP], 0x78, u64::from(f[4].u32l()));
+        f[20].set_u32l(f[14].u32l());
+        // q's components again (the same words).
+        for (r, off, slot) in [(8, 0, 0x64), (6, 4, 0x60), (4, 8, 0x5C)] {
+            f[r].set_u32l(lw(m, g[S0], off) as u32);
+            sw(m, g[SP], slot, u64::from(f[r].u32l()));
+        }
+    }
+    // The third, k3 = (f4, f6, f8).
+    f[10].set_u32l(lw(m, g[SP], 0x5C) as u32);
+    f[8].set_u32l(lw(m, g[SP], 0x94) as u32);
+    f[6].set_u32l(lw(m, g[SP], 0x64) as u32);
+    f[4].set_u32l(lw(m, g[SP], 0x8C) as u32);
+    f[0].set_fl(f[10].fl() - f[8].fl());
+    f[10].set_u32l(lw(m, g[SP], 0x60) as u32);
+    sw(m, g[SP], 0x48, u64::from(f[8].u32l()));
+    f[2].set_fl(f[6].fl() - f[4].fl());
+    f[6].set_u32l(lw(m, g[SP], 0x90) as u32);
+    f[12].set_fl(f[10].fl() - f[6].fl());
+    f[10].set_fl(f[2].fl() * f[2].fl());
+    f[8].set_fl(f[12].fl() * f[12].fl());
+    f[10].set_fl(f[10].fl() + f[8].fl());
+    f[8].set_fl(f[0].fl() * f[0].fl());
+    f[14].set_fl(f[8].fl() + f[10].fl());
+    if f[14].fl() < f[20].fl() {
+        f[8].set_u32l(lw(m, g[SP], 0x48) as u32);
+        sw(m, g[SP], 0x74, u64::from(f[4].u32l()));
+        sw(m, g[SP], 0x78, u64::from(f[6].u32l()));
+        f[20].set_u32l(f[14].u32l());
+        sw(m, g[SP], 0x7C, u64::from(f[8].u32l()));
+    }
 }
 
 /// `func_80001E80(plane, a, b, c, ray)` (the query's ray against a

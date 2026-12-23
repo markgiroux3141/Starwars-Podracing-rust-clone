@@ -4354,6 +4354,471 @@ fn copy_0x34(m: &mut Mem, g: &mut [u64; 32], src: usize, dst: usize, end: usize)
     sw(m, g[dst], 0, g[AT]);
 }
 
+/// `func_800374C4(model)` (draw a model, **guess**), `model` as in
+/// [`func_80036F98`]:
+/// 1. With `[0x800A3FE8]` and `[0x800A3FF4]` nonzero the model-view matrix
+///    is brought up to date ([`func_800349C4`](crate::misc::func_800349C4)).
+/// 2. `[0x800A3D3C] == 0` (drawn afresh, not from a kept list): the matrix
+///    pointers `[0x801134D0]`, `[0x801134D4]` go to `model + 0x34`, `+0x38`
+///    (where a kept list would be). Then with `[0x800A3D64]` nonzero the box
+///    at `model + 0x1C` is tested ([`func_80036A1C`]`(box, 1)`): the answer
+///    `vis` 0 ends the function; without the test `vis = 2` (all inside).
+/// 3. With `[0x800A3FE8]` and `[0x800A3FF8]` nonzero the matrices are sent
+///    ([`func_80034DA8`]).
+/// 4. From kept lists (`[0x800A3D3C] != 0`): of the model's two (the second
+///    if `[0x800A3D60] != 0`), the one wanted is made the first time
+///    ([`func_80036F98`], then bit 5, or 6 for the second, of `[model +
+///    0x10]` is set); if bit 7 says it uses texture generation, its `LookAt`
+///    is `0x80112C98 + 32 [model + 0x1C]` (`+0x20`) and is brought up to date
+///    ([`func_800366DC`]); then `DE000000, [model + 0x34]` (`+0x38`).
+/// 5. Afresh: each part in turn ([`draw_part`]), those outside the view
+///    left out ([`func_80036A1C`]`(part + 8, 0)`) unless `vis` is 2.
+///
+/// Frame (`sp - 0xD0`): `s0`..`s7`, `fp`, `ra` at `+0x18..+0x3C`, restored
+/// sign-extended; the part's material (13 words) at `+0x84`, `vis` a halfword
+/// at `+0xBE`; `model` in its home slot. Holds `s0 = 0x800A3FE8`, `s1 =
+/// 0x800A3D3C` up to step 4, then `s1 = DL2_HEAD`; in step 5 `s0` = the last
+/// geometry mode, `s2` = the part, `s3` = the material, `s4 = 0x80112E18`,
+/// `s5 = 0x80112E1E`, `s6` = the part's list, `s7 = i`, `fp = 4i`.
+///
+/// Domain: canonical pointers, the list in RDRAM and not overlapping what is
+/// read; the callees' domains.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_800374C4(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (mut mem, ctx) = enter(rdram, ctx);
+    let m = &mut mem;
+    const SAVED: [(i32, usize); 10] = [(0x18, S0), (0x3C, RA), (0x38, FP), (0x34, S7), (0x30, S6), (0x2C, S5), (0x28, S4), (0x24, S3), (0x20, S2), (0x1C, S1)];
+    let g = &mut ctx.gpr;
+    g[SP] = addu(g[SP], (-0xD0i64) as u64);
+    for (off, r) in SAVED {
+        sw(m, g[SP], off, g[r]);
+    }
+    g[S0] = li(0x800A_3FE8);
+    g[T6] = lw(m, g[S0], 0);
+    sw(m, g[SP], 0xD0, g[A0]);
+    if g[T6] != 0 {
+        g[T7] = lw(m, li(0x800A_0000), 0x3FF4);
+        if g[T7] != 0 {
+            call(imports::func_800349C4, m, ctx);
+        }
+    }
+    draw_visible(m, ctx);
+    let g = &mut ctx.gpr;
+    g[T4] = lh(m, g[SP], 0xBE);
+    if g[T4] != 0 {
+        g[T5] = lw(m, g[S0], 0);
+        g[T6] = li(0x800A_0000);
+        if g[T5] != 0 {
+            g[T6] = lw(m, g[T6], 0x3FF8);
+            if g[T6] != 0 {
+                call(imports::func_80034DA8, m, ctx);
+            }
+        }
+        let g = &mut ctx.gpr;
+        g[T7] = lw(m, g[S1], 0);
+        g[V1] = li(0x800A_0000);
+        g[T6] = lw(m, g[SP], 0xD0);
+        if g[T7] != 0 {
+            draw_kept(m, ctx);
+        } else {
+            draw_parts(m, ctx);
+        }
+    }
+    let g = &mut ctx.gpr;
+    for (off, r) in SAVED {
+        g[r] = lw(m, g[SP], off);
+    }
+    g[SP] = addu(g[SP], 0xD0);
+}
+
+/// Step 2 of [`func_800374C4`]: `s1 = 0x800A3D3C`, `vis` to `sp + 0xBE`.
+unsafe fn draw_visible(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    g[S1] = li(0x800A_3D3C);
+    g[V0] = lw(m, g[S1], 0);
+    g[T8] = li(0x8011_0000);
+    g[T9] = lw(m, g[SP], 0xD0);
+    g[T2] = li(0x800A_0000);
+    if g[V0] == 0 {
+        g[T8] = lw(m, g[T8], 0x34D0);
+        g[T1] = li(0x8011_0000);
+        sw(m, g[T9], 0x34, g[T8]);
+        g[T1] = lw(m, g[T1], 0x34D4);
+        sw(m, g[T9], 0x38, g[T1]);
+        g[V0] = lw(m, g[S1], 0);
+    }
+    g[T3] = 2;
+    if g[V0] == 0 {
+        g[T2] = lw(m, g[T2], 0x3D64);
+        g[A0] = lw(m, g[SP], 0xD0);
+        g[A0] = addu(g[A0], 0x1C);
+        if g[T2] != 0 {
+            g[A1] = 1;
+            call(imports::func_80036A1C, m, ctx);
+            sh(m, ctx.gpr[SP], 0xBE, ctx.gpr[V0]);
+            return;
+        }
+    }
+    sh(m, g[SP], 0xBE, g[T3]);
+}
+
+/// Step 4 of [`func_800374C4`] (`v1 = 0x800A0000`).
+unsafe fn draw_kept(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    g[V1] = lw(m, g[V1], 0x3D60);
+    g[T8] = lw(m, g[SP], 0xD0);
+    g[T3] = lw(m, g[SP], 0xD0);
+    // The list's "made" bit; the C's registers for the test and the flags.
+    let (made, test, flags) = if g[V1] == 0 { (0x20, T4, T5) } else { (0x40, T1, T9) };
+    g[V0] = lw(m, g[T8], 0x10);
+    g[test] = g[V0] & made;
+    if g[test] == 0 {
+        g[A0] = g[T8];
+        call(imports::func_80036F98, m, ctx);
+        let g = &mut ctx.gpr;
+        g[A0] = lw(m, g[SP], 0xD0);
+        g[flags] = lw(m, g[A0], 0x10);
+        g[V0] = g[flags] | made;
+        sw(m, g[A0], 0x10, g[V0]);
+        g[V1] = lw(m, li(0x800A_0000), 0x3D60);
+    }
+    let g = &mut ctx.gpr;
+    g[T7] = g[V0] & 0x80;
+    if g[T7] != 0 {
+        g[T4] = lw(m, g[SP], 0xD0);
+        if g[V1] == 0 {
+            g[T3] = lw(m, g[T4], 0x1C);
+            g[T6] = li(0x8011_2C98);
+            g[T5] = sll(g[T3], 5);
+            g[A0] = addu(g[T5], g[T6]);
+        } else {
+            g[T1] = lw(m, g[SP], 0xD0);
+            g[T2] = li(0x8011_2C98);
+            g[T8] = lw(m, g[T1], 0x20);
+            g[T9] = sll(g[T8], 5);
+            g[A0] = addu(g[T9], g[T2]);
+        }
+        call(imports::func_800366DC, m, ctx);
+        let g = &mut ctx.gpr;
+        g[V1] = lw(m, li(0x800A_0000), 0x3D60);
+    }
+    let g = &mut ctx.gpr;
+    // The C's registers: the command, the head after it, the model, the
+    // list; and the list's offset.
+    let (dl, next, model, list, off) = if g[V1] == 0 { (T4, T2, T3, T5, 0x34) } else { (T1, T7, T8, T9, 0x38) };
+    g[S1] = li(DL2_HEAD);
+    g[V1] = lw(m, g[S1], 0);
+    g[dl] = li(0xDE00_0000);
+    g[next] = addu(g[V1], 8);
+    sw(m, g[S1], 0, g[next]);
+    sw(m, g[V1], 0, g[dl]);
+    g[model] = lw(m, g[SP], 0xD0);
+    g[list] = lw(m, g[model], off);
+    sw(m, g[V1], 4, g[list]);
+}
+
+/// Step 5 of [`func_800374C4`] (`t6 = model`).
+unsafe fn draw_parts(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    g[T7] = lw(m, g[T6], 0x14);
+    g[S7] = 0;
+    g[FP] = 0;
+    g[S5] = li(0x8011_0000);
+    if (g[T7] as i64) <= 0 {
+        return;
+    }
+    g[S4] = li(0x8011_2E18);
+    g[S1] = li(DL2_HEAD);
+    g[S5] = li(0x8011_2E1E);
+    g[S3] = addu(g[SP], 0x84);
+    loop {
+        let g = &mut ctx.gpr;
+        g[T1] = lw(m, g[SP], 0xD0);
+        g[T2] = lh(m, g[SP], 0xBE);
+        g[AT] = 2;
+        g[T8] = lw(m, g[T1], 0x18);
+        g[A1] = 0;
+        g[T9] = addu(g[T8], g[FP]);
+        g[S2] = lw(m, g[T9], 0);
+        let mut seen = true;
+        if g[T2] != g[AT] {
+            g[A0] = addu(g[S2], 8);
+            call(imports::func_80036A1C, m, ctx);
+            seen = ctx.gpr[V0] != 0;
+        }
+        if seen {
+            draw_part(m, ctx);
+        }
+        let g = &mut ctx.gpr;
+        g[T2] = lw(m, g[SP], 0xD0);
+        g[S7] = addu(g[S7], 1);
+        g[FP] = addu(g[FP], 4);
+        g[T4] = lw(m, g[T2], 0x14);
+        g[AT] = slt(g[S7], g[T4]);
+        if g[AT] == 0 {
+            break;
+        }
+    }
+}
+
+/// The geometry mode's bits by the material's flag bits, in the C's order:
+/// the flag, the bit, and the registers the C used (the test, the mode with
+/// the bit cleared, with it set).
+const GEOMETRY_STEPS: [(u64, u32, usize, usize, usize); 7] = [
+    (2, 0x1_0000, T5, T7, T6),
+    (1, 0x2_0000, T1, T9, T8),
+    (4, 0x20_0000, T2, T3, T4),
+    (8, 0x400, T5, T7, T6),
+    (0x40, 0x200, T1, T9, T8),
+    (0x10, 0x4_0000, T2, T3, T4),
+    (0x20, 0x8_0000, T5, T7, T6),
+];
+
+/// One part of a model drawn afresh ([`func_800374C4`] step 5, `s2 = e`),
+/// the way [`func_80036F98`] puts it in a list, with nothing forced:
+/// 1. `E7000000, 0`; `s6 = [e + 0x30]`, its display list.
+/// 2. The geometry mode `g`: that function's 2 to 4, but the comparison is
+///    [`func_800358A0`](crate::misc::func_800358A0)'s result with the word
+///    `[0x80112DD8]` only.
+/// 3. With texture generation (`g & 0xC0000`): the matrices are sent
+///    ([`func_80034DA8`]) and a `LookAt` made in the next ring entry
+///    ([`func_800366DC`]`(`[`func_80033DD0`](crate::misc::func_80033DD0)`())`).
+/// 4. `[0x80112DD8] = g`; its 6 and 8: the material, sent and kept as sent,
+///    and the texture ([`draw_texture`]).
+/// 5. With a list and vertices (`n` = the s16 `[e + 0x3E]` nonzero): the
+///    vertices are loaded with the model's own matrix
+///    ([`func_80034E20`](crate::misc::func_80034E20)), or with the one `c =
+///    [e + 0x28]` names ([`func_8003527C`]`(c)`): `01000000 | (n & 0xFF) << 12
+///    | (n & 0x7F) << 1, [e + 0x34]` (`gSPVertex`), and the matrices go back
+///    ([`func_800352E4`]). Then `DE000000, s6`.
+unsafe fn draw_part(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    g[V1] = lw(m, g[S1], 0);
+    g[S6] = lw(m, g[S2], 0x30);
+    g[T3] = li(0xE700_0000);
+    g[T4] = addu(g[V1], 8);
+    sw(m, g[S1], 0, g[T4]);
+    sw(m, g[V1], 4, 0);
+    sw(m, g[V1], 0, g[T3]);
+    g[V0] = lw(m, g[S2], 0);
+    g[S0] = lw(m, li(0x8011_0000), 0x2DD8);
+    if g[V0] != 0 {
+        g[V1] = lw(m, g[V0], 0);
+        for (flag, bit, test, clear, set) in GEOMETRY_STEPS {
+            g[test] = g[V1] & flag;
+            if g[test] == 0 {
+                g[AT] = li(!bit);
+                g[clear] = g[S0] & g[AT];
+                g[S0] = g[clear];
+            } else {
+                g[AT] = li(bit);
+                g[set] = g[S0] | g[AT];
+                g[S0] = g[set];
+            }
+        }
+    }
+    g[A0] = g[S0];
+    call(imports::func_800358A0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T1] = lw(m, li(0x8011_0000), 0x2DD8);
+    g[A2] = li(0x2F_0605);
+    g[S0] = g[V0];
+    if g[V0] != g[T1] {
+        g[V1] = lw(m, g[S1], 0);
+        g[T9] = li(0xD9FF_FFFF);
+        g[T8] = addu(g[V1], 8);
+        sw(m, g[S1], 0, g[T8]);
+        g[T2] = g[V0] & g[A2];
+        sw(m, g[V1], 4, g[T2]);
+        sw(m, g[V1], 0, g[T9]);
+        g[V1] = lw(m, g[S1], 0);
+        g[T3] = !g[V0];
+        g[T5] = g[T3] & g[A2];
+        g[AT] = li(0xFF_FFFF);
+        g[T6] = !g[T5];
+        g[T7] = g[T6] & g[AT];
+        g[T4] = addu(g[V1], 8);
+        sw(m, g[S1], 0, g[T4]);
+        g[AT] = li(0xD900_0000);
+        g[T1] = g[T7] | g[AT];
+        sw(m, g[V1], 0, g[T1]);
+        sw(m, g[V1], 4, 0);
+    }
+    g[AT] = li(0xC_0000);
+    g[T8] = g[V0] & g[AT];
+    if g[T8] != 0 {
+        call(imports::func_80034DA8, m, ctx);
+        call(imports::func_80033DD0, m, ctx);
+        ctx.gpr[A0] = ctx.gpr[V0];
+        call(imports::func_800366DC, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[AT] = li(0x8011_0000);
+    sw(m, g[AT], 0x2DD8, g[S0]);
+    g[V0] = lw(m, g[S2], 0);
+    g[T9] = li(0x800A_3D68);
+    g[A0] = g[S3];
+    let mut own = false;
+    if g[V0] != 0 {
+        g[V1] = lw(m, g[V0], 0xC);
+        g[T1] = g[S3];
+        g[T7] = g[V1];
+        if g[V1] != 0 {
+            g[T6] = addu(g[V1], 0x30);
+            copy_0x34(m, g, T7, T1, T6);
+            own = true;
+        }
+    }
+    if !own {
+        g[T3] = g[S3];
+        g[T4] = addu(g[T9], 0x30);
+        copy_0x34(m, g, T9, T3, T4);
+    }
+    g[A1] = lw(m, g[S2], 0);
+    call(imports::func_8003594C, m, ctx);
+    let g = &mut ctx.gpr;
+    g[A0] = g[S3];
+    g[A1] = 0;
+    call(imports::func_80035BF0, m, ctx);
+    let g = &mut ctx.gpr;
+    g[T8] = li(0x8011_2DE0);
+    g[T9] = g[S3];
+    g[T4] = addu(g[S3], 0x30);
+    copy_0x34(m, g, T9, T8, T4);
+    draw_texture(m, ctx);
+    let g = &mut ctx.gpr;
+    if g[S6] == 0 {
+        return;
+    }
+    g[T7] = lh(m, g[S2], 0x3E);
+    if g[T7] != 0 {
+        g[A0] = lw(m, g[S2], 0x28);
+        if g[A0] == 0 {
+            call(imports::func_80034E20, m, ctx);
+        } else {
+            call(imports::func_8003527C, m, ctx);
+        }
+        let g = &mut ctx.gpr;
+        g[V1] = lw(m, g[S1], 0);
+        g[AT] = li(0x100_0000);
+        g[T1] = addu(g[V1], 8);
+        sw(m, g[S1], 0, g[T1]);
+        g[A0] = lh(m, g[S2], 0x3E);
+        g[T2] = g[A0] & 0xFF;
+        g[T4] = sll(g[T2], 12);
+        g[T8] = g[A0] & 0x7F;
+        g[T3] = sll(g[T8], 1);
+        g[T9] = g[T4] | g[AT];
+        g[T5] = g[T9] | g[T3];
+        sw(m, g[V1], 0, g[T5]);
+        g[T6] = lw(m, g[S2], 0x34);
+        sw(m, g[V1], 4, g[T6]);
+        call(imports::func_800352E4, m, ctx);
+    }
+    let g = &mut ctx.gpr;
+    g[V1] = lw(m, g[S1], 0);
+    g[T1] = li(0xDE00_0000);
+    g[T7] = addu(g[V1], 8);
+    sw(m, g[S1], 0, g[T7]);
+    sw(m, g[V1], 4, g[S6]);
+    sw(m, g[V1], 0, g[T1]);
+}
+
+/// A part's texture ([`draw_part`] step 4; `s2 = e`, `s4 = 0x80112E18`, the
+/// texture last sent, `s5 = 0x80112E1E`): with `mat = [e]`, off (`D7000000,
+/// 0`, the last texture -1 and its two offsets 0) if bit 4 of the settings
+/// word `[0x800D697C]` is set or `mat` or `t = [mat + 8]` is null. Else it is
+/// the last texture and `E7000000, 0`, and, unless it already was with the
+/// same offsets, it is sent ([`func_80036314`]`(t, h[mat + 4], h[mat + 6])`)
+/// and the offsets kept in the halfwords `0x80112E1C`, `E1E`. Bit 14 of
+/// `[mat]` always sends it.
+///
+/// QUIRK: the second offset isn't compared but stored first (**guess**: `=`
+/// for `==`), so a texture counts as unchanged only if its second offset is
+/// 0, whatever the last one was.
+unsafe fn draw_texture(m: &mut Mem, ctx: &mut RecompContext) {
+    let g = &mut ctx.gpr;
+    g[T3] = lw(m, li(0x800D_0000), 0x697C);
+    g[AT] = li(0x8011_0000);
+    g[T5] = g[T3] & 0x10;
+    g[T3] = u64::MAX;
+    let mut tex = Texture::Off;
+    if g[T5] == 0 {
+        g[V0] = lw(m, g[S2], 0);
+        if g[V0] != 0 {
+            g[T0] = lw(m, g[V0], 8);
+            if g[T0] != 0 {
+                tex = Texture::Load;
+                g[T6] = lw(m, g[S4], 0);
+                if g[T6] == g[T0] {
+                    g[T7] = lw(m, g[V0], 0);
+                    g[T4] = li(0x8011_0000);
+                    g[T1] = g[T7] & 0x4000;
+                    if g[T1] == 0 {
+                        g[T2] = lh(m, g[V0], 4);
+                        g[T4] = lh(m, g[T4], 0x2E1C);
+                        if g[T2] == g[T4] {
+                            g[T9] = lh(m, g[V0], 6);
+                            sh(m, g[S5], 0, g[T9]);
+                            g[T8] = lh(m, g[S5], 0);
+                            if g[T8] == 0 {
+                                tex = Texture::Keep;
+                            } else {
+                                g[T3] = lw(m, g[S2], 0);
+                                g[T0] = lw(m, g[T3], 8);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match tex {
+        Texture::Load => {
+            sw(m, g[S4], 0, g[T0]);
+            g[T5] = lw(m, g[S2], 0);
+            g[AT] = li(0x8011_0000);
+            g[T4] = li(0xE700_0000);
+            g[T6] = lh(m, g[T5], 4);
+            sh(m, g[AT], 0x2E1C, g[T6]);
+            g[T7] = lw(m, g[S2], 0);
+            g[V1] = lw(m, g[S1], 0);
+            g[T1] = lh(m, g[T7], 6);
+            g[T2] = addu(g[V1], 8);
+            sw(m, g[S1], 0, g[T2]);
+            sh(m, g[S5], 0, g[T1]);
+            sw(m, g[V1], 4, 0);
+            sw(m, g[V1], 0, g[T4]);
+            g[V0] = lw(m, g[S2], 0);
+            g[A0] = lw(m, g[S4], 0);
+            g[A1] = lh(m, g[V0], 4);
+            g[A2] = lh(m, g[V0], 6);
+            call(imports::func_80036314, m, ctx);
+        }
+        Texture::Keep => {
+            g[V1] = lw(m, g[S1], 0);
+            g[T8] = li(0xE700_0000);
+            g[T9] = addu(g[V1], 8);
+            sw(m, g[S1], 0, g[T9]);
+            sw(m, g[V1], 4, 0);
+            sw(m, g[V1], 0, g[T8]);
+        }
+        Texture::Off => {
+            sw(m, g[S4], 0, g[T3]);
+            sh(m, g[AT], 0x2E1C, 0);
+            g[V1] = lw(m, g[S1], 0);
+            sh(m, g[S5], 0, 0);
+            g[T6] = li(0xD700_0000);
+            g[T5] = addu(g[V1], 8);
+            sw(m, g[S1], 0, g[T5]);
+            sw(m, g[V1], 4, 0);
+            sw(m, g[V1], 0, g[T6]);
+        }
+    }
+}
+
 /// `func_80038950(dl)` (reset the render state into the display list whose
 /// head is the word `[dl]`, **guess**; [`func_80038C3C`] does the same for
 /// [`DL2_HEAD`]): the word `[0x80112DD8] = 0x00200405`; the 13 words at

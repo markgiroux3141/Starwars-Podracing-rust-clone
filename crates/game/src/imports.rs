@@ -13,6 +13,7 @@ recomp_imports! {
     func_8000097C, // collision record step
     func_80000B00, // nearest point of a triangle's edges
     func_80000D80, // line meets plane
+    func_80000E94, // point against a triangle clipped to the slab
     func_80001D34, // ray_plane
     func_80001E80, // ray against triangle
     func_8000550C, // matrix stack reset
@@ -22,6 +23,7 @@ recomp_imports! {
     func_80005CAC, // key fraction
     func_80005CD4, // float track value
     func_80005DA8, // vec3 track value
+    func_80005F54, // rotation track value (slerp)
     func_80006704, // key segment
     func_80006D5C, // animation object by id and kind
     func_80006DE8, // object range
@@ -37,10 +39,13 @@ recomp_imports! {
     func_80007CE4, // handle lookup
     func_80007F5C, // handle length
     func_80008718, // special sound id
+    func_80008750, // store byte 0x8009A324
     func_80008760, // sound request
     func_80008B14, // sound request if audible
     func_80008B68, // sound request at least 1.0
+    func_80008C58, // sound at a point
     func_80009744, // mode parameters
+    func_80009FA0, // draw a sprite record
     func_8000A44C, // record init
     func_8000A920, // record or global on/off
     func_8000AA04, // record +0/+2 halfwords
@@ -63,6 +68,8 @@ recomp_imports! {
     func_8000C724, // int clamp-add
     func_8000CC1C, // edit tuning value
     func_8000D5EC, // edit setting
+    func_8000D7DC, // push id 1
+    func_8000D818, // pause or sound mode switch (guess)
     func_8000DA6C, // [0x8009B7E4]
     func_8000E680, // record position from pixels
     func_8000E738, // record +4/+6 from pixels
@@ -71,6 +78,7 @@ recomp_imports! {
     func_8000EA4C, // node tree bytes (self)
     func_8000EBE8, // project a point
     func_8000EEE0, // HUD record scaled and faded
+    func_8000F0DC, // HUD marker fading by counter and centre distance, eight satellites
     func_8000F5A0, // depth probes
     func_8000FD74, // 2x8 table entry
     func_8000FEAC, // marker word and triple
@@ -113,6 +121,7 @@ recomp_imports! {
     func_80015538, // vec3 cross
     func_800155C0, // vec3 scale
     func_800155EC, // vec3 multiply-add
+    func_80015630, // vec3 linear combination
     func_80015694, // matrix row set
     func_800156B8, // matrix row get
     func_800156DC, // 4x4 copy
@@ -128,13 +137,17 @@ recomp_imports! {
     func_80016F0C, // 4x4 to translation and angles
     func_8001723C, // rotation from three angles (4x4)
     func_8001734C, // rotation from three angles (3x3)
+    func_8001745C, // 4x4 rotation from three angles
+    func_800174B8, // 4x4 from position and angles
     func_80017520, // 4x4 scale
     func_80017580, // 4x4 translation
     func_800175E0, // rotation about an axis
+    func_80017824, // matrix rotated about an axis
     func_80017874, // 4x4 identity
     func_80017918, // 4x4 rows scaled
     func_800179EC, // triangle plane
     func_80017AC0, // plane from normal and point
+    func_80017B34, // node rotation from angles
     func_80017B7C, // node translation set
     func_80017BA8, // 4x4 to node transform
     func_80017C18, // node transform to 4x4
@@ -144,6 +157,8 @@ recomp_imports! {
     func_80017DAC, // [o + 0x14]
     func_80017DB4, // child k
     func_80017E20, // node six floats
+    func_80017E54, // [o+0x14]
+    func_80017E5C, // [o+0x18][k]
     func_80017E70, // node +8 setter
     func_80017EE4, // [o + 4]
     func_80017EEC, // [o + 4] = v
@@ -153,6 +168,7 @@ recomp_imports! {
     func_80018114, // [o + 0x168] = v
     func_8001811C, // field by selector
     func_800181BC, // node flags walk (self)
+    func_800182FC, // [o+8] / [o+4] by selector
     func_80018324, // node header init
     func_800183A8, // [o + 4] (second)
     func_80018450, // empty (two arguments)
@@ -165,6 +181,7 @@ recomp_imports! {
     func_8002EA28, // pads update
     func_8002F054, // [0x800A26F4]
     func_8002F060, // f0 = [0x800D7740]
+    func_8002F144, // pause sound
     func_8002FAC4, // heap_set_cursor
     func_8002FAFC, // heap_cursor
     func_8002FC58, // heap_free
@@ -183,19 +200,29 @@ recomp_imports! {
     func_800320E0, // stats normalised
     func_800321F0, // stat update
     func_80032F2C, // stats from parts
+    func_800334F4, // ease toward a clamped ratio
     func_80033590, // a point on a node pair
     func_80033878, // place a node pair
+    func_80033DD0, // ring of 256 x 32 bytes
     func_80033E08, // Mtx ring next
+    func_80033E40, // keep the view (guess)
     func_80034374, // 3x4 stack top as 4x4
     func_800344F4, // 4x4 float to Mtx
     func_80034650, // 4x3 float to Mtx
     func_80034948, // matrices to the RSP
+    func_800349C4, // model-view matrix
+    func_80034DA8, // DL projection + force matrix, clear flag
+    func_80034E20, // model matrix and forced product
+    func_8003527C, // DL projection + force matrix from cam
+    func_800352E4, // DL projection + force matrix
     func_800358A0, // settings-adjusted geometry mode
     func_8003594C, // material render flags
     func_80035BF0, // render state commands
     func_8003609C, // render mode switches
     func_80036314, // material texture commands
     func_800366DC, // reflection LookAt
+    func_80036A1C, // box culling against the clip matrix at 0x80112E60
+    func_80036F98, // a model's parts into a display list
     func_80038C3C, // render state reset
     func_80038D5C, // append the projection matrix
     func_80038DBC, // settings bit 6
@@ -211,15 +238,21 @@ recomp_imports! {
     func_8003A5D0, // evaluate a spline segment
     func_8003ABA0, // spline walker step
     func_8003AE64, // advance a spline walker
+    func_8003B02C, // a spline walker's frame as a matrix
     func_8003B250, // start a spline walker
     func_8003B300, // four screen words
     func_8003B324, // rotated screen quad
     func_8003B860, // screen quad with a moved corner
     func_8003BAB0, // textured screen rectangle
     func_8003D110, // render state reset
+    func_8003D370, // DL render state
     func_8003D488, // [0x800A48D4] = v & 0xFFFF
     func_8003D4F4, // draw a sprite
     func_8003E0A0, // texture scroll
+    func_8003E2B0, // message line (guess)
+    func_8003E59C, // draw the listed marks
+    func_8003E870, // draw the first queued string list
+    func_8003E920, // draw the second queued string list
     func_8003F300, // pool elements init
     func_8003F714, // pool element by tag
     func_8003F7B8, // pool count by id
@@ -232,11 +265,17 @@ recomp_imports! {
     func_8003FC94, // free a pool's elements
     func_8003FD7C, // free an element
     func_8003FDCC, // nearest pool elements
+    func_80040050, // a timer with a warning sound
+    func_800401FC, // a light blended toward its target slot
+    func_800408D0, // a light slot from a record
+    func_80040CE8, // view settings from the pod's surface (guess)
     func_8004110C, // save a pose
+    func_80041214, // save a pose by [o+0x80]
     func_8004E034, // cosine ease
     func_8004E488, // mask bits set/clear
     func_8004FE30, // choose slot
     func_8005058C, // camera transition start
+    func_80051934, // random sign
     func_80051994, // swap two player table words
     func_800519C0, // racer stats with a part changed
     func_80051FF4, // first zero of four words
@@ -252,6 +291,9 @@ recomp_imports! {
     func_80065C98, // set +0x68
     func_80065CB0, // set +0xF0
     func_80065CD0, // two angles
+    func_80065E54, // pitch and roll toward the ground (guess)
+    func_80067718, // engine flame (guess)
+    func_8006DB1C, // engine pitch with a gear (guess)
     func_80071820, // charge a meter
     func_800735BC, // run object list
     func_80073640, // stop object list
@@ -266,9 +308,13 @@ recomp_imports! {
     func_8007B6CC, // object list: bit 28 set, restarted
     func_8007B744, // object list: bit 28 cleared, restarted
     func_8007B7BC, // any object of list i stopped or at its end
+    func_8007B828, // end an element by its kind
     func_8007BB28, // transform node
     func_8007C4C8, // Trig element of an object
     func_8007D310, // transform node listed
+    func_8007D3CC, // set up the track's triggers by kind (guess)
+    func_8007DBA4, // grid cell mask of a box
+    func_8007DED8, // set up a node tree's triggers and grid masks (guess)
     func_8007EE40, // getter [0x800A6700]
     func_8008035C, // spline walker value
     func_800811DC, // 64-bit tick count
@@ -294,7 +340,12 @@ recomp_imports! {
     func_800834F0, // tube geometry under a node tree (self-recursive)
     func_80083D80, // first box in world space (self)
     func_80085F78, // camera record +0x154
+    func_80085FB0, // perspective matrix (guess)
+    func_80086178, // viewport from a rectangle
+    func_800862D8, // camera rectangle, viewport, perspective (guess)
+    func_8008635C, // camera mode (guess)
     func_80086730, // set a camera record's parameters
+    func_8008681C, // rigid inverse
     func_80086A20, // light from floats
     func_80086B8C, // a light's second light from floats
     func_80086CC8, // three halfwords at 0x801488B8
