@@ -126,7 +126,7 @@ def rules(lines):
 
 
 def function(src, name):
-    m = re.search(r'^(pub )?(unsafe )?(extern "C" )?fn ' + name + r'\((.*)\) \{$', src, re.M)
+    m = re.search(r'^(pub )?(unsafe )?(extern "C" )?fn ' + name + r'\((.*?)\)( -> [^{]+)? \{$', src, re.M)
     if not m:
         sys.exit(f'{name}: not found')
     end = src.index('\n}\n', m.end()) + 2
@@ -144,8 +144,9 @@ def generate(src, bad):
             if e.get('nth', 0) >= len(at):
                 sys.exit(f"{name}: no line {e['line']!r} (nth {e.get('nth', 0)})")
             todo.append((at[e.get('nth', 0)], e['new'], e.get('why', 'extra')))
-        params = m[4]
-        args = ', '.join(p.split(':')[0].strip() for p in params.split(','))
+        params, ret = m[4], m[5] or ''
+        # Split at the commas outside brackets: a parameter may be a tuple pattern.
+        args = ', '.join(p.split(':')[0].strip() for p in re.findall(r'(?:\([^()]*\)|\[[^][]*\]|[^,()[\]])+', params))
         copies, arms = [], []
         for i, new, why in todo:
             k = len(mutants) + 1
@@ -154,11 +155,11 @@ def generate(src, bad):
             if k in bad:
                 continue
             body2 = '\n'.join(lines[:i] + [new + f' // MUTANT {k}'] + lines[i + 1:])
-            copies.append(f'#[allow(warnings)]\nunsafe fn {name}__m{k}({params}) {{ // BEGIN {k}\n{body2}\n}}\n')
+            copies.append(f'#[allow(warnings)]\nunsafe fn {name}__m{k}({params}){ret} {{ // BEGIN {k}\n{body2}\n}}\n')
             arms.append(f'        {k} => {name}__m{k}({args}),')
         sig = src[m.start():m.end()]
         disp = (sig + '\n    match crate::mutant() {\n' + '\n'.join(arms) + f'\n        _ => {name}__m0({args}),\n    }}\n}}\n\n'
-                + f'#[allow(warnings)]\nunsafe fn {name}__m0({params}) {{\n' + '\n'.join(lines) + '\n}\n\n' + '\n'.join(copies))
+                + f'#[allow(warnings)]\nunsafe fn {name}__m0({params}){ret} {{\n' + '\n'.join(lines) + '\n}\n\n' + '\n'.join(copies))
         src = src[:start] + disp + src[end:]
     return src, mutants
 
