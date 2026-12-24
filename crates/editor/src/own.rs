@@ -1,16 +1,18 @@
 //! Tracks of one's own: each a folder `custom/tracks/<name>/` with its [`Recipe`]. One that is in the game has its files in the place of
 //! an original there, made anew each time it is saved.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use assets::folder::spline_text;
-use assets::track::Layout;
+use assets::folder::{spline_text, MOST_TEXTURES};
+use assets::track::{Item, Layout, Track};
 use serde_json::Value;
 
 use crate::bake::{bake, Baked, Shelf};
 use crate::document::{told, write, Document, OldFiles};
-use crate::game::{model_name, spline_name, Game, TRACK_LIST};
+use crate::game::{model_name, spline_name, Game, OWN, TRACK_LIST};
 use crate::recipe::{Outcome, Recipe, Source};
+use crate::scenery;
 
 const FOLDER: &str = "tracks";
 const FILE: &str = "track.json";
@@ -116,7 +118,14 @@ impl Own {
     pub fn open(game: &Game, shelf: &mut Shelf, name: &str) -> Outcome<Own> {
         let recipe = read(game, name)?;
         let baked = bake(&recipe, game, shelf)?;
-        Ok(Own { doc: Document::new(recipe.place, recipe), baked, folder: Some(name.into()), in_game: in_game(game, name) })
+        // (A model may have been changed since the track went into the game.)
+        let saved = std::fs::metadata(folder(game, name).join(IN_GAME)).and_then(|m| m.modified()).ok();
+        let newer = recipe.things.iter().any(|t| if let Source::File(f) = &t.source { scenery::stamp(game, f).is_some_and(|s| saved.is_none_or(|t| s.0 > t)) } else { false });
+        let mut doc = Document::new(recipe.place, recipe);
+        if newer {
+            doc.outside();
+        }
+        Ok(Own { doc, baked, folder: Some(name.into()), in_game: in_game(game, name) })
     }
 
     /// The recipe has changed.
@@ -141,10 +150,16 @@ impl Own {
         if let Some(why) = self.stopped() {
             return Ok(Saved::Kept(why.into()));
         }
-        let (model, mask) = self.baked.track.write(Layout::Packed).map_err(|e| format!("The track can't be written: {e}"))?;
-        // (What is written has to be readable: better to know now than in the game.)
-        assets::track::Track::read(&model, &mask).map_err(|e| format!("The track can't be written: {e}"))?;
+        let old = OldFiles::new(&game.custom);
         let to = self.doc.now.place;
+        let mut track = self.baked.track.clone();
+        let made = match number_textures(game, &mut track, to)? {
+            Ok(made) => made,
+            Err(why) => return Ok(Saved::Kept(why)),
+        };
+        let (model, mask) = track.write(Layout::Packed).map_err(|e| format!("The track can't be written: {e}"))?;
+        // (What is written has to be readable: better to know now than in the game.)
+        Track::read(&model, &mask).map_err(|e| format!("The track can't be written: {e}"))?;
         if self.in_game.is_some_and(|p| p != to) {
             self.take_out(game)?;
         }
@@ -154,7 +169,10 @@ impl Own {
         }
         let place = game.places[to].clone();
         let flight = flight_of(place.planet, place.course).ok_or("this place has no flight before the race")?;
-        let old = OldFiles::new(&game.custom);
+        // (First what the model needs: a race may be started at any moment.)
+        for (n, file) in &made {
+            old.put(&game.custom, &texture_name(*n), Some(file))?;
+        }
         old.put(&game.custom, &model_name(place.model, "bin"), Some(&model))?;
         old.put(&game.custom, &model_name(place.model, "mask"), Some(&mask))?;
         old.put(&game.custom, &spline_name(place.spline), Some(&spline_text(&self.baked.path, &[]).into_bytes()))?;
@@ -162,6 +180,9 @@ impl Own {
         name_place(game, &old, to, Some(&self.doc.now.name))?;
         write(&folder.join(IN_GAME), format!("{to}\n").as_bytes())?;
         self.in_game = Some(to);
+        if tidy_textures(game, &old)? || !made.is_empty() {
+            game.read_again()?;
+        }
         game.look_again();
         Ok(Saved::InGame)
     }
@@ -209,8 +230,100 @@ pub fn give_back(game: &mut Game, place: usize) -> Outcome<()> {
         old.put(&game.custom, &name, None)?;
     }
     name_place(game, &old, place, None)?;
+    if tidy_textures(game, &old)? {
+        game.read_again()?;
+    }
     game.look_again();
     Ok(())
+}
+
+fn texture_name(n: usize) -> String {
+    format!("textures/{n:04}.png")
+}
+
+/// The numbers of textures that models in `custom` use, but for this one's.
+fn textures_used(game: &Game, but: Option<usize>) -> Outcome<HashSet<usize>> {
+    let mut used = HashSet::new();
+    for f in std::fs::read_dir(game.custom.join("models")).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let Some(n) = name.strip_suffix(".bin").and_then(|n| n.parse::<usize>().ok()).filter(|&n| Some(n) != but) else { continue };
+        let read = |kind: &str| {
+            let name = model_name(n, kind);
+            let file = [&game.custom, &game.assets].map(|d| d.join(&name)).into_iter().find(|f| f.is_file()).ok_or(format!("{name} is missing"))?;
+            std::fs::read(&file).map_err(told(&file))
+        };
+        // (Only tracks are read here. Another model of the user's own may use any: none is taken away then.)
+        let (model, mask) = (read("bin")?, read("mask")?);
+        match Track::read(&model, &mask) {
+            Ok(t) => used.extend(t.reached().into_iter().filter_map(|id| t.texture(id)).map(|t| t.index as usize)),
+            Err(_) => used.extend(0..MOST_TEXTURES),
+        }
+    }
+    Ok(used)
+}
+
+/// The numbered files of textures of one's own there are.
+fn own_textures(game: &Game) -> Vec<usize> {
+    let first = game.first_textures();
+    let all = std::fs::read_dir(game.custom.join("textures")).into_iter().flatten().flatten();
+    all.filter_map(|f| f.file_name().to_str()?.strip_suffix(".png")?.parse().ok()).filter(|&n| n >= first).collect()
+}
+
+/// Textures of one's own get numbers behind the originals', and what their files are to be. A file that is there already and the same
+/// is used again. Or why they can't.
+fn number_textures(game: &Game, track: &mut Track, place: usize) -> Outcome<Result<Vec<(usize, Vec<u8>)>, String>> {
+    let mut wanted: Vec<u32> = track.reached().into_iter().filter_map(|id| track.texture(id)).map(|t| t.index).filter(|&n| n >= OWN).collect();
+    wanted.sort();
+    wanted.dedup();
+    if wanted.is_empty() {
+        return Ok(Ok(vec![]));
+    }
+    let used = textures_used(game, Some(game.places[place].model))?;
+    let mut there: Vec<(usize, Vec<u8>)> = own_textures(game).into_iter().filter_map(|n| Some((n, std::fs::read(game.custom.join(texture_name(n))).ok()?))).collect();
+    there.sort();
+    let mut made: Vec<(usize, Vec<u8>)> = vec![];
+    let mut numbers: HashMap<u32, u32> = HashMap::new();
+    let files = wanted.iter().map(|&n| game.own_picture(n).ok_or("a texture is missing".to_string())?.to_png().map_err(|e| e.to_string())).collect::<Outcome<Vec<_>>>()?;
+    // (First all that are there already, so that no new one takes their numbers.)
+    for (&n, file) in wanted.iter().zip(&files) {
+        if let Some((at, _)) = there.iter().find(|t| t.1 == *file) {
+            numbers.insert(n, *at as u32);
+        }
+    }
+    let first = game.first_textures();
+    for (n, file) in wanted.iter().zip(files) {
+        if numbers.contains_key(n) {
+            continue;
+        }
+        let free = (first..MOST_TEXTURES).find(|&k| !used.contains(&k) && !numbers.values().any(|&v| v as usize == k));
+        let Some(free) = free else {
+            return Ok(Err(format!("The game has room for {} textures of your own models, those of all your tracks together.", MOST_TEXTURES - first)));
+        };
+        numbers.insert(*n, free as u32);
+        made.push((free, file));
+    }
+    for id in track.reached() {
+        if let Some(&new) = track.texture(id).and_then(|t| numbers.get(&t.index)) {
+            if let Item::Texture(t) = track.item_mut(id) {
+                t.index = new;
+            }
+        }
+    }
+    Ok(Ok(made))
+}
+
+/// Textures of one's own that no model uses any more go (into `custom/before`). Whether there were any.
+fn tidy_textures(game: &Game, old: &OldFiles) -> Outcome<bool> {
+    let there = own_textures(game);
+    if there.is_empty() {
+        return Ok(false);
+    }
+    let used = textures_used(game, None)?;
+    let gone: Vec<usize> = there.into_iter().filter(|n| !used.contains(n)).collect();
+    for &n in &gone {
+        old.put(&game.custom, &texture_name(n), None)?;
+    }
+    Ok(!gone.is_empty())
 }
 
 /// The name in the game's list of tracks: this one, or the original's.

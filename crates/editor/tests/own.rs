@@ -473,3 +473,126 @@ fn things_stand_on_the_ground() {
     let b = bake(&r, &game, &mut shelf).unwrap();
     assert!(b.problems.iter().any(|p| p.thing == Some(0) && !p.stops) && !b.things.values().any(|&k| k == 0));
 }
+
+fn with_hut(name: &str) -> Option<Game> {
+    let game = game(name)?;
+    let to = game.custom.join("scenery");
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/hut.glb"), to.join("hut.glb")).unwrap();
+    Some(game)
+}
+
+fn hut(at: [f32; 2]) -> Thing {
+    Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 0.0, size: 1.0, solid: true }
+}
+
+/// What Blender wrote (`tests/data/hut.py`): the hut stands upright, as large as there, with its pictures and colours; its solid
+/// shape isn't seen; and the picture's hole can be looked through.
+#[test]
+fn a_model_from_blender() {
+    let Some(game) = with_hut("hut") else { return };
+    let mut shelf = Shelf::default();
+    let p = shelf.file(&game, "hut.glb").unwrap();
+    // (6 by 4 metres, the eaves a fifth more; the flag to 3.6 to the right; 5 high.)
+    assert_eq!((p.low.map(f32::round), p.high.map(f32::round)), ([-36.0, -24.0, 0.0], [36.0, 24.0, 50.0]));
+    let mut r = round(&game, &mut shelf, 0);
+    r.things = vec![hut([1000.0, 800.0])];
+    let r = Recipe::of(&r.text()).unwrap();
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    assert!(b.problems.is_empty(), "{:?}", b.problems);
+    let s = scene(&game, &b);
+    let foot = b.feet[0];
+    let of_hut = |t: &&editor::scene::Triangle| b.things.contains_key(&s.pieces[t.piece as usize].mesh);
+    // Walls 8, roof 6, flag 2; the solid shape 10.
+    assert_eq!((s.seen.iter().filter(of_hut).count(), s.solid.iter().filter(of_hut).count()), (16, 10));
+
+    // Every seen face looks outwards: straight up from under the roof's top one sees none from below that is lit as from above.
+    let [mut red, mut brick, mut flag] = [0; 3];
+    for t in s.seen.iter().filter(of_hut) {
+        let paint = &s.paints[t.paint as usize];
+        let n = unit(cross(sub(t.places[1], t.places[0]), sub(t.places[2], t.places[0])));
+        let middle = times(add(add(t.places[0], t.places[1]), t.places[2]), 1.0 / 3.0);
+        match &paint.image {
+            None => {
+                let [r, g, b, _] = t.colours[0];
+                assert!(r > 3.0 * g && r > 3.0 * b && !paint.both_sides);
+                assert!(dot(n, sub(middle, add(foot, [0.0, 0.0, 32.0]))) > 0.0, "the roof is inside out");
+                red += 1;
+            }
+            Some(i) if paint.both_sides => {
+                assert_eq!((i.width, i.height, i.rgba.chunks(4).any(|c| c[3] == 0)), (64, 32, true));
+                // (Upright, turned by a quarter: it goes from 3.6 to the right to the back; yellow above, blue below.)
+                assert!(t.places.iter().all(|p| (p[0] - foot[0] - 36.0).abs() <= 1.0 && p[1] >= foot[1] - 1.0 && p[1] <= foot[1] + 21.0));
+                for (p, st) in t.places.iter().zip(t.st) {
+                    let above = p[2] - foot[2] > 35.0;
+                    assert!((st[1].rem_euclid(64.0) - if above { 0.0 } else { 32.0 }).abs() < 0.1, "the flag is upside down: {p:?} {st:?}");
+                }
+                flag += 1;
+            }
+            Some(i) => {
+                assert_eq!((i.width, i.height, i.rgba.chunks(4).all(|c| c[3] == 255)), (64, 64, true));
+                assert!(dot(n, sub(middle, add(foot, [0.0, 0.0, 15.0]))) > 0.0 && n[2].abs() < 0.01, "the walls are inside out");
+                // One picture for every two metres of the wall's height.
+                let high = t.places.iter().map(|p| p[2]).fold(f32::MIN, f32::max) - foot[2];
+                let dots = t.st.iter().map(|s| s[1]).fold(f32::MIN, f32::max) - t.st.iter().map(|s| s[1]).fold(f32::MAX, f32::min);
+                assert!((high - 30.0).abs() <= 1.0 && (dots - 96.0).abs() < 0.1);
+                brick += 1;
+            }
+        }
+    }
+    assert_eq!((red, brick, flag), (6, 8, 2));
+
+    // Nothing but the folder is read, and what can't be is said.
+    for (name, what) in [("nothing.glb", "no file"), ("../track.json", "no file"), ("bad.glb", "can't be read")] {
+        std::fs::write(game.custom.join("scenery/bad.glb"), b"glTF, but not really").unwrap();
+        let b = bake(&Recipe { things: vec![Thing { source: Source::File(name.into()), ..hut([0.0; 2]) }], ..r.clone() }, &game, &mut shelf).unwrap();
+        assert!(b.problems.iter().any(|p| p.thing == Some(0) && p.text.contains(what)), "{name}: {:?}", b.problems);
+    }
+}
+
+/// Its textures get numbers behind the originals', shared by tracks with the same, and go with the last that needs them.
+#[test]
+fn textures_of_ones_own() {
+    let Some(mut game) = with_hut("hut-saved") else { return };
+    let mut shelf = Shelf::default();
+    let first = game.first_textures();
+    let files = |g: &Game| {
+        let mut all: Vec<String> = std::fs::read_dir(g.custom.join("textures")).into_iter().flatten().flatten().map(|f| f.file_name().into_string().unwrap()).collect();
+        all.sort();
+        all
+    };
+    let both = [0, 1].map(|k| format!("{:04}.png", first + k));
+    let save = |game: &mut Game, shelf: &mut Shelf, place: usize, things: Vec<Thing>| {
+        let mut own = Own::new(game, shelf, place, 0).unwrap();
+        own.doc.now.things = things;
+        assert_eq!(own.save(game, shelf).unwrap(), Saved::InGame);
+        own
+    };
+    let mut one = save(&mut game, &mut shelf, 0, vec![hut([1000.0, 800.0]), hut([1000.0, 0.0])]);
+    assert_eq!(files(&game), both);
+    // As the game has it, it looks as it did here.
+    let numbers = |g: &Game, place: usize| {
+        let (t, _) = g.track(place).unwrap();
+        let mut all: Vec<u32> = t.reached().into_iter().filter_map(|id| t.texture(id)).filter(|t| t.index as usize >= first).map(|t| t.index).collect();
+        all.sort();
+        all.dedup();
+        for id in t.reached() {
+            if let Some(x) = t.texture(id).filter(|x| x.index as usize >= first) {
+                let seen = g.picture(x).expect("the game hasn't got the texture");
+                assert!(shelf_has(g, &seen.rgba));
+            }
+        }
+        all
+    };
+    fn shelf_has(g: &Game, rgba: &[u8]) -> bool {
+        (0..2).any(|k| [(0x200, 64, 64), (0x201, 64, 32)].iter().any(|&(f, w, h)| g.dots(editor::game::OWN + k, f, w, h).is_some_and(|i| i.rgba == rgba)))
+    }
+    assert_eq!(numbers(&game, 0), [first as u32, first as u32 + 1]);
+
+    let mut two = save(&mut game, &mut shelf, 3, vec![hut([500.0, 500.0])]);
+    assert_eq!((files(&game), numbers(&game, 3)), (both.to_vec(), numbers(&game, 0)));
+    one.take_out(&mut game).unwrap();
+    assert_eq!(files(&game), both);
+    two.take_out(&mut game).unwrap();
+    assert!(files(&game).is_empty());
+}

@@ -10,7 +10,7 @@ use editor::document::{Document, Saved};
 use editor::bake::Shelf;
 use editor::game::Game;
 use editor::maths::{add, cross, dot, length, placed, sub, times, unit, V3};
-use editor::recipe::{Recipe, Thing};
+use editor::recipe::{Recipe, Source, Thing};
 use editor::own::{Own, Saved as Kept};
 use editor::scene::{solid_triangles, Scene, What};
 use runtime::{Machine, Pad};
@@ -237,7 +237,7 @@ fn a_track_with_side_roads() {
     });
 }
 
-/// The same with scenery of six planets beside the road and an arch over it: solid, and the pods still get round.
+/// The same with scenery of six planets and a model from Blender beside the road: solid, and the pods still get round.
 #[test]
 fn a_track_with_scenery() {
     let mut shelf = Shelf::default();
@@ -262,6 +262,9 @@ fn a_track_with_scenery() {
             let at = [half[0] + way[1] * side, half[1] - way[0] * side];
             r.things.push(Thing { source: p.source.clone(), at, up: p.up.min(0.0), turn: 40.0 * k as f32, size: 1.0, solid: true });
         }
+        // A model of one's own with pictures of its own: beside the start, and one on the road's edge that pods come close to.
+        let own = |at: [f32; 2], size: f32| Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 120.0, size, solid: true };
+        r.things.extend([own([260.0, 330.0], 3.0), own([-80.0, 480.0], 1.0)]);
     });
 }
 
@@ -274,6 +277,8 @@ fn goes_round(name: &str, change: impl FnOnce(&mut Recipe)) {
     let custom = root().join("target/test-editor").join(name);
     let _ = std::fs::remove_dir_all(&custom);
     std::fs::create_dir_all(&custom).unwrap();
+    std::fs::create_dir(custom.join("scenery")).unwrap();
+    std::fs::copy(root().join("crates/editor/tests/data/hut.glb"), custom.join("scenery/hut.glb")).unwrap();
     let mut game = Game::open(&assets, &custom).unwrap();
     let mut shelf = Shelf::default();
     let mut own = Own::new(&game, &mut shelf, 0, 0).unwrap();

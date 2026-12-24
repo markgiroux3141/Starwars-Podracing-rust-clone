@@ -126,8 +126,15 @@ impl Picture {
             }
         }
         let (w, h, pixels) = rgba(file)?;
-        let (width, height, format) = (like.width, like.height, like.format);
-        let pixels = resized(&pixels, w, h, width, height);
+        Picture::from_pixels(&pixels, w, h, (like.format, like.width, like.height), palette)
+    }
+
+    /// Any picture (`w` by `h`) made one of this kind and size.
+    pub fn from_pixels(pixels: &[[u8; 4]], w: usize, h: usize, (format, width, height): (Format, usize, usize), palette: Option<&[u8]>) -> Result<Picture> {
+        if pixels.len() != w * h || w * h == 0 {
+            return err(format!("a picture of {w} by {h} with {} dots", pixels.len()));
+        }
+        let pixels = resized(pixels, w, h, width, height);
         let palette = match (palette, colours(format)) {
             (_, 0) => vec![],
             (Some(p), _) => p.to_vec(),

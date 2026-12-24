@@ -124,6 +124,11 @@ impl<S: Clone> Document<S> {
         self.saved = self.number;
     }
 
+    /// Something it is made with has changed: the files have the old one.
+    pub fn outside(&mut self) {
+        self.saved = u64::MAX;
+    }
+
     /// Nothing of it is in the files yet.
     pub(crate) fn is_new(&mut self) {
         self.saved = u64::MAX;

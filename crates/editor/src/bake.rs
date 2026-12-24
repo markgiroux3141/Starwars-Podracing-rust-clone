@@ -20,9 +20,9 @@ use crate::change::Look;
 use crate::coats::{Coat, Coats, Role, ROLES};
 use crate::game::Game;
 use crate::maths::{add, cross, dot, length, sub, times, unit, V3};
-use crate::recipe::{Knot, Outcome, Recipe, Source, Stretch, ABOVE, BENT};
+use crate::recipe::{Knot, Outcome, Recipe, Source, Stretch, Thing, ABOVE, BENT};
 use crate::scene::{along, solid_triangles};
-use crate::scenery::{self, Prop, Shared};
+use crate::scenery::{self, Prop, Shared, Stamp};
 
 /// Something that isn't right yet.
 #[derive(Clone, Debug, PartialEq)]
@@ -536,7 +536,7 @@ struct Corner {
 }
 
 /// How much light falls on something that looks this way; 1 on level ground.
-fn light(n: V3) -> f32 {
+pub(crate) fn light(n: V3) -> f32 {
     let sun = unit([0.45, -0.35, 0.82]);
     (0.5 + 0.61 * dot(n, sun).max(0.0)).min(1.12)
 }
@@ -563,6 +563,15 @@ fn cloth<'a>(track: &mut Track, coat: &'a Coat, size: f32) -> Cloth<'a> {
     const ONE_SIDE: u32 = 8;
     let l = &coat.look;
     let t = &l.texture;
+    let material = material_of(track, &Look { words: l.words & !LIT | ONE_SIDE, ..l.clone() });
+    let scale = [t.words[0] >> 16, t.words[0] & 0xFFFF].map(|s| s.max(1) as f32);
+    let masks = t.tiles[0].map_or([6, 6], |w| [w[1] >> 24 & 0xF, w[1] >> 16 & 0xF]);
+    Cloth { coat, material, dot: coat.dot * size.clamp(0.05, 50.0), again: masks.map(|m| 2.0 * (1u32 << m) as f32), st: scale.map(|s| 32.0 * 65536.0 / s) }
+}
+
+/// A material with this look.
+pub(crate) fn material_of(track: &mut Track, l: &Look) -> Id {
+    let t = &l.texture;
     let tiles = t.tiles.map(|w| w.map(|w| track.add(Item::Tile(w))));
     let texture = track.add(Item::Texture(Texture {
         flags: t.flags,
@@ -579,10 +588,7 @@ fn cloth<'a>(track: &mut Track, coat: &'a Coat, size: f32) -> Cloth<'a> {
         word3c: t.word3c,
     }));
     let drawing = l.drawing.map(|d| track.add(Item::Drawing(d)));
-    let material = track.add(Item::Material(Material { words: [l.words & !LIT | ONE_SIDE, 0], texture: Some(texture), drawing }));
-    let scale = [t.words[0] >> 16, t.words[0] & 0xFFFF].map(|s| s.max(1) as f32);
-    let masks = t.tiles[0].map_or([6, 6], |w| [w[1] >> 24 & 0xF, w[1] >> 16 & 0xF]);
-    Cloth { coat, material, dot: coat.dot * size.clamp(0.05, 50.0), again: masks.map(|m| 2.0 * (1u32 << m) as f32), st: scale.map(|s| 32.0 * 65536.0 / s) }
+    track.add(Item::Material(Material { words: [l.words, 0], texture: Some(texture), drawing }))
 }
 
 fn whole(p: V3) -> [i16; 3] {
@@ -668,7 +674,7 @@ impl Work {
 }
 
 /// Vertices and a list for the chip, which has room for 32 at a time.
-fn seen(corners: &[[Vertex; 3]]) -> Seen {
+pub(crate) fn seen(corners: &[[Vertex; 3]]) -> Seen {
     let mut out = Seen { vertices: vec![], list: vec![] };
     let (mut room, mut faces): (Vec<Vertex>, Vec<[u8; 3]>) = (vec![], vec![]);
     let mut full = |room: &mut Vec<Vertex>, faces: &mut Vec<[u8; 3]>| {
@@ -777,6 +783,7 @@ pub struct Shelf {
     coats: HashMap<usize, Arc<Coats>>,
     skies: HashMap<usize, Arc<Track>>,
     props: HashMap<usize, Arc<Vec<Arc<Prop>>>>,
+    files: HashMap<String, (Stamp, Outcome<Arc<Prop>>)>,
 }
 
 impl Shelf {
@@ -822,8 +829,25 @@ impl Shelf {
     pub fn prop(&mut self, game: &Game, source: &Source) -> Outcome<Arc<Prop>> {
         match source {
             Source::Original { track, middle, size } => scenery::find(&self.props(game, *track)?, *middle, *size).ok_or_else(|| format!("In {} there is nothing like that.", game.places[*track].first_name)),
-            Source::File(name) => Err(format!("The file {name} can't be read.")),
+            Source::File(name) => self.file(game, name),
         }
+    }
+
+    /// A model of one's own, read again if its file has changed.
+    pub fn file(&mut self, game: &Game, name: &str) -> Outcome<Arc<Prop>> {
+        let stamp = scenery::stamp(game, name);
+        if let Some((_, p)) = self.files.get(name).filter(|f| f.0 == stamp) {
+            return p.clone();
+        }
+        let p = scenery::of_file(game, name);
+        self.files.insert(name.into(), (stamp, p.clone()));
+        p
+    }
+
+    /// Whether the file of one of these has changed since it was read.
+    pub fn outdated(&self, game: &Game, things: &[Thing]) -> bool {
+        let names: HashSet<&String> = things.iter().filter_map(|t| if let Source::File(name) = &t.source { Some(name) } else { None }).collect();
+        names.into_iter().any(|n| self.files.get(n).is_some_and(|f| f.0 != scenery::stamp(game, n)))
     }
 
     fn sky(&mut self, game: &Game, track: usize) -> Outcome<Arc<Track>> {
@@ -1035,7 +1059,7 @@ impl Ground {
 
     /// How high the ground is that a thing stands on: the lowest under its foot, so that none of it hangs in the air. What is on the
     /// road with half of its foot stands on that.
-    fn below(&self, t: &crate::recipe::Thing, prop: Option<&Prop>) -> f32 {
+    fn below(&self, t: &Thing, prop: Option<&Prop>) -> f32 {
         let (s, c) = t.turn.to_radians().sin_cos();
         let foot = prop.map_or(&[][..], |p| &p.stands).iter().map(|&p| times(p, t.size));
         let mut all: Vec<(f32, bool)> = foot.filter_map(|[x, y, z]| self.at([t.at[0] + x * c - y * s, t.at[1] + x * s + y * c]).map(|(h, road)| (h - z, road))).collect();

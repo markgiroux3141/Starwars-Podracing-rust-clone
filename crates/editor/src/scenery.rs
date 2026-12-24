@@ -1,17 +1,18 @@
-//! Scenery for tracks of one's own: things of the original tracks. Only where such a thing stands there is kept with a track; what it
-//! looks like is read from the original's files each time.
+//! Scenery for tracks of one's own: things of the original tracks, and models of one's own. Only where such a thing stands there, or
+//! the file's name, is kept with a track; what it looks like is read from the files each time.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use assets::track::{Faces, Id, Item, Mesh, Node, Shape, Surface, Track};
+use assets::track::{Faces, Id, Item, Material, Mesh, Node, Seen, Shape, Surface, Track, Vertex};
 use assets::Spline;
 
-use crate::bake::copied_part;
-use crate::change::{reshape, Move, State};
+use crate::bake::{copied_part, light, material_of, seen};
+use crate::change::{fit_mesh, reshape, Move, State};
 use crate::draw::{self, Camera, Canvas, Layers};
 use crate::game::Game;
-use crate::maths::{add, bounds, length, placed, sub, times, undone, unit, Pose, V3};
+use crate::maths::{add, bounds, cross, length, placed, sub, times, undone, unit, Pose, V3};
+use crate::model::{self, Dress, Model};
 use crate::recipe::{Outcome, Source, GROUNDS};
 use crate::scene::{corners, footprint, Scene, What};
 
@@ -19,8 +20,7 @@ use crate::scene::{corners, footprint, Scene, What};
 #[derive(Clone, Debug)]
 pub struct Prop {
     pub source: Source,
-    track: Arc<Track>,
-    parts: Vec<Part>,
+    body: Body,
     /// The box around it, where it stands there.
     pub low: V3,
     pub high: V3,
@@ -29,6 +29,13 @@ pub struct Prop {
     pub faces: usize,
     /// The outline of what it stands on, from the middle of its foot on.
     pub stands: Vec<V3>,
+}
+
+#[derive(Clone, Debug)]
+enum Body {
+    /// Pieces of an original track.
+    Original(Arc<Track>, Vec<Part>),
+    File(Model),
 }
 
 #[derive(Clone, Debug)]
@@ -92,7 +99,7 @@ pub fn of_track(game: &Game, n: usize) -> Outcome<Vec<Arc<Prop>>> {
         let up = below.map_or(0.0, |(_, z)| low[2] - z).clamp(-0.7 * tall, 400.0).round();
         let source = Source::Original { track: n, middle: std::array::from_fn(|k| (low[k] + high[k]) / 2.0), size: sub(high, low) };
         let stands = foot_of(&places, low, high);
-        out.push(Prop { source, track: track.clone(), parts, low, high, up, faces, stands });
+        out.push(Prop { source, body: Body::Original(track.clone(), parts), low, high, up, faces, stands });
         shapes.push(shape);
         wide.push(reach);
     }
@@ -119,6 +126,121 @@ fn triangles(s: &assets::track::Seen) -> usize {
     let mut n = 0;
     corners(&s.vertices, &s.list, |_| n += 1);
     n
+}
+
+/// The folder in `custom` for models of one's own.
+pub const FOLDER: &str = "scenery";
+
+/// The models there are, by their files' names.
+pub fn files(game: &Game) -> Vec<String> {
+    let all = std::fs::read_dir(game.custom.join(FOLDER)).into_iter().flatten().flatten();
+    let mut out: Vec<String> = all.filter_map(|f| f.file_name().into_string().ok()).filter(|n| [".glb", ".gltf"].iter().any(|e| n.to_lowercase().ends_with(e))).collect();
+    out.sort_by_key(|n| n.to_lowercase());
+    out
+}
+
+/// A file's time and size: others when it has been written anew.
+pub type Stamp = Option<(std::time::SystemTime, u64)>;
+
+pub fn stamp(game: &Game, name: &str) -> Stamp {
+    let m = std::fs::metadata(game.custom.join(FOLDER).join(name)).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// A model of one's own.
+pub fn of_file(game: &Game, name: &str) -> Outcome<Arc<Prop>> {
+    let file = game.custom.join(FOLDER).join(name);
+    // (Only a file of that folder: a track may come from somebody else.)
+    if std::path::Path::new(name).components().count() != 1 || !file.is_file() {
+        return Err(format!("There is no file {name} in the folder custom/{FOLDER}."));
+    }
+    let model = model::read(&file, game).map_err(|e| format!("The file {name} can't be read: {e}."))?;
+    let places: Vec<V3> = model.parts.iter().flat_map(|p| p.faces.iter().flatten().map(|c| c.at)).chain(model.solid.iter().flatten().copied()).collect();
+    let (low, high) = bounds(places.iter().copied()).ok_or("there is nothing in it")?;
+    let faces = model.parts.iter().map(|p| p.faces.len()).sum();
+    // (The floor there is the ground here: what is below it goes into the ground.)
+    Ok(Arc::new(Prop { source: Source::File(name.into()), stands: foot_of(&places, low, high), body: Body::File(model), low, high, up: low[2].round(), faces }))
+}
+
+/// Faces in one piece at the most (the originals' largest have a few hundred).
+const PIECE: usize = 300;
+
+fn put_model(model: &Model, to: &mut Track, m: &Move, solid: bool, shared: &mut Shared) -> Outcome<Vec<Id>> {
+    let mut out = vec![];
+    let whole = |p: V3| -> Outcome<[i16; 3]> {
+        let p = m.place(p).map(f32::round);
+        if p.iter().all(|c| c.abs() < 32767.0) { Ok(p.map(|c| c as i16)) } else { Err("It is too large: the game can't keep places beyond 32767.".into()) }
+    };
+    let real = |t: &[[i16; 3]; 3]| {
+        let [a, b, c] = t.map(|p| p.map(f32::from));
+        length(cross(sub(b, a), sub(c, a))) > 0.5
+    };
+    let mesh = |to: &mut Track, material: Option<Id>, seen: Option<Seen>, points: Option<Vec<[i16; 3]>>| {
+        let groups = points.as_ref().map_or(0, |p| p.len() as u16 / 3);
+        let mut mesh = Mesh { material, surface: None, bounds: [0.0; 6], groups, faces: Faces::Triangles, lengths: None, other: None, points, seen, word: 0 };
+        fit_mesh(&mut mesh);
+        to.add(Item::Mesh(mesh))
+    };
+    let mut first = None;
+    for part in &model.parts {
+        let material = *shared.entry((std::ptr::from_ref(part).cast(), Id(0))).or_insert_with(|| match &part.look {
+            Dress::Picture(look) => material_of(to, look),
+            Dress::Plain { words, drawing } => {
+                let drawing = Some(to.add(Item::Drawing(*drawing)));
+                to.add(Item::Material(Material { words: [*words, 0], texture: None, drawing }))
+            }
+        });
+        first.get_or_insert(material);
+        // (A vertex's numbers for a dot; the picture again after so many, turned over or not.)
+        let (st, again) = match &part.look {
+            Dress::Picture(l) => ([l.texture.words[0] >> 16, l.texture.words[0] & 0xFFFF].map(|s| 32.0 * 65536.0 / s as f32), [l.texture.width, l.texture.height].map(|w| 2.0 * f32::from(w))),
+            Dress::Plain { .. } => ([0.0; 2], [1.0; 2]),
+        };
+        for faces in part.faces.chunks(PIECE) {
+            let mut corners = vec![];
+            for f in faces {
+                let shift: [f32; 2] = std::array::from_fn(|k| {
+                    let (low, high) = f.iter().fold((f32::MAX, f32::MIN), |(l, h), c| (l.min(c.dots[k]), h.max(c.dots[k])));
+                    ((low + high) / 2.0 / again[k]).round() * again[k]
+                });
+                let places = [whole(f[0].at)?, whole(f[1].at)?, whole(f[2].at)?];
+                if !real(&places) {
+                    continue;
+                }
+                corners.push(std::array::from_fn(|k| {
+                    let c = &f[k];
+                    let light = light(m.way(c.up));
+                    let [r, g, b] = c.colour.map(|v| (v * light * 255.0).round().clamp(0.0, 255.0) as u8);
+                    // (Of a picture held at its edge no numbers repeat.)
+                    Vertex { place: places[k], flag: 0, st: std::array::from_fn(|k| ((c.dots[k] - if held(&part.look, k) { 0.0 } else { shift[k] }) * st[k]).round().clamp(-32768.0, 32767.0) as i16), colour: [r, g, b, 255] }
+                }));
+            }
+            if corners.is_empty() {
+                continue;
+            }
+            let points = (solid && model.solid.is_empty()).then(|| corners.iter().flatten().map(|v: &Vertex| v.place).collect());
+            out.push(mesh(to, Some(material), Some(seen(&corners)), points));
+        }
+    }
+    for faces in model.solid.chunks(PIECE).filter(|_| solid) {
+        let mut points = vec![];
+        for f in faces {
+            let places = [whole(f[0])?, whole(f[1])?, whole(f[2])?];
+            if real(&places) {
+                points.extend(places);
+            }
+        }
+        if !points.is_empty() {
+            out.push(mesh(to, first, None, Some(points)));
+        }
+    }
+    Ok(out)
+}
+
+/// The picture isn't repeated this way: across, down.
+fn held(look: &Dress, k: usize) -> bool {
+    let Dress::Picture(l) = look else { return false };
+    l.texture.tiles[0].is_some_and(|t| t[0] >> (4 - 4 * k) & 2 != 0)
 }
 
 /// The one of these that a track means. (Kept by where it stands, so it is found again even if things are told apart in another way.)
@@ -148,21 +270,28 @@ impl Prop {
 
     /// Pods ran into it there.
     pub fn solid(&self) -> bool {
-        self.parts.iter().any(|p| p.solid)
+        match &self.body {
+            Body::Original(_, parts) => parts.iter().any(|p| p.solid),
+            Body::File(_) => true,
+        }
     }
 
     /// Its pieces, put into a track; they still need a group. If it is to be solid and wasn't, what is seen of it is.
     pub fn put(&self, to: &mut Track, m: &Move, solid: bool, shared: &mut Shared) -> Outcome<Vec<Id>> {
+        let (track, parts) = match &self.body {
+            Body::Original(track, parts) => (track, parts),
+            Body::File(model) => return put_model(model, to, m, solid, shared),
+        };
         let mut out = vec![];
         let as_seen = solid && !self.solid();
-        for p in &self.parts {
+        for p in parts {
             let (seen, hit) = (p.seen, p.solid && solid || p.seen && as_seen);
             if !(seen || hit) {
                 continue;
             }
-            let from = self.track.mesh(p.mesh).ok_or("a piece is missing")?;
-            let material = from.material.map(|id| copied_part(&self.track, id, to, shared));
-            let kinds = from.surface.filter(|_| hit).and_then(|s| self.track.surface(s)).map_or(0, |s| kept(s.kinds()));
+            let from = track.mesh(p.mesh).ok_or("a piece is missing")?;
+            let material = from.material.map(|id| copied_part(track, id, to, shared));
+            let kinds = from.surface.filter(|_| hit).and_then(|s| track.surface(s)).map_or(0, |s| kept(s.kinds()));
             let surface = (kinds != 0).then(|| {
                 let mut words = [0; 15];
                 words[0x2C / 4] = kinds;

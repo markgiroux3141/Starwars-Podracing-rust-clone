@@ -11,6 +11,7 @@ pub mod draw;
 pub mod game;
 pub mod ground;
 pub mod maths;
+pub mod model;
 pub mod own;
 pub mod recipe;
 pub mod scene;

@@ -359,11 +359,40 @@ fn looks_like(texels: &[u8], palette: usize) -> (usize, Format, usize, usize) {
     (1, format, stride * 8 / format.bits(), texels.len() / stride)
 }
 
-/// (Texels, palette) of each.
+/// As many textures the game has a place for (`NOTES.md`): behind the originals there is room for some of one's own.
+pub const MOST_TEXTURES: usize = 1700;
+
+/// The highest number of the user's own textures.
+fn last_own(from: &Reader) -> Option<usize> {
+    let all = std::fs::read_dir(from.own?.join("textures")).ok()?;
+    all.flatten().filter_map(|f| f.file_name().to_str()?.strip_suffix(".png")?.parse().ok()).max()
+}
+
+/// (Texels, palette) of each: those that were taken out, then the user's own beyond them, which are in the form they are to have
+/// ([`Picture::to_png`]). A number left out between these gets a texture that is next to nothing, as the game wants each to be there.
 fn read_textures(from: &Reader) -> Result<Vec<Vec<u8>>> {
+    let mut out = first_textures(from)?;
+    let first = out.len() / 2;
+    for i in first..last_own(from).map_or(first, |n| (n + 1).max(first)) {
+        let name = level_name(i, 0);
+        if i >= MOST_TEXTURES {
+            return err(format!("{name}: the game has room for textures up to {}", MOST_TEXTURES - 1));
+        }
+        match from.find(&name)? {
+            Some((file, _)) => {
+                let p = Picture::from_png(&file).map_err(|e| Error(format!("{name}: {e}")))?.ok_or_else(|| Error(format!("{name}: a new texture has to be a picture with 16 or 256 colours")))?;
+                out.extend([p.texels, p.palette]);
+            }
+            None => out.extend([vec![0; 8], vec![]]),
+        }
+    }
+    Ok(out)
+}
+
+fn first_textures(from: &Reader) -> Result<Vec<Vec<u8>>> {
     let each = |i: usize| {
         let name = level_name(i, 0);
-        let Some((file, own)) = from.find(&name)? else { return Ok(None) };
+        let Some((file, own)) = from.find(&name)?.filter(|f| !f.1 || from.dir.join(&name).is_file()) else { return Ok(None) };
         let first = from.picture(&name)?;
         let mut texels = first.texels;
         for level in 1.. {

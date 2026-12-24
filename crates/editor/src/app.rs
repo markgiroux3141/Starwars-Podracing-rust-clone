@@ -5,7 +5,7 @@ mod things;
 
 use std::collections::HashMap;
 use std::process::{Child, Command};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use assets::track::Id;
 use eframe::egui::{self, Color32, DragValue, Key, Modifiers, PointerButton, RichText, Sense, TextureHandle, TextureOptions, Vec2};
@@ -68,7 +68,9 @@ pub struct App {
     all_coats: bool,
     /// Scenery to choose from, and the little pictures of it.
     store: Option<things::Store>,
-    small_things: HashMap<(usize, usize), TextureHandle>,
+    small_things: HashMap<String, TextureHandle>,
+    /// When the files of models were looked at last.
+    looked: Instant,
     /// Asked whether a track may take the place of a changed original (and then be raced); the answer was yes.
     asked: Option<bool>,
     sure: bool,
@@ -146,6 +148,7 @@ impl App {
             all_coats: false,
             store: None,
             small_things: HashMap::new(),
+            looked: Instant::now(),
             asked: None,
             sure: false,
             camera: Camera { place: [0.0; 3], turn: 0.0, tilt: 0.0, wide: 0.8 },
@@ -1018,6 +1021,7 @@ impl App {
         self.keys(&ctx);
         self.ask(&ctx);
         self.own_ask(&ctx);
+        self.own_files(&ctx);
         egui::Panel::top("bar").show_inside(ui, |ui| {
             ui.add_space(4.0);
             self.bar(ui);
@@ -1286,6 +1290,40 @@ mod tests {
         }
         assert_eq!(own(&desk), first);
         assert!(!desk.app.unsaved() || desk.app.own.as_ref().unwrap().doc.undoable().is_none());
+    }
+
+    /// A model of one's own: put down, and when its file changes the track does.
+    #[test]
+    fn model_by_hand() {
+        let Some(mut desk) = Desk::new("window-model") else { return };
+        let to = desk.app.game.custom.join("scenery");
+        std::fs::create_dir_all(&to).unwrap();
+        let hut = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/hut.glb")).unwrap();
+        std::fs::write(to.join("hut.glb"), &hut).unwrap();
+        desk.app.new_track();
+        desk.app.open_store();
+        desk.app.store.as_mut().unwrap().track = None;
+        (0..3).for_each(|_| desk.picture(vec![]));
+        assert_eq!(desk.app.small_things.len(), 1, "the model isn't shown");
+        let p = desk.app.shelf.file(&desk.app.game, "hut.glb").unwrap();
+        desk.app.own_put(&p);
+        assert!(desk.app.own_save(false), "{:?}", desk.app.note);
+        assert!(!desk.app.unsaved());
+
+        let later = |d: &mut Desk| {
+            d.app.looked -= Duration::from_secs(1);
+            d.picture(vec![]);
+        };
+        later(&mut desk);
+        assert!(!desk.app.unsaved(), "nothing has changed");
+        let problems = |d: &Desk| d.app.own.as_ref().unwrap().baked.problems.len();
+        std::fs::write(to.join("hut.glb"), &hut[..500]).unwrap();
+        later(&mut desk);
+        assert_eq!((problems(&desk), desk.app.unsaved()), (1, true));
+        std::fs::write(to.join("hut.glb"), &hut).unwrap();
+        later(&mut desk);
+        // (Its walls, roof, flag and solid shape.)
+        assert_eq!((problems(&desk), desk.app.own.as_ref().unwrap().baked.things.len()), (0, 4));
     }
 
     /// A side road: made, one of its points dragged, a point more in it, and gone again.

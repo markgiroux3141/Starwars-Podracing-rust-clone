@@ -123,3 +123,30 @@ fn own_files() {
     assert!((0..b.sprites.count).all(|i| m.sprites.entry(i) == b.sprites.entry(i)));
     std::fs::remove_dir_all(&own).unwrap();
 }
+
+/// Textures behind the last original one: they are there, a number left out is too, and there can't be more than the game has room for.
+#[test]
+fn new_textures() {
+    let Some((rom, dir)) = taken() else { return };
+    let own = root().join("target/test-new-textures");
+    if own.exists() {
+        std::fs::remove_dir_all(&own).unwrap();
+    }
+    std::fs::create_dir_all(own.join("textures")).unwrap();
+    let first = Blocks::read(rom).unwrap().textures.count;
+    let picture = assets::picture::Picture { format: assets::Format::Ci4, width: 16, height: 2, palette: (0..32).map(|k| k * 2).collect(), texels: (0..16).collect() };
+    let name = |n: usize| own.join(format!("textures/{n:04}.png"));
+    std::fs::write(name(first + 1), picture.to_png().unwrap()).unwrap();
+    let made = folder::cartridge(dir, Some(&own)).unwrap();
+    let b = Blocks::read(&made).unwrap();
+    assert_eq!(b.textures.count, first + 2);
+    assert_eq!((b.texture(first + 1).pixels, b.texture(first + 1).palette), (&picture.texels[..], Some(&picture.palette[..])));
+    assert_eq!((b.texture(first).pixels.len(), b.texture(first).palette), (8, None));
+    let old = Blocks::read(rom).unwrap();
+    assert!((0..first).all(|i| b.texture(i).pixels == old.texture(i).pixels && b.texture(i).palette == old.texture(i).palette));
+
+    std::fs::copy(name(first + 1), name(folder::MOST_TEXTURES - 1)).unwrap();
+    assert_eq!(Blocks::read(&folder::cartridge(dir, Some(&own)).unwrap()).unwrap().textures.count, 1700);
+    std::fs::copy(name(first + 1), name(folder::MOST_TEXTURES)).unwrap();
+    assert!(folder::cartridge(dir, Some(&own)).unwrap_err().to_string().contains("room"));
+}

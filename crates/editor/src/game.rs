@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use assets::picture::Picture;
 use assets::track::Track;
 use assets::{Blocks, Format, Spline};
 use serde_json::Value;
@@ -43,7 +44,12 @@ pub struct Game {
     pub places: Vec<Place>,
     cartridge: Vec<u8>,
     pictures: Pictures,
+    /// Textures of one's own models, numbered from [`OWN`] on until a track with them is saved.
+    own: Mutex<Vec<Picture>>,
 }
+
+/// No texture in the files has such a number.
+pub const OWN: u32 = 10_000;
 
 type Outcome<T> = Result<T, String>;
 
@@ -57,7 +63,7 @@ impl Game {
             return Err(format!("The game's data isn't in {} yet. Start racer once with your own ROM: it makes the folder.", assets.display()));
         }
         let cartridge = assets::folder::cartridge(assets, custom.is_dir().then_some(custom)).map_err(text)?;
-        let mut game = Game { assets: assets.into(), custom: custom.into(), places: vec![], cartridge, pictures: Pictures::default() };
+        let mut game = Game { assets: assets.into(), custom: custom.into(), places: vec![], cartridge, pictures: Pictures::default(), own: Mutex::default() };
         game.places = game.read_places()?;
         Ok(game)
     }
@@ -120,6 +126,33 @@ impl Game {
         }
     }
 
+    /// The number for a texture of one's own; the same for the same one.
+    pub fn own_texture(&self, p: Picture) -> u32 {
+        let mut all = self.own.lock().unwrap();
+        let at = all.iter().position(|q| *q == p).unwrap_or_else(|| {
+            all.push(p);
+            all.len() - 1
+        });
+        OWN + at as u32
+    }
+
+    pub(crate) fn own_picture(&self, index: u32) -> Option<Picture> {
+        self.own.lock().unwrap().get(index.checked_sub(OWN)? as usize).cloned()
+    }
+
+    /// How many textures the game came with.
+    pub fn first_textures(&self) -> usize {
+        let all = std::fs::read_dir(self.assets.join("textures")).into_iter().flatten().flatten();
+        all.filter_map(|f| f.file_name().to_str()?.strip_suffix(".png")?.parse::<usize>().ok()).max().map_or(0, |n| n + 1)
+    }
+
+    /// The files of `custom` are others now, textures too.
+    pub(crate) fn read_again(&mut self) -> Outcome<()> {
+        self.cartridge = assets::folder::cartridge(&self.assets, self.custom.is_dir().then_some(&*self.custom)).map_err(text)?;
+        self.pictures.lock().unwrap().clear();
+        Ok(())
+    }
+
     /// One use of each texture in the game's tracks (or in one of them), by number.
     pub fn looks(&self, tracks: &[usize]) -> Vec<Look> {
         let mut all: BTreeMap<u32, HashMap<Look, usize>> = BTreeMap::new();
@@ -155,6 +188,11 @@ impl Game {
             return there.clone();
         }
         let made = || {
+            if let Some(p) = self.own_picture(index) {
+                let palette = (!p.palette.is_empty()).then_some(&p.palette[..]);
+                let rgba = assets::decode(p.format, p.width, p.height, assets::Texture { pixels: &p.texels, palette }).ok()?;
+                return Some(Arc::new(Image { width: p.width, height: p.height, rgba }));
+            }
             let b = self.blocks().ok()?;
             let format = Format::from_code(format)?;
             let (width, height) = (width as usize, height as usize);

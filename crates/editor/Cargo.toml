@@ -11,6 +11,8 @@ assets.workspace = true
 gfx.workspace = true
 racer = { path = "../racer" }
 serde_json = "1"
+# MIT or Apache-2.0: reads the models that Blender writes.
+gltf = { version = "1.4", features = ["KHR_texture_transform"] }
 eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow"] }
 
 [dev-dependencies]
