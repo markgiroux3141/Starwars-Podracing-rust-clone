@@ -1865,13 +1865,20 @@ proptest! {
         }
     }
 
-    /// A pod from near.
+    /// A pod from near. (Views 0x14 to 0x1E: for another func_8002AFFC takes what is on the stack for a place, once in ten
+    /// thousand cases no number.)
     #[test]
-    fn func_80021294(c in choice(), last in 0u32..20, (loaded, on) in (0u32..3, prop::bool::weighted(0.8)), view in prop_oneof![6 => 0x14u32..0x1F, 1 => 0u32..0x28], (still, itself, again) in (prop_oneof![1 => Just(5.0f32), 2 => 0.0f32..5.0], any::<bool>(), prop::bool::weighted(0.1)), droids in 0u8..6, buttons in prop::array::uniform4(prop_oneof![1 => Just(0u32), 1 => prop::sample::select(vec![4u32, 8, 0x10, 0x20]), 1 => any::<u32>()])) {
+    fn func_80021294(c in choice(), last in 0u32..20, (loaded, on) in (0u32..3, prop::bool::weighted(0.8)), view in 0x14u32..0x1F, (still, itself, again) in (prop_oneof![1 => Just(5.0f32), 2 => 0.0f32..5.0], any::<bool>(), prop::bool::weighted(0.1)), droids in 0u8..6, buttons in prop::array::uniform4(prop_oneof![1 => Just(0u32), 1 => prop::sample::select(vec![4u32, 8, 0x10, 0x20]), 1 => any::<u32>()])) {
         let _d = doubles(c.seed);
         let mut s = put_choice(&c, (last, 3, loaded, 0, on));
         for (a, v) in [(MENU + 0x34, view), (0x800A_4BF4, still.to_bits()), (0x800A_2544, u32::from(itself)), (0x800A_2540, u32::from(again))] {
             wr(&mut s, a, v);
+        }
+        // (The camera level, or no distance from a point below the floor: the C divides by 0 and comes to no number.)
+        for (a, least) in [(0x800D_7388, 100.0), (0x800D_73A0, 0.5)] {
+            if rf(&s, a) == 0.0 {
+                wf(&mut s, a, least);
+            }
         }
         wb(&mut s, PLAYERS, droids);
         for (p, v) in (0..).zip(buttons) {

@@ -23338,6 +23338,9 @@ unsafe fn hangar_panel(m: &mut Mem, ctx: &mut RecompContext, menu: u64) {
 /// whether the view is another at `+0x70`, the distance at `+0x7C`, from the camera to its point at `+0x80`, a matrix at `+0x8C`; stack
 /// arguments from `+0x10`. Leaves the callees' registers and the scratch registers as the C does.
 ///
+/// QUIRK: with its point below -147 and the camera level (or no distance from it) the cut is a division by 0, and where the camera
+/// is no number.
+///
 /// Domain: the callees'; numbers.
 ///
 /// # Safety
