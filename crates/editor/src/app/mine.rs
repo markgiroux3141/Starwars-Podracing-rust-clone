@@ -82,7 +82,7 @@ impl App {
     /// All of the track from high above, a little aslant.
     pub(super) fn from_above(&mut self) {
         let around = match &self.own {
-            Some(o) => bounds(o.doc.now.points.iter().map(|p| p.at)).map(|(low, high)| (add(low, [-500.0; 3]), add(high, [500.0; 3]))),
+            Some(o) => bounds(o.doc.now.all().map(|p| p.at)).map(|(low, high)| (add(low, [-500.0; 3]), add(high, [500.0; 3]))),
             None => None,
         };
         self.camera = Camera::above(around.unwrap_or(self.scene.bounds));
@@ -270,15 +270,16 @@ impl App {
     }
 
     fn own_points(&mut self, ui: &mut egui::Ui, points: &[usize], now: &mut Recipe, name: &mut &'static str) {
-        let n = now.points.len();
+        let n = now.count();
         ui.heading(match points {
             [0] => "Point 0: the start".into(),
+            [k] if *k >= now.points.len() => format!("Point {k}, on a side road"),
             [k] => format!("Point {k}, and the road to the next"),
             all => format!("{} points", all.len()),
         });
         self.place_fields(ui);
-        let first = now.points[points[0]].clone();
-        let mut set = |f: &dyn Fn(&mut Knot)| points.iter().for_each(|&k| f(&mut now.points[k]));
+        let first = now.point(points[0]).unwrap().clone();
+        let mut set = |f: &dyn Fn(&mut Knot)| points.iter().filter_map(|&k| now.point_mut(k).map(&f)).for_each(drop);
         egui::Grid::new("point").num_columns(2).show(ui, |ui| {
             let mut v = first.width;
             ui.label("Width").on_hover_text("A pod is about 40 wide; most of the original roads are 120 to 250.");
@@ -307,11 +308,14 @@ impl App {
         egui::CollapsingHeader::new("Ground from here to the next point").default_open(true).show(ui, |ui| {
             for bit in GROUNDS {
                 let kind = ground::KINDS.iter().find(|k| k.bit == bit).unwrap();
-                let many = points.iter().filter(|&&k| now.points[k].ground >> bit & 1 != 0).count();
+                let many = points.iter().filter(|&&k| now.point(k).is_some_and(|p| p.ground >> bit & 1 != 0)).count();
                 let mut on = many == points.len();
                 let some = many != 0 && !on;
                 if ui.add(egui::Checkbox::new(&mut on, kind.what).indeterminate(some)).changed() {
-                    points.iter().for_each(|&k| now.points[k].ground = now.points[k].ground & !(1 << bit) | u32::from(on) << bit);
+                    for &k in points {
+                        let ground = &mut now.point_mut(k).unwrap().ground;
+                        *ground = *ground & !(1 << bit) | u32::from(on) << bit;
+                    }
                     *name = "kind of ground";
                 }
             }
@@ -322,8 +326,13 @@ impl App {
                 if ui.button("+ Point after it").on_hover_text("In the middle of the way to the next (Ctrl+D)").clicked() {
                     wanted = Some(0);
                 }
-                if points[0] != 0 && ui.button("Start here").on_hover_text("The race starts at this point").clicked() {
-                    wanted = Some(2);
+                if points[0] != 0 && points[0] < now.points.len() {
+                    if ui.button("+ Side road from here").on_hover_text("The way parts here, and the two come together again some points later. Drag its points where you want them.").clicked() {
+                        wanted = Some(3);
+                    }
+                    if ui.button("Start here").on_hover_text("The race starts at this point").clicked() {
+                        wanted = Some(2);
+                    }
                 }
             }
             if ui.add_enabled(n > points.len(), egui::Button::new("Delete")).on_hover_text("Delete").clicked() {
@@ -333,16 +342,76 @@ impl App {
         match wanted {
             Some(0) => self.own_insert(),
             Some(1) => self.own_delete(),
+            Some(3) => self.own_branch(points[0]),
             Some(_) => {
                 let k = points[0];
-                self.own_step("start here", |r, _| Ok(r.start_at(k)));
-                self.choose(vec![What::Point(0)]);
+                if self.own_step("start here", |r, _| r.start_at(k)).is_some() {
+                    self.choose(vec![What::Point(0)]);
+                }
             }
-            None => return,
+            None => return self.own_side_road(ui, points, now, name),
         }
         // (The points are others now; nothing else can have been changed in the same picture.)
         if let Some(own) = &self.own {
             *now = own.doc.now.clone();
+        }
+    }
+
+    /// For points that are all on one side road: what is said of that.
+    fn own_side_road(&mut self, ui: &mut egui::Ui, points: &[usize], now: &mut Recipe, name: &mut &'static str) {
+        let Some((s, _)) = now.beside(points[0]) else { return };
+        if points.iter().any(|&k| now.beside(k).is_none_or(|b| b.0 != s)) {
+            return;
+        }
+        ui.separator();
+        ui.heading("This side road");
+        egui::Grid::new("side road").num_columns(2).show(ui, |ui| {
+            for (text, leaves) in [("Leaves at", true), ("Comes back at", false)] {
+                ui.label(text).on_hover_text("A point of the round. Never the start: a side road can't go past the finish line.");
+                let at = |r: &Recipe| if leaves { r.sides[s].from } else { r.sides[s].to };
+                let mut to = None;
+                ComboBox::from_id_salt(text).selected_text(format!("Point {}", at(now))).show_ui(ui, |ui| {
+                    for k in 1..now.points.len() {
+                        let mut r = now.clone();
+                        *(if leaves { &mut r.sides[s].from } else { &mut r.sides[s].to }) = k;
+                        if r.check().is_ok() && ui.selectable_label(k == at(now), format!("Point {k}")).clicked() {
+                            to = Some(r);
+                        }
+                    }
+                });
+                if let Some(r) = to {
+                    *now = r;
+                    *name = "where the side road goes";
+                }
+                ui.end_row();
+            }
+        });
+        egui::CollapsingHeader::new("Ground from the round to its first point").show(ui, |ui| {
+            for bit in GROUNDS {
+                let kind = ground::KINDS.iter().find(|k| k.bit == bit).unwrap();
+                let mut on = now.sides[s].ground >> bit & 1 != 0;
+                if ui.checkbox(&mut on, kind.what).changed() {
+                    now.sides[s].ground ^= 1 << bit;
+                    *name = "kind of ground";
+                }
+            }
+        });
+        let all: Vec<usize> = (now.first(s)..).take(now.sides[s].points.len()).collect();
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Choose all its points").clicked() {
+                self.choose(all.iter().map(|&k| What::Point(k)).collect());
+            }
+            if ui.button("Delete the side road").clicked() && self.own_step("delete the side road", |r, _| r.remove(&all)).is_some() {
+                self.choose(vec![]);
+                *now = self.own.as_ref().unwrap().doc.now.clone();
+            }
+        });
+    }
+
+    pub(super) fn own_branch(&mut self, k: usize) {
+        if let Some(new) = self.own_step("side road", |r, _| r.branch(k)) {
+            self.choose(vec![What::Point(new)]);
+            self.say("The side road is there. Drag its points; on the right you can say where it leaves and where it comes back.");
         }
     }
 
@@ -439,7 +508,7 @@ impl App {
                 self.choose(vec![]);
             }
             if ui.button("Choose all points").clicked() {
-                let n = self.own.as_ref().map_or(0, |o| o.doc.now.points.len());
+                let n = self.own.as_ref().map_or(0, |o| o.doc.now.count());
                 self.choose((0..n).map(What::Point).collect());
             }
         });
@@ -511,6 +580,6 @@ impl App {
 
     /// The places of points as the recipe has them.
     pub(super) fn own_place(&self, k: usize) -> Option<V3> {
-        Some(self.own.as_ref()?.doc.now.points.get(k)?.at)
+        Some(self.own.as_ref()?.doc.now.point(k)?.at)
     }
 }

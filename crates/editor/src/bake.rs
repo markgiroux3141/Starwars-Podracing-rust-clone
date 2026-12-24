@@ -4,6 +4,9 @@
 //! edge of the road, the road, and the same again. Rows one behind the other make the faces. Around it lies the land, a net of
 //! heights that keeps below the road everywhere, so that nothing has to be cut out of it.
 //!
+//! A side road is made as the round is. Near a fork the two lie in one another: there the side road takes the round's height, what of
+//! it lies wholly in the round is left out, and neither has a wall or a bank where the other's road is.
+//!
 //! The road is cut into pieces no longer than a stretch: at the start of a race the game notes for each piece of ground which part of
 //! the path runs over it, and finds a pod's place on the way by the piece below it (`func_8007F098`, `func_800807E0`).
 
@@ -17,7 +20,7 @@ use crate::change::Look;
 use crate::coats::{Coat, Coats, Role, ROLES};
 use crate::game::Game;
 use crate::maths::{add, cross, dot, length, sub, times, unit, V3};
-use crate::recipe::{Outcome, Recipe, ABOVE, BENT};
+use crate::recipe::{Knot, Outcome, Recipe, Stretch, ABOVE, BENT};
 use crate::scene::along;
 
 /// Something that isn't right yet.
@@ -72,29 +75,84 @@ const BELOW: f32 = 34.0;
 /// Land around the outermost roads.
 const MARGIN: f32 = 1700.0;
 
+/// The road's faces side by side.
+const PARTS: usize = 4;
+/// A side road lies this much below the other where they are in one another.
+const SINK: f32 = 1.5;
+/// Two roads no farther apart in height meet; farther, one goes over the other.
+const LEVEL: f32 = 45.0;
+/// But near a fork they are one road that parts, and in a leaning bend the edge of one is soon much higher than the other's middle.
+const LEVEL_JOINED: f32 = 160.0;
+
 /// A row of places across the way.
+#[derive(Clone)]
 struct Row {
     at: V3,
-    /// Across the road, as it leans; and level.
-    right: V3,
+    /// Across the road, level.
     out: V3,
     ahead: V3,
     half: f32,
     walls: [f32; 2],
-    /// So far from the start, along the way.
+    /// From the left to the right.
+    road: [V3; PARTS + 1],
+    /// Which of these are inside another road.
+    inside: [bool; PARTS + 1],
+    /// The edge is on another road: no wall and no bank there.
+    open: [bool; 2],
+    /// From the top of the wall out to the bank's foot.
+    foot: [f32; 2],
+    /// So far from the start, along its way.
     far: f32,
+    way: usize,
+    /// The point its stretch is chosen by.
     stretch: usize,
+    /// Which of its way's stretches it is on, and how far along (0 to 1).
+    part: usize,
+    t: f32,
+    /// Of a side road: still beside where it leaves the round, or already beside where it comes back.
+    joined: bool,
     /// It goes over another stretch: no bank there.
     bridge: bool,
 }
 
 impl Row {
+    /// The row on a stretch at `t`.
+    fn on(r: &Recipe, path: &Spline, way: usize, part: usize, s: &Stretch, t: f32) -> Row {
+        let at = |t: f32| sub(along(path, s.from, s.to, t), [0.0, 0.0, ABOVE]);
+        let (a, b): (&Knot, &Knot) = (r.point(s.from).unwrap(), r.point(s.to).unwrap());
+        let ahead = unit(sub(at(t + 0.01), at(t - 0.01)));
+        let level = unit(cross(ahead, [0.0, 0.0, 1.0]));
+        let between = |x: f32, y: f32| x + (y - x) * soft(t);
+        let lean = between(a.lean, b.lean).to_radians();
+        let up = cross(level, ahead);
+        let right = sub(times(level, lean.cos()), times(up, lean.sin()));
+        let (at, half) = (at(t), between(a.width, b.width) / 2.0);
+        Row {
+            at,
+            out: level,
+            ahead,
+            half,
+            walls: std::array::from_fn(|s| between(a.walls[s], b.walls[s]).max(0.0)),
+            road: std::array::from_fn(|k| add(at, times(right, (k as f32 / PARTS as f32 * 2.0 - 1.0) * half))),
+            inside: [false; PARTS + 1],
+            open: [false; 2],
+            foot: [FOOT; 2],
+            far: 0.0,
+            way,
+            stretch: s.of,
+            part,
+            t,
+            joined: false,
+            bridge: false,
+        }
+    }
+
     fn side(s: usize) -> f32 {
         [-1.0, 1.0][s]
     }
 
     fn edge(&self, s: usize) -> V3 {
-        add(self.at, times(self.right, Row::side(s) * self.half))
+        self.road[s * PARTS]
     }
 
     fn top(&self, s: usize) -> V3 {
@@ -121,73 +179,264 @@ fn flat(a: V3, b: V3) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-/// The rows of the whole round, and how long it is.
-fn rows(r: &Recipe, path: &Spline) -> (Vec<Row>, f32) {
-    const STEP: f32 = 75.0;
-    let n = r.points.len();
-    let mut out: Vec<Row> = vec![];
-    let mut far = 0.0;
-    for k in 0..n {
-        let next = (k + 1) % n;
-        let at = |t: f32| sub(along(path, k, next, t), [0.0, 0.0, ABOVE]);
-        let long: f32 = (0..16).map(|i| length(sub(at((i + 1) as f32 / 16.0), at(i as f32 / 16.0)))).sum();
-        let steps = ((long / STEP).ceil() as usize).clamp(4, 40);
-        let (a, b) = (&r.points[k], &r.points[next]);
-        for i in 0..steps {
-            let t = i as f32 / steps as f32;
-            let ahead = unit(sub(at(t + 0.01), at(t - 0.01)));
-            let level = unit(cross(ahead, [0.0, 0.0, 1.0]));
-            let part = |x: f32, y: f32| x + (y - x) * soft(t);
-            let lean = part(a.lean, b.lean).to_radians();
-            let up = cross(level, ahead);
-            let here = at(t);
-            if let Some(last) = out.last() {
-                far += length(sub(here, last.at));
-            }
-            out.push(Row {
-                at: here,
-                right: sub(times(level, lean.cos()), times(up, lean.sin())),
-                out: level,
-                ahead,
-                half: part(a.width, b.width) / 2.0,
-                walls: std::array::from_fn(|s| part(a.walls[s], b.walls[s]).max(0.0)),
-                far,
-                stretch: k,
-                bridge: false,
-            });
-        }
-    }
-    let round = far + length(sub(out[0].at, out[out.len() - 1].at));
-    (out, round)
+/// The rows of all ways, one way after the other: the round, whose last row the first follows, and the side roads, whose last rows lie
+/// on the round again.
+struct Roads {
+    rows: Vec<Row>,
+    ways: Vec<std::ops::Range<usize>>,
+    /// How long the round is.
+    round: f32,
 }
 
-/// Where stretches come over or into one another.
-fn crossings(rows: &mut [Row], round: f32, problems: &mut Vec<Problem>) {
-    let mut over = vec![false; rows.len()];
-    let mut said: Vec<usize> = vec![];
-    for i in 0..rows.len() {
-        for j in 0..i {
-            let (a, b) = (&rows[i], &rows[j]);
-            let (between, wide) = (flat(a.at, b.at), a.half + b.half + 2.0 * 20.0);
-            let apart = (a.far - b.far).min(round - (a.far - b.far));
-            if between >= wide || apart < 2.0 * wide {
-                continue;
+/// Where a place is beside a road: so far outside its edge (below 0: on it), and the road's height there.
+#[derive(Clone, Copy)]
+struct Beside {
+    out: f32,
+    height: f32,
+    /// See [`Roads::level`].
+    level: f32,
+}
+
+impl Roads {
+    fn new(r: &Recipe, path: &Spline) -> Roads {
+        const STEP: f32 = 75.0;
+        let ways = r.ways();
+        let steps = |s: &Stretch| {
+            let at = |i: usize| along(path, s.from, s.to, i as f32 / 16.0);
+            let long: f32 = (0..16).map(|i| length(sub(at(i + 1), at(i)))).sum();
+            ((long / STEP).ceil() as usize).clamp(4, 40)
+        };
+        let mut at: Vec<Vec<Vec<f32>>> = ways.iter().map(|w| w.iter().map(|s| (0..steps(s)).map(|i| i as f32 / steps(s) as f32).collect()).collect()).collect();
+        let mut out = Roads::with(r, path, &ways, &at);
+        if ways.len() == 1 {
+            return out;
+        }
+        // Which edges are on another road; and a row more just where one comes out of it: there both walls begin. (Said once and kept:
+        // an edge that only just touches must not be on the road here and beside it there.)
+        let key = |a: &Row, t: f32| (a.way, a.part, t.to_bits());
+        let near: Vec<Vec<usize>> = (0..out.rows.len()).map(|i| out.near(i)).collect();
+        let on = |near: &[usize], row: &Row, side: usize| out.beside(near, row, row.edge(side)).is_some_and(|b| b.out < -0.5);
+        let mut open: Vec<[bool; 2]> = out.rows.iter().zip(&near).map(|(row, near)| [0, 1].map(|s| on(near, row, s))).collect();
+        let first = open.clone();
+        let mut more = vec![];
+        for i in 0..out.rows.len() {
+            let Some(next) = out.next(i) else { continue };
+            let a = &out.rows[i];
+            let end = if out.rows[next].part == a.part && out.rows[next].t > a.t { out.rows[next].t } else { 1.0 };
+            for side in 0..2 {
+                if first[i][side] == first[next][side] {
+                    continue;
+                }
+                let row = |t: f32| Row { joined: a.joined, ..Row::on(r, path, a.way, a.part, &ways[a.way][a.part], t) };
+                let (mut x, mut y) = (a.t, end);
+                for _ in 0..12 {
+                    let half = (x + y) / 2.0;
+                    if on(&near[i], &row(half), side) == first[i][side] { x = half } else { y = half }
+                }
+                // (On the side where the wall is. As good as at one of the rows there are: that one has the wall.)
+                let t = if first[i][side] { y } else { x };
+                if t - a.t < 0.003 {
+                    open[i][side] = false;
+                } else if end - t < 0.003 {
+                    open[next][side] = false;
+                } else {
+                    let row = row(t);
+                    more.push((a.way, a.part, t, [0, 1].map(|s| s != side && on(&near[i], &row, s))));
+                }
             }
-            let (high, k, low) = if a.at[2] > b.at[2] { (a, i, b) } else { (b, j, a) };
-            let up = high.lowest() - low.at[2];
-            if up > BELOW {
-                over[k] = true;
+        }
+        let mut open: HashMap<(usize, usize, u32), [bool; 2]> = out.rows.iter().zip(open).map(|(a, o)| (key(a, a.t), o)).collect();
+        for (way, part, t, o) in more {
+            at[way][part].push(t);
+            open.insert((way, part, t.to_bits()), o);
+        }
+        for t in at.iter_mut().flatten() {
+            t.sort_by(f32::total_cmp);
+            t.dedup();
+        }
+        out = Roads::with(r, path, &ways, &at);
+        for row in &mut out.rows {
+            row.open = open[&key(row, row.t)];
+        }
+        out.meet();
+        out
+    }
+
+    fn with(r: &Recipe, path: &Spline, ways: &[Vec<Stretch>], at: &[Vec<Vec<f32>>]) -> Roads {
+        let mut out = Roads { rows: vec![], ways: vec![], round: 0.0 };
+        for (w, way) in ways.iter().enumerate() {
+            let first = out.rows.len();
+            for (part, s) in way.iter().enumerate() {
+                out.rows.extend(at[w][part].iter().map(|&t| Row::on(r, path, w, part, s, t)));
             }
-            if up < 90.0 && !said.contains(&high.stretch) {
-                said.push(high.stretch);
-                let text = if up > BELOW { format!("It goes over another stretch, but only {up:.0} above it: a pod needs 90.") } else { "It runs into another stretch.".into() };
-                problems.push(Problem { at: Some(high.stretch), text, stops: false });
+            if w > 0 {
+                out.rows.push(Row::on(r, path, w, way.len() - 1, way.last().unwrap(), 1.0));
+            }
+            for i in first + 1..out.rows.len() {
+                out.rows[i].far = out.rows[i - 1].far + length(sub(out.rows[i].at, out.rows[i - 1].at));
+            }
+            out.ways.push(first..out.rows.len());
+        }
+        let last = &out.rows[out.ways[0].end - 1];
+        out.round = last.far + length(sub(out.rows[0].at, last.at));
+        out.join();
+        out
+    }
+
+    /// Where side roads are beside the round: until the two are apart for the first time, and from the last time on.
+    fn join(&mut self) {
+        for w in 1..self.ways.len() {
+            let way = self.ways[w].clone();
+            let apart = |i: usize| {
+                let a = &self.rows[i];
+                self.near(i).into_iter().filter(|&j| self.rows[j].way == 0).all(|j| flat(a.at, self.rows[j].at) > a.half + self.rows[j].half + 2.0 * FOOT)
+            };
+            let from = way.clone().find(|&i| apart(i)).unwrap_or(way.end);
+            let to = way.clone().rev().find(|&i| apart(i)).unwrap_or(way.start);
+            for i in way {
+                self.rows[i].joined = i < from || i > to;
             }
         }
     }
-    let n = rows.len();
-    for (k, r) in rows.iter_mut().enumerate() {
-        r.bridge = over[k] || over[(k + 1) % n] || over[(k + n - 1) % n];
+
+    /// The row after this one on its way.
+    fn next(&self, i: usize) -> Option<usize> {
+        let way = &self.ways[self.rows[i].way];
+        if i + 1 < way.end { Some(i + 1) } else { (self.rows[i].way == 0).then_some(way.start) }
+    }
+
+    /// Rows of other ways that this one could have to do with.
+    fn near(&self, i: usize) -> Vec<usize> {
+        let a = &self.rows[i];
+        (0..self.rows.len()).filter(|&j| self.rows[j].way != a.way && flat(a.at, self.rows[j].at) < a.half + self.rows[j].half + 420.0).collect()
+    }
+
+    /// Two that are farther apart in height go over one another.
+    fn level(a: &Row, b: &Row) -> f32 {
+        if (a.way == 0 || a.joined) && (b.way == 0 || b.joined) { LEVEL_JOINED } else { LEVEL }
+    }
+
+    /// Where a place of a row is beside the road that these rows begin parts of: the nearest one at about the same height.
+    fn beside(&self, near: &[usize], row: &Row, p: V3) -> Option<Beside> {
+        let level = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1];
+        let mut best: Option<Beside> = None;
+        for &i in near {
+            let Some(j) = self.next(i) else { continue };
+            let (a, b) = (&self.rows[i], &self.rows[j]);
+            let (from, to) = (level(sub(p, a.at), a.ahead), level(sub(b.at, p), b.ahead));
+            if from < -0.01 || to < -0.01 || from + to <= 0.0 {
+                continue;
+            }
+            let t = (from / (from + to)).clamp(0.0, 1.0);
+            let mix = |x: f32, y: f32| x + (y - x) * t;
+            let at: V3 = std::array::from_fn(|k| mix(a.at[k], b.at[k]));
+            // (A road that leans is narrower from above.)
+            let wide = |r: &Row| flat(r.edge(0), r.edge(1)) / 2.0;
+            let (out, half) = (unit(std::array::from_fn(|k| mix(a.out[k], b.out[k]))), mix(wide(a), wide(b)));
+            let aside = level(sub(p, at), out);
+            // (Beyond the edge it is as high as at the edge.)
+            let edges: [f32; 2] = std::array::from_fn(|s| mix(a.edge(s)[2], b.edge(s)[2]));
+            let found = Beside { out: aside.abs() - half, height: edges[0] + (edges[1] - edges[0]) * ((aside / half.max(1.0)).clamp(-1.0, 1.0) + 1.0) / 2.0, level: Roads::level(row, a) };
+            if (found.height - p[2]).abs() < Roads::level(row, a) && best.is_none_or(|b| found.out < b.out) {
+                best = Some(found);
+            }
+        }
+        best
+    }
+
+    /// Side roads and the roads they meet are made to fit.
+    fn meet(&mut self) {
+        /// The side road comes up to the round's height within so much of its edge.
+        const EASE: f32 = 140.0;
+        let near: Vec<Vec<usize>> = (0..self.rows.len()).map(|i| self.near(i)).collect();
+        // Heights: each to the roads before it, which have theirs already.
+        for i in self.ways[0].end..self.rows.len() {
+            let w = self.rows[i].way;
+            let before: Vec<usize> = near[i].iter().copied().filter(|&j| self.rows[j].way < w).collect();
+            for k in 0..=PARTS {
+                let p = self.rows[i].road[k];
+                let Some(b) = self.beside(&before, &self.rows[i], p) else { continue };
+                let to = b.height - SINK * w as f32;
+                let much = (1.0 - soft(b.out / EASE)) * (1.0 - soft(((b.height - p[2]).abs() / b.level - 0.55) / 0.45));
+                let row = &mut self.rows[i];
+                row.road[k][2] += (to - p[2]) * much;
+                row.inside[k] = b.out < -1.0;
+            }
+        }
+        // Walls and banks.
+        for i in 0..self.rows.len() {
+            for s in 0..2 {
+                let (edge, top, out) = (self.rows[i].edge(s), self.rows[i].top(s), times(self.rows[i].out, Row::side(s)));
+                // The other road's bank gets half of the room between them.
+                let gap = (0..=28).map(|k| k as f32 * 5.0).find(|&d| {
+                    let p = add(top, times(out, d));
+                    self.beside(&near[i], &self.rows[i], [p[0], p[1], edge[2]]).is_some_and(|b| b.out < 0.0)
+                });
+                let row = &mut self.rows[i];
+                row.foot[s] = gap.map_or(FOOT, |g| (g / 2.0).min(FOOT));
+            }
+        }
+        // Where the wall of one begins that of the other does: in the very same place, or there would be a crack between them.
+        let begins = |i: usize, s: usize| {
+            let before = (i > self.ways[self.rows[i].way].start).then(|| i - 1);
+            !self.rows[i].open[s] && before.into_iter().chain(self.next(i)).any(|j| self.rows[j].open[s])
+        };
+        let all: Vec<(usize, usize)> = (0..self.rows.len()).flat_map(|i| [(i, 0), (i, 1)]).filter(|&(i, s)| begins(i, s)).collect();
+        for &(i, s) in &all {
+            let here = self.rows[i].edge(s);
+            let same = all.iter().filter(|o| self.rows[o.0].way < self.rows[i].way).map(|&(j, t)| self.rows[j].edge(t)).filter(|&p| flat(p, here) < 30.0 && (p[2] - here[2]).abs() < LEVEL);
+            if let Some(p) = same.min_by(|a, b| flat(*a, here).total_cmp(&flat(*b, here))) {
+                self.rows[i].road[s * PARTS] = p;
+            }
+        }
+    }
+
+    /// Where stretches come over or into one another.
+    fn crossings(&mut self, problems: &mut Vec<Problem>) {
+        let mut over = vec![false; self.rows.len()];
+        let mut said: Vec<usize> = vec![];
+        for i in 0..self.rows.len() {
+            for j in 0..i {
+                let (a, b) = (&self.rows[i], &self.rows[j]);
+                let (between, wide) = (flat(a.at, b.at), a.half + b.half + 2.0 * 20.0);
+                if between >= wide {
+                    continue;
+                }
+                let of_one = if a.way == b.way {
+                    let apart = (a.far - b.far).abs();
+                    let apart = if a.way == 0 { apart.min(self.round - apart) } else { apart };
+                    apart < 2.0 * wide
+                } else {
+                    // (`a` is on the later way, so on a side road. They are one where it leaves and where it comes back.)
+                    a.joined && (b.way == 0 || b.joined) && (a.at[2] - b.at[2]).abs() < LEVEL_JOINED
+                };
+                if of_one {
+                    continue;
+                }
+                let (high, k, low) = if a.at[2] > b.at[2] { (a, i, b) } else { (b, j, a) };
+                let up = high.lowest() - low.at[2];
+                if up > BELOW {
+                    over[k] = true;
+                }
+                if up < 90.0 && !said.contains(&high.stretch) {
+                    said.push(high.stretch);
+                    let text = if up > BELOW { format!("It goes over another stretch, but only {up:.0} above it: a pod needs 90.") } else { "It runs into another stretch.".into() };
+                    problems.push(Problem { at: Some(high.stretch), text, stops: false });
+                }
+            }
+        }
+        for way in self.ways.clone() {
+            for i in way.clone() {
+                let before = if i > way.start { i - 1 } else if self.rows[i].way == 0 { way.end - 1 } else { i };
+                self.rows[i].bridge = over[i] || over[before] || self.next(i).is_some_and(|n| over[n]);
+            }
+        }
+        for w in 1..self.ways.len() {
+            let mut rows = self.ways[w].clone();
+            if rows.all(|i| self.rows[i].joined) {
+                problems.push(Problem { at: Some(self.rows[self.ways[w].start].stretch), text: "This side road never gets away from the round: pull its points farther out.".into(), stops: false });
+            }
+        }
     }
 }
 
@@ -566,9 +815,12 @@ type Across = [(V3, f32, f32); 2];
 pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     let path = r.path();
     let mut problems = vec![];
-    let (mut rows, round) = rows(r, &path);
-    crossings(&mut rows, round, &mut problems);
-    let land = Land::new(&rows, r.hills.clamp(0.0, 2000.0));
+    r.check()?;
+    let mut roads = Roads::new(r, &path);
+    roads.crossings(&mut problems);
+    let (rows, round) = (&roads.rows, roads.round);
+    let land = Land::new(rows, r.hills.clamp(0.0, 2000.0));
+    let grounds: Vec<Vec<u32>> = r.ways().iter().map(|w| w.iter().map(|s| s.ground).collect()).collect();
 
     let mut w = Work { track: Track::default(), root: vec![], surfaces: HashMap::new(), faces: 0, meshes: 0 };
     let mut coats = vec![];
@@ -589,19 +841,32 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     let mut stretch = HashMap::new();
     let mut from = 0;
     while from < rows.len() {
-        let k = rows[from].stretch;
+        let (k, way) = (rows[from].stretch, rows[from].way);
+        let end = roads.ways[way].end;
         let mut to = from + 1;
-        while to < rows.len() && rows[to].stretch == k && rows[to].far - rows[from].far < longest {
+        while to < end && rows[to].part == rows[from].part && rows[to].far - rows[from].far < longest {
             to += 1;
         }
-        let far = |i: usize| if i < rows.len() { rows[i].far } else { round };
+        // (Nothing begins at a side road's last row.)
+        let last = if way > 0 { to.min(end - 1) } else { to };
+        let far = |i: usize| if i < end { rows[i].far } else { round };
+        // What is in another road isn't made.
+        let there = |role: Role, n: usize, a: &Row, b: &Row| match role {
+            Role::Road => !(a.inside[n] && a.inside[n + 1] && b.inside[n] && b.inside[n + 1]),
+            // (The third span of a bank is the face below a bridge.)
+            _ => n > 1 || !(a.open[n] || b.open[n]),
+        };
         let part = |role: Role, spans: &dyn Fn(&Row) -> Vec<Across>| {
             let c = &cloths[role as usize];
             let corner = |i: usize, (at, light, across): (V3, f32, f32)| Corner { at, dots: [across / c.dot, far(i) / along[role as usize]], light };
             let mut faces = Faces4::default();
-            for i in from..to {
-                let (a, b) = (spans(&rows[i]), spans(&rows[(i + 1) % rows.len()]));
-                for (a, b) in a.iter().zip(&b) {
+            for i in from..last {
+                let next = &rows[roads.next(i).unwrap()];
+                let (a, b) = (spans(&rows[i]), spans(next));
+                for (n, (a, b)) in a.iter().zip(&b).enumerate() {
+                    if !there(role, n, &rows[i], next) {
+                        continue;
+                    }
                     faces.0.push([corner(i, a[0]), corner(i, a[1]), corner(i + 1, b[1]), corner(i + 1, b[0])]);
                 }
             }
@@ -613,11 +878,9 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             [(a, l * dark[0], across), (b, l * dark[1], across + length(sub(b, a)))]
         };
         let road = part(Role::Road, &|row| {
-            const PARTS: usize = 4;
-            let at = |k: usize| add(row.at, times(row.right, (k as f32 / PARTS as f32 * 2.0 - 1.0) * row.half));
             // (A little darker at the foot of a wall.)
-            let dark = |k: usize| if k == 0 && row.walls[0] > 5.0 || k == PARTS && row.walls[1] > 5.0 { 0.78 } else { 1.0 };
-            (0..PARTS).map(|k| span(row, at(k), at(k + 1), (k as f32 / PARTS as f32 * 2.0 - 1.0) * row.half, [dark(k), dark(k + 1)])).collect()
+            let dark = |k: usize| if k == 0 && row.walls[0] > 5.0 && !row.open[0] || k == PARTS && row.walls[1] > 5.0 && !row.open[1] { 0.78 } else { 1.0 };
+            (0..PARTS).map(|k| span(row, row.road[k], row.road[k + 1], (k as f32 / PARTS as f32 * 2.0 - 1.0) * row.half, [dark(k), dark(k + 1)])).collect()
         });
         // (Not from the picture's very edge: some have dots of another colour there.)
         let in_from = 2.0 * cloths[Role::Wall as usize].dot;
@@ -629,7 +892,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                     let p = add(top, times(row.out, Row::side(s) * 6.0));
                     return [p[0], p[1], row.edge(s)[2] - 22.0];
                 }
-                let p = add(top, times(row.out, Row::side(s) * FOOT));
+                let p = add(top, times(row.out, Row::side(s) * row.foot[s]));
                 [p[0], p[1], (land.at(p) - 12.0).min(top[2] - 4.0)]
             };
             let (left, right) = (foot(0), foot(1));
@@ -637,7 +900,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             let below = if row.bridge { (right, left) } else { (right, right) };
             vec![span(row, left, row.top(0), 0.0, [0.85, 1.0]), span(row, row.top(1), right, 0.0, [1.0, 0.85]), span(row, below.0, below.1, 0.0, [0.7, 0.7])]
         });
-        let made = [(road, Role::Road, r.points[k].ground), (walls, Role::Wall, 0), (banks, Role::Bank, 0)].map(|(f, role, ground)| w.mesh(&f, &cloths[role as usize], ground));
+        let made = [(road, Role::Road, grounds[way][rows[from].part]), (walls, Role::Wall, 0), (banks, Role::Bank, 0)].map(|(f, role, ground)| w.mesh(&f, &cloths[role as usize], ground));
         let made: Vec<Id> = made.into_iter().flatten().collect();
         stretch.extend(made.iter().map(|&m| (m, k)));
         w.group(&made);
@@ -673,7 +936,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     w.track.heads = vec![Some(root), Some(root), sky, Some(target), Some(target), Some(target)];
 
     let mut b = Baked { track: w.track, path, flight, stretch, problems, gauges: vec![], lap: round };
-    look_over(&mut b, r, &rows, (w.meshes, w.faces));
+    look_over(&mut b, r, &roads, (w.meshes, w.faces));
     Ok(b)
 }
 
@@ -699,16 +962,18 @@ pub fn weight(track: &Track) -> Outcome<usize> {
 }
 
 /// Problems and gauges.
-fn look_over(b: &mut Baked, r: &Recipe, rows: &[Row], (meshes, faces): (usize, usize)) {
+fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, (meshes, faces): (usize, usize)) {
+    let rows = &roads.rows;
     let mut say = |at: Option<usize>, stops: bool, text: String| b.problems.push(Problem { at, text, stops });
-    let n = r.points.len();
+    let n = r.count();
+    let ways = r.ways();
     for k in 0..n {
         let here: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].stretch == k).collect();
-        let next = |i: usize| &rows[(i + 1) % rows.len()];
         let tight = here.iter().any(|&i| {
-            let (a, b) = (&rows[i], next(i));
+            let (a, b) = (&rows[i], &rows[roads.next(i).unwrap_or(i)]);
             let way = sub(b.at, a.at);
-            (0..2).any(|s| dot(sub(b.top(s), a.top(s)), way) < 0.12 * dot(way, way))
+            // (Between two rows close together, whole numbers and heights would count too much.)
+            length(way) > 10.0 && (0..2).any(|s| !a.open[s] && dot(sub(b.top(s), a.top(s)), way) < 0.12 * dot(way, way))
         });
         if tight {
             say(Some(k), false, "The bend is too tight for a road this wide.".into());
@@ -717,11 +982,12 @@ fn look_over(b: &mut Baked, r: &Recipe, rows: &[Row], (meshes, faces): (usize, u
         if steep > 0.4 {
             say(Some(k), false, format!("It is very steep ({:.0} %): pods lose the ground or stand still.", steep * 100.0));
         }
-        let p = &r.points[k];
+        let p = r.point(k).unwrap();
         if p.width < 70.0 {
             say(Some(k), false, "The road is very narrow here: a pod is about 40 wide.".into());
         }
-        let long = length(sub(r.points[(k + 1) % n].at, p.at));
+        let to = ways.iter().flatten().find(|s| s.from == k).unwrap().to;
+        let long = length(sub(r.point(to).unwrap().at, p.at));
         if long < 30.0 {
             say(Some(k), true, "This point and the next are in the same place.".into());
         } else if long > 3000.0 {
@@ -732,21 +998,21 @@ fn look_over(b: &mut Baked, r: &Recipe, rows: &[Row], (meshes, faces): (usize, u
     let first = &rows[0];
     let off = [100.0, 130.0, 160.0, 190.0].iter().any(|&back| {
         let p = sub(first.at, times(first.ahead, back));
-        let near = rows.iter().min_by(|a, b| flat(a.at, p).total_cmp(&flat(b.at, p))).unwrap();
+        let near = rows[roads.ways[0].clone()].iter().min_by(|a, b| flat(a.at, p).total_cmp(&flat(b.at, p))).unwrap();
         flat(near.at, p) + 45.0 > near.half || (near.at[2] - p[2]).abs() > 25.0
     });
     if off {
         say(Some(0), false, "The racers wait up to 190 behind the first point, four in a row: the road has to be straight, level and 100 wide there.".into());
     }
     // (`func_80070BBC`: a wrecked pod looks for ground without lava along the way, and never stops looking.)
-    let safe = r.points.iter().filter(|p| p.ground & 1 << 13 == 0).count();
+    let safe = ways[0].iter().filter(|p| p.ground & 1 << 13 == 0).count();
     if safe == 0 {
         say(None, true, "All of the road is lava: a wrecked pod has nowhere to start again.".into());
     }
     let far = rows.iter().flat_map(|r| r.at).map(f32::abs).fold(0.0, f32::max) + MARGIN;
     let bytes = weight(&b.track).unwrap_or(usize::MAX);
     b.gauges = vec![
-        Gauge { name: "Points", used: n as f32, room: MOST_STRETCHES as f32, what: "that is how many the game counts laps with" },
+        Gauge { name: "Points", used: (n + r.sides.len()) as f32, room: MOST_STRETCHES as f32, what: "that is how many the game counts laps with; a side road counts one more" },
         Gauge { name: "Memory", used: bytes as f32 / 1024.0, room: ROOM as f32 / 1024.0, what: "KB for the model and its textures" },
         Gauge { name: "Picture", used: (meshes * COMMANDS) as f32, room: LIST as f32, what: "commands to draw all of it at once; the pods need the rest of the 10000" },
         Gauge { name: "Distance", used: far, room: FARTHEST, what: "from the middle of the world to the farthest edge of the land" },

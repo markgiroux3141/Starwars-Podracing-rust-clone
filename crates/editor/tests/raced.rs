@@ -10,6 +10,7 @@ use editor::document::{Document, Saved};
 use editor::bake::Shelf;
 use editor::game::Game;
 use editor::maths::{add, cross, dot, length, placed, sub, times, unit, V3};
+use editor::recipe::Recipe;
 use editor::own::{Own, Saved as Kept};
 use editor::scene::{solid_triangles, Scene, What};
 use runtime::{Machine, Pad};
@@ -224,18 +225,33 @@ fn all_sorts_mines() {
 /// too), and the game draws and holds no more than the editor says it has room for.
 #[test]
 fn an_own_track() {
+    goes_round("own-raced", |_| {});
+}
+
+/// The same with two side roads: there and beside them on the round some pods come by.
+#[test]
+fn a_track_with_side_roads() {
+    goes_round("own-forks", |r| {
+        r.branch(3).unwrap();
+        r.branch(8).unwrap();
+    });
+}
+
+fn goes_round(name: &str, change: impl FnOnce(&mut Recipe)) {
     let assets = root().join("assets");
     if !assets::folder::is_there(&assets).unwrap_or(false) {
         eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
         return;
     }
-    let custom = root().join("target/test-editor/own-raced");
+    let custom = root().join("target/test-editor").join(name);
     let _ = std::fs::remove_dir_all(&custom);
     std::fs::create_dir_all(&custom).unwrap();
     let mut game = Game::open(&assets, &custom).unwrap();
     let mut shelf = Shelf::default();
     let mut own = Own::new(&game, &mut shelf, 0, 0).unwrap();
-    assert!(own.baked.problems.is_empty());
+    change(&mut own.doc.now);
+    own.again(&game, &mut shelf).unwrap();
+    assert!(own.baked.problems.is_empty(), "{:?}", own.baked.problems);
     assert!(matches!(own.save(&mut game, &mut shelf).unwrap(), Kept::InGame));
     let gauge = |name: &str| own.baked.gauges.iter().find(|g| g.name == name).unwrap_or_else(|| panic!("no {name}"));
 
@@ -266,12 +282,20 @@ fn an_own_track() {
         })
     };
     let (mut most, mut pictures) = (0, 0);
+    let mut passed = vec![false; own.doc.now.count()];
     while round().iter().any(|r| r.0 == 0) {
         assert!(pictures < 90 * 60, "not all are round after 90 seconds: {:?}", round());
         machine.run(1).unwrap();
         pictures += 1;
+        machine.look(|r, _| {
+            let m = r.mem();
+            let seats = m.read_u32(0x8011_B1B8);
+            // (The point each pod is on its way to.)
+            (0..12).for_each(|k| passed[m.read_u32(m.read_u32(seats + 0x88 * k + 0x84) + 0xBC) as usize] = true);
+        });
         most = most.max(machine.look(|r, _| (r.mem().read_u32(0x8012_17B0) - r.mem().read_u32(0x8012_17B4)) / 8));
     }
+    assert!(passed.iter().all(|&p| p), "no pod came to some points: {passed:?}");
     println!("all round after {} s; {free} bytes free; at most {most} commands in a picture", pictures / 60);
     // What the editor counts for the track, and what it keeps for the pods and all else.
     let picture = gauge("Picture");

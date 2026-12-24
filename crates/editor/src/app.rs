@@ -274,7 +274,7 @@ impl App {
         }
         if let Some(mut recipe) = moving.recipe.clone() {
             for w in &self.chosen {
-                if let Some(p) = if let What::Point(k) = *w { recipe.points.get_mut(k) } else { None } {
+                if let Some(p) = if let What::Point(k) = *w { recipe.point_mut(k) } else { None } {
                     p.at = by.place(p.at);
                 }
             }
@@ -1205,6 +1205,42 @@ mod tests {
         desk.app.leaving = Some(Leaving::To(3));
         desk.picture(vec![]);
         assert!(desk.app.doc.place == 0 && desk.app.leaving.is_some() && desk.app.doc.unsaved());
+    }
+
+    /// A side road: made, one of its points dragged, a point more in it, and gone again.
+    #[test]
+    fn side_road_by_hand() {
+        let Some(mut desk) = Desk::new("window-side") else { return };
+        desk.app.new_track();
+        let own = |d: &Desk| d.app.own.as_ref().unwrap().doc.now.clone();
+        let first = own(&desk);
+        let n = first.points.len();
+        desk.app.own_branch(3);
+        (0..3).for_each(|_| desk.picture(vec![]));
+        assert_eq!((&desk.app.chosen[..], own(&desk).count()), (&[What::Point(n)][..], n + 3));
+        assert!(desk.app.marked().len() > 1, "its stretch isn't marked");
+
+        let made = own(&desk);
+        let (at, w) = desk.find(|w| matches!(w, What::Point(k) if k >= n));
+        let What::Point(k) = w else { unreachable!() };
+        desk.click(at);
+        assert_eq!(desk.app.chosen, [w]);
+        desk.drag(at, vec2(30.0, 10.0));
+        let now = own(&desk);
+        assert!(length(sub(now.point(k).unwrap().at, made.point(k).unwrap().at)) > 20.0);
+        assert_eq!(now.points, first.points);
+
+        desk.key(Key::D, Modifiers::COMMAND);
+        assert_eq!((&desk.app.chosen[..], own(&desk).sides[0].points.len()), (&[What::Point(k + 1)][..], 4));
+        // (Points of the round and of the side road at once, all shown.)
+        desk.app.choose((0..n + 4).map(What::Point).collect());
+        desk.picture(vec![]);
+        desk.app.choose((n..n + 4).map(What::Point).collect());
+        (0..3).for_each(|_| desk.picture(vec![]));
+        desk.key(Key::Delete, Modifiers::NONE);
+        assert_eq!(own(&desk), first);
+        desk.app.own_branch(0);
+        assert!(desk.app.note.1 && own(&desk) == first, "a side road from the start");
     }
 
     /// A track of one's own: made, a point dragged, taken back, a point more, saved, another opened, and out of the game again.
