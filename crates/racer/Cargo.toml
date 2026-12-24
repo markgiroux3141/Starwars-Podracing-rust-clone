@@ -1,0 +1,12 @@
+[package]
+name = "racer"
+version = "0.1.0"
+description = "The game as a program of its own: the ports on the runtime, from baserom.z64, without any recompiled C"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+n64mem.workspace = true
+game.workspace = true
+runtime.workspace = true

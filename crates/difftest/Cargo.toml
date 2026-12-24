@@ -11,6 +11,7 @@ n64mem.workspace = true
 game.workspace = true
 oracle.workspace = true
 assets.workspace = true
+runtime.workspace = true
 # (The snapshots are zips.)
 flate2.workspace = true
 

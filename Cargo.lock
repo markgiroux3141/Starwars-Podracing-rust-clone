@@ -55,6 +55,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f360145194ee8e21db5ee7f3fcd4fe52210864c75c985dae33218202c8bbe040"
 dependencies = [
  "find-msvc-tools",
+ "jobserver",
+ "libc",
  "shlex",
 ]
 
@@ -102,6 +104,7 @@ dependencies = [
  "n64mem",
  "oracle",
  "proptest",
+ "runtime",
 ]
 
 [[package]]
@@ -201,6 +204,16 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi 6.0.0",
+]
+
+[[package]]
+name = "jobserver"
+version = "0.1.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
 ]
 
 [[package]]
@@ -341,6 +354,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
+name = "racer"
+version = "0.1.0"
+dependencies = [
+ "game",
+ "n64mem",
+ "runtime",
+]
+
+[[package]]
 name = "racer-rom"
 version = "0.1.0"
 dependencies = [
@@ -390,6 +412,14 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "runtime"
+version = "0.1.0"
+dependencies = [
+ "game",
+ "n64mem",
+]
 
 [[package]]
 name = "rustix"
