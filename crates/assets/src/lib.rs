@@ -13,6 +13,7 @@ pub mod folder;
 pub mod lzss;
 pub mod picture;
 pub mod sound;
+pub mod track;
 
 use std::borrow::Cow;
 use std::fmt;
