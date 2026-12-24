@@ -18,8 +18,10 @@ const MAGIC: [u8; 4] = 0x23D8_A6C8u32.to_le_bytes();
 const REGISTERS: usize = 0x50;
 const MEMORY: usize = 0x75C;
 
+/// (`SNAPSHOT_DIR` for a copy of the sources, which has none: tools/mutswitch.py.)
 fn path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../snapshots").join(format!("{name}.pj.zip"))
+    let dir = std::env::var_os("SNAPSHOT_DIR").map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../snapshots"), PathBuf::from);
+    dir.join(format!("{name}.pj.zip"))
 }
 
 /// libultra's `__osThreadTail`, the end of every list of threads; the head of the list of all threads and the one running.

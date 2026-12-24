@@ -318,6 +318,18 @@ pub fn port_under_test(name: &str, port: RecompFn) -> RecompFn {
     }
 }
 
+/// Whether [`port_under_test`] has something to run for `name`.
+pub fn can_be_tested(name: &str) -> bool {
+    #[cfg(feature = "translated")]
+    {
+        game::translated::by_name(name).is_some()
+    }
+    #[cfg(not(feature = "translated"))]
+    {
+        let _ = name;
+        true
+    }
+}
 
 /// Run the oracle's `name` and `port` on copies of `input`; Ok with the
 /// post-run state if they agree on everything.

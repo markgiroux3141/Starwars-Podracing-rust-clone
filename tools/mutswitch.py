@@ -286,9 +286,14 @@ pub fn mutant() -> u32 {
 ''')
 exe, mutants, bad = build(src)
 print(f'{len(mutants)} mutants, {len(bad)} not compiling, built in {time.time() - t0:.0f} s', flush=True)
-base = {}
+base, ran_before = {}, {}
+wanted = {m['fn'] for m in mutants if only is None or m['id'] in only}
 for fn, filters in spec['functions'].items():
-    how, dt = run(0, filters, 900)
+    if fn not in wanted:
+        continue
+    # (Functions with the same tests have the same baseline.)
+    how, dt = ran_before.get(tuple(filters)) or run(0, filters, 900)
+    ran_before[tuple(filters)] = (how, dt)
     if how:
         sys.exit(f'baseline of {fn} fails: {how}')
     base[fn] = dt
@@ -297,7 +302,7 @@ todo = [m for m in mutants if m['id'] not in bad and (only is None or m['id'] in
 t0 = time.time()
 with ThreadPoolExecutor(jobs) as ex:
     # Baselines among the mutants: the tests must pass under the same load.
-    loaded = [ex.submit(run, 0, f, 900) for f in spec['functions'].values()]
+    loaded = [ex.submit(run, 0, list(f), 900) for f in ran_before]
     res = list(ex.map(lambda m: run(m['id'], spec['functions'][m['fn']], max(60, 10 * base[m['fn']])), todo))
     for fut in loaded:
         if fut.result()[0]:

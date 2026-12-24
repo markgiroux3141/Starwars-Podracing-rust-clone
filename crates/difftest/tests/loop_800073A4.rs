@@ -634,6 +634,7 @@ proptest! {
         const BLOCK: u32 = 0x8011_3680;
         let mut s = put(&w);
         wr(&mut s, SOUND_ON, u32::from(on));
+        wr(&mut s, 0x800A_497C, w.seed as u32);
         let p = if own { BLOCK } else { 0x8034_0000 };
         for a in [BLOCK, p] {
             s.randomise_memory(w.seed ^ 0x9478, a, 0x400);
@@ -1340,9 +1341,11 @@ proptest! {
         let mut s = put(&w);
         s.randomise_memory(w.seed ^ 0x1360, LENGTH, 0x38);
         let here = seconds(&s, w.count.into());
-        for (a, x) in [(LENGTH_GIVEN, given), (LAST, here - ago), (NOW, here - ago)] {
+        let before = if given > 0.0 { 0.25 } else { 0.0 };
+        for (a, x) in [(LENGTH_GIVEN, given), (LAST, here - ago - before), (NOW, here - ago)] {
             wd(&mut s, a, x);
         }
+        s.randomise_memory(w.seed ^ 0x26A0, 0x800A_26A0, 0x18);
         (wr(&mut s, JUMPS, jumped), wr(&mut s, FRAME, frames));
         let (after, _) = run("func_80081360", misc::func_80081360, &w, &s)?;
         prop_assert_eq!([word(&after, FRAME), word(&after, JUMPS)], [frames.wrapping_add(1), 0]);

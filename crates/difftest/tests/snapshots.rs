@@ -181,7 +181,7 @@ fn listed(name: &str, functions: &[&str]) {
 /// Of each ported function's calls the first three, every 2^k-th and one in a thousand of the rest are compared.
 fn calls(name: &str) {
     let Some((mut s, count)) = began(name) else { return };
-    let ports: Vec<_> = oracle::recomp::FUNCTIONS.iter().map(|(name, _)| game::PORTED.iter().find(|p| p.name == *name)).collect();
+    let ports: Vec<_> = oracle::recomp::FUNCTIONS.iter().map(|(name, _)| game::PORTED.iter().find(|p| p.name == *name && difftest::can_be_tested(name))).collect();
     let told: Arc<Mutex<BTreeMap<&'static str, Told>>> = Arc::default();
     let (send, get) = sync_channel::<(usize, Sent)>(16);
     let get = Mutex::new(get);
@@ -195,7 +195,9 @@ fn calls(name: &str) {
                     let (s, now) = sent.here();
                     let p = ports[which].unwrap();
                     machine.set(now);
-                    let wrong = compare(p.name, p.func, &s).err().map(|d| d.to_string());
+                    // (A thread that ends would let the others wait for ever.)
+                    let compared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compare(p.name, p.func, &s)));
+                    let wrong = compared.map_or(Some(format!("{}: a panic, see above", p.name)), |r| r.err().map(|d| d.to_string()));
                     let mut told = told.lock().unwrap();
                     let t = told.entry(p.name).or_default();
                     t.compared += 1;
@@ -266,8 +268,16 @@ fn calls(name: &str) {
     assert!(wrong.is_empty());
 }
 
+/// The menu goes to that page (`func_800469B4(menu, page)`, as its pages do), with the byte at `+0x6C` as given: whether it is
+/// a circuit's race, for money.
+#[derive(Clone, Copy)]
+struct Goes {
+    page: u32,
+    cup: u8,
+}
+
 /// The same frames in C and by all ports together, step by step.
-fn together(name: &str) {
+fn together(name: &str, goes: Option<Goes>) {
     let Some((s, count)) = began(name) else { return };
     let ports: Rc<Vec<_>> = Rc::new(oracle::recomp::FUNCTIONS.iter().map(|(name, _)| game::PORTED.iter().find(|p| p.name == *name).map(|p| p.func)).collect());
     let machine = Machine::new();
@@ -276,20 +286,41 @@ fn together(name: &str) {
     let ran = Rc::new(Cell::new([0usize; 2]));
     let which_ran = Rc::new(RefCell::new(vec![false; ports.len()]));
     // (From the menus far enough to begin a race: func_8005CBD8 has a register that only shows there.)
-    let many = frames(if name.starts_with("race") && name != "race_finish" { 20 } else { 400 });
+    let many = frames(match goes {
+        Some(_) => 160,
+        None if name.starts_with("race") && name != "race_finish" => 20,
+        None => 400,
+    });
+    // (The menu itself: what func_8004A880 is given.)
+    let menu = Rc::new(Cell::new(0u64));
+    let frame_of_menu = oracle::recomp::FUNCTIONS.iter().position(|f| f.0 == "func_8004A880").unwrap();
     play(
         many,
         |k, step, arg| {
             let (c, rust) = &mut *states.borrow_mut();
+            if let Some(Goes { page, cup }) = goes.filter(|_| k == 10 && step == "func_80008548") {
+                assert_ne!(menu.get(), 0, "{name}: no menu");
+                for (s, f) in [(&mut *c, oracle::recomp::by_name("func_800469B4").unwrap()), (&mut *rust, game::PORTED.iter().find(|p| p.name == "func_800469B4").unwrap().func)] {
+                    s.rdram.mem().write_u8(menu.get() as u32 + 0x6C, cup);
+                    (s.ctx.gpr[SP], s.ctx.gpr[A0], s.ctx.gpr[A1]) = (LOOP_SP as i32 as i64 as u64, menu.get(), u64::from(page));
+                    s.run(f);
+                }
+                let diffs = diff_states(c, rust);
+                assert!(diffs.is_empty(), "{name}, to page {page}: {}", diffs.iter().take(12).map(|d| format!("\n  {d}")).collect::<String>());
+            }
             machine.devices.borrow_mut().pad_says(pad(name, k));
             for s in [&mut *c, &mut *rust] {
                 (s.ctx.gpr[SP], s.ctx.gpr[A0]) = (LOOP_SP as i32 as i64 as u64, arg);
             }
             let f = oracle::recomp::by_name(step).unwrap();
             c.run(f);
-            let (ports, ran, which_ran) = (Rc::clone(&ports), Rc::clone(&ran), Rc::clone(&which_ran));
+            let (ports, ran, which_ran, menu) = (Rc::clone(&ports), Rc::clone(&ran), Rc::clone(&which_ran), Rc::clone(&menu));
             let hook = move |which: usize, rdram: *mut u8, ctx: *mut RecompContext| {
                 which_ran.borrow_mut()[which] = true;
+                if which == frame_of_menu {
+                    // SAFETY: the call's own context.
+                    menu.set(unsafe { (*ctx).gpr[A0] });
+                }
                 let [port, original] = ran.get();
                 ran.set(if ports[which].is_some() { [port + 1, original] } else { [port, original + 1] });
                 // SAFETY: the call as it was.
@@ -309,8 +340,8 @@ fn together(name: &str) {
     );
     let [port, original] = ran.get();
     let which: Vec<_> = oracle::recomp::FUNCTIONS.iter().zip(&*which_ran.borrow()).filter(|(_, ran)| **ran).map(|(f, _)| f.0).collect();
-    println!("{name}: {many} frames the same; {port} calls of {} ports, {original} of C", which.len());
-    listed(&format!("{name}.together"), &which);
+    println!("{name}{}: {many} frames the same; {port} calls of {} ports, {original} of C", goes.map_or(String::new(), |g| format!(", page {} ({})", g.page, g.cup)), which.len());
+    listed(&goes.map_or(format!("{name}.together"), |g| format!("{name}.page{}.{}.together", g.page, g.cup)), &which);
 }
 
 macro_rules! moments {
@@ -322,7 +353,7 @@ macro_rules! moments {
 
         #[test]
         fn $frames() {
-            together(stringify!($name));
+            together(stringify!($name), None);
         }
     )*};
 }
@@ -336,3 +367,33 @@ moments!(
     race_boost calls_race_boost frames_race_boost,
     race_finish calls_race_finish frames_race_finish
 );
+
+/// From the choice of a pod to each page of the menus in turn. `SNAPSHOT_PAGE` for one of them alone.
+fn pages(these: std::ops::Range<u32>) {
+    let only = std::env::var("SNAPSHOT_PAGE").ok().map(|n| n.parse::<u32>().unwrap());
+    for page in these.filter(|&p| only.is_none_or(|n| n == p)) {
+        for cup in [0, 1] {
+            together("menu_pod_select", Some(Goes { page, cup }));
+        }
+    }
+}
+
+#[test]
+fn frames_pages_0() {
+    pages(0..5);
+}
+
+#[test]
+fn frames_pages_5() {
+    pages(5..10);
+}
+
+#[test]
+fn frames_pages_10() {
+    pages(10..15);
+}
+
+#[test]
+fn frames_pages_15() {
+    pages(15..20);
+}
