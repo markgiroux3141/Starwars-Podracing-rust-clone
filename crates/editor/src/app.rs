@@ -1,6 +1,7 @@
 //! The window.
 
 mod mine;
+mod things;
 
 use std::collections::HashMap;
 use std::process::{Child, Command};
@@ -25,8 +26,9 @@ use editor::scene::{Scene, What};
 /// The chosen things on their way: always counted from how they were when they were chosen, so that nothing is lost to rounding.
 struct Moving {
     base: State,
-    /// Of a track of one's own.
+    /// Of a track of one's own; and where its scenery stands.
     recipe: Option<Recipe>,
+    feet: Vec<V3>,
     by: Move,
 }
 
@@ -64,6 +66,9 @@ pub struct App {
     /// The part of the track that a texture is being chosen for, and whether from all tracks.
     role: Option<Role>,
     all_coats: bool,
+    /// Scenery to choose from, and the little pictures of it.
+    store: Option<things::Store>,
+    small_things: HashMap<(usize, usize), TextureHandle>,
     /// Asked whether a track may take the place of a changed original (and then be raced); the answer was yes.
     asked: Option<bool>,
     sure: bool,
@@ -139,6 +144,8 @@ impl App {
             shelf: Shelf::default(),
             role: None,
             all_coats: false,
+            store: None,
+            small_things: HashMap::new(),
             asked: None,
             sure: false,
             camera: Camera { place: [0.0; 3], turn: 0.0, tilt: 0.0, wide: 0.8 },
@@ -179,6 +186,7 @@ impl App {
                 self.doc = d;
                 self.own = None;
                 self.role = None;
+                self.store = None;
                 self.chosen.clear();
                 self.gallery = None;
                 self.changed();
@@ -218,6 +226,7 @@ impl App {
             What::Piece(id) => scene.number(id).is_some(),
             What::Point(k) => k < points,
             What::Trigger(id) => triggers.iter().any(|t| t.0 == id),
+            What::Thing(k) => self.own.as_ref().is_some_and(|o| k < o.doc.now.things.len()),
         });
         self.much = self.count();
     }
@@ -254,6 +263,7 @@ impl App {
             What::Piece(id) => self.scene.bounds_of(track, id).map_or(vec![], |b| vec![b.0, b.1]),
             What::Point(k) => self.own_place(k).or(self.doc.now.spline.points.get(k).map(|p| p.position)).into_iter().collect(),
             What::Trigger(id) => track.trigger(id).map(|t| t.place).into_iter().collect(),
+            What::Thing(k) => self.own.as_ref().and_then(|o| o.baked.feet.get(k).copied()).into_iter().collect(),
         }))
     }
 
@@ -262,7 +272,7 @@ impl App {
         if self.moving.is_none() {
             let (low, high) = self.around()?;
             let about = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, low[2]];
-            self.moving = Some(Moving { base: self.doc.now.clone(), recipe: self.own.as_ref().map(|o| o.doc.now.clone()), by: Move::about(about) });
+            self.moving = Some(Moving { base: self.doc.now.clone(), recipe: self.own.as_ref().map(|o| o.doc.now.clone()), feet: self.own.as_ref().map_or(vec![], |o| o.baked.feet.clone()), by: Move::about(about) });
         }
         self.moving.as_ref().map(|m| m.by)
     }
@@ -274,8 +284,21 @@ impl App {
         }
         if let Some(mut recipe) = moving.recipe.clone() {
             for w in &self.chosen {
-                if let Some(p) = if let What::Point(k) = *w { recipe.point_mut(k) } else { None } {
-                    p.at = by.place(p.at);
+                match *w {
+                    What::Point(k) => {
+                        if let Some(p) = recipe.point_mut(k) {
+                            p.at = by.place(p.at);
+                        }
+                    }
+                    What::Thing(k) => {
+                        if let (Some(t), Some(&foot)) = (recipe.things.get_mut(k), moving.feet.get(k)) {
+                            let to = by.place(foot);
+                            // (Moved level it stays on the ground, whatever that does.)
+                            (t.at, t.up) = ([to[0], to[1]], t.up + to[2] - foot[2]);
+                            (t.turn, t.size) = ((t.turn + by.turn.to_degrees()).rem_euclid(360.0), t.size * by.size);
+                        }
+                    }
+                    _ => {}
                 }
             }
             moving.by = by;
@@ -299,7 +322,7 @@ impl App {
 
     fn copy(&mut self) {
         if self.own.is_some() {
-            return self.own_insert();
+            return if self.chosen_things().is_empty() { self.own_insert() } else { self.own_copy() };
         }
         // To the side, as seen from here, so that both are seen.
         let [right, ..] = self.camera.axes();
@@ -821,7 +844,7 @@ impl App {
         let place = match what {
             What::Point(k) => self.scene.points[k],
             What::Trigger(id) => self.doc.now.track.trigger(id)?.place,
-            What::Piece(_) => {
+            What::Piece(_) | What::Thing(_) => {
                 let way = self.way(p, rect);
                 add(self.camera.place, times(way, c.far(x, y)? / dot(way, self.camera.axes()[2])))
             }
@@ -1010,6 +1033,7 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| self.view(ui));
         self.gallery(&ctx);
         self.own_gallery(&ctx);
+        self.own_store(&ctx);
         // A thing let go, a number typed to its end: one step is over.
         if !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() {
             self.settle();
@@ -1205,6 +1229,63 @@ mod tests {
         desk.app.leaving = Some(Leaving::To(3));
         desk.picture(vec![]);
         assert!(desk.app.doc.place == 0 && desk.app.leaving.is_some() && desk.app.doc.unsaved());
+    }
+
+    /// Scenery: chosen from what there is, dragged, set, copied, deleted; each one step to undo.
+    #[test]
+    fn scenery_by_hand() {
+        let Some(mut desk) = Desk::new("window-things") else { return };
+        desk.app.new_track();
+        let own = |d: &Desk| d.app.own.as_ref().unwrap().doc.now.clone();
+        let first = own(&desk);
+        desk.app.open_store();
+        (0..3).for_each(|_| desk.picture(vec![]));
+        assert!(desk.app.small_things.len() > 10, "nothing to choose from is shown");
+        // (The first of the little pictures: a click on it.)
+        let window = desk.ctx.memory(|m| m.area_rect(egui::Id::new("store"))).unwrap();
+        let mut y = 60.0;
+        while own(&desk).things.is_empty() && y < 200.0 {
+            desk.click(window.min + vec2(50.0, y));
+            y += 20.0;
+        }
+        assert_eq!((own(&desk).things.len(), &desk.app.chosen[..]), (1, &[What::Thing(0)][..]));
+        desk.app.store = None;
+        (0..3).for_each(|_| desk.picture(vec![]));
+        assert_eq!(desk.app.own.as_ref().unwrap().doc.undoable(), Some("new scenery"));
+
+        // (One that is large enough to be hit with the mouse from up here.)
+        let elsewhere = |d: &mut Desk, at: V3| {
+            d.app.camera = Camera::above((sub(at, [500.0; 3]), add(at, [500.0; 3])));
+            d.app.canvas = None;
+            d.picture(vec![]);
+        };
+        let foot = desk.app.around().unwrap().0;
+        elsewhere(&mut desk, add(foot, [0.0, 700.0, 0.0]));
+        let p = desk.app.shelf.props(&desk.app.game, 0).unwrap().iter().find(|p| (300.0..600.0).contains(&p.wide())).unwrap().clone();
+        desk.app.own_put(&p);
+        desk.picture(vec![]);
+        let before = own(&desk);
+        assert_eq!(before.things.len(), 2);
+        desk.app.choose(vec![]);
+        desk.picture(vec![]);
+        let (at, piece) = desk.find(|w| desk.app.meant(w) == Some(What::Thing(1)));
+        desk.click(at);
+        assert_eq!((&desk.app.chosen[..], desk.app.meant(piece)), (&[What::Thing(1)][..], Some(What::Thing(1))));
+        desk.drag(at, vec2(-60.0, 20.0));
+        let now = own(&desk);
+        let gone = [now.things[1].at[0] - before.things[1].at[0], now.things[1].at[1] - before.things[1].at[1]];
+        assert!(gone[0].hypot(gone[1]) > 50.0 && now.things[1].up == before.things[1].up && now.things[0] == before.things[0], "{gone:?}");
+        assert_eq!(now.points, first.points);
+
+        desk.key(Key::D, Modifiers::COMMAND);
+        assert_eq!((own(&desk).things.len(), &desk.app.chosen[..]), (3, &[What::Thing(2)][..]));
+        desk.key(Key::Delete, Modifiers::NONE);
+        assert_eq!(own(&desk), now);
+        for _ in 0..5 {
+            desk.key(Key::Z, Modifiers::COMMAND);
+        }
+        assert_eq!(own(&desk), first);
+        assert!(!desk.app.unsaved() || desk.app.own.as_ref().unwrap().doc.undoable().is_none());
     }
 
     /// A side road: made, one of its points dragged, a point more in it, and gone again.

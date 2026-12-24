@@ -21,6 +21,8 @@ pub enum What {
     Point(usize),
     /// A trigger.
     Trigger(Id),
+    /// Scenery of a track of one's own, by its number there.
+    Thing(usize),
 }
 
 /// A mesh at one of the places it has in the track.
@@ -304,7 +306,7 @@ impl Scene {
 }
 
 /// The outline of something from above: the corners of the shape a string around it would have, one after the other to the left.
-fn footprint(corners: &[V3]) -> Vec<[f32; 2]> {
+pub(crate) fn footprint(corners: &[V3]) -> Vec<[f32; 2]> {
     let mut p: Vec<[f32; 2]> = corners.iter().map(|c| [c[0], c[1]]).collect();
     p.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     p.dedup();

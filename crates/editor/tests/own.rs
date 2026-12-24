@@ -8,7 +8,7 @@ use editor::bake::{bake, weight, Baked, Shelf, ROOM};
 use editor::game::Game;
 use editor::maths::{add, cross, dot, sub, times, unit, V3};
 use editor::own::{self, Own, Saved};
-use editor::recipe::{Recipe, Stretch, ABOVE};
+use editor::recipe::{Recipe, Source, Stretch, Thing, ABOVE};
 use editor::scene::{along, Scene};
 
 fn root() -> PathBuf {
@@ -370,4 +370,106 @@ fn a_side_road_that_never_leaves() {
         r.point_mut(q + i).unwrap().at = r.points[4 + i].at;
     }
     assert!(bake(&r, &game, &mut shelf).unwrap().problems.iter().any(|p| p.at == Some(q)), "it never leaves the round, and nobody says so");
+}
+
+/// The first solid thing of a track that is about so wide (those come first that have a body), put here.
+fn some(shelf: &mut Shelf, game: &Game, track: usize, wide: f32, at: [f32; 2]) -> Thing {
+    let all = shelf.props(game, track).unwrap();
+    let p = all.iter().find(|p| p.solid() && (p.wide() / wide - 1.0).abs() < 0.35).unwrap();
+    Thing { source: p.source.clone(), at, up: 0.0, turn: 0.0, size: 1.0, solid: true }
+}
+
+/// Of all places of a thing's pieces the box around them.
+fn around(b: &Baked, k: usize) -> (V3, V3) {
+    let places = b.things.iter().filter(|t| *t.1 == k).flat_map(|t| {
+        let m = b.track.mesh(*t.0).unwrap();
+        m.points.iter().flatten().copied().chain(m.seen.iter().flat_map(|s| s.vertices.iter().map(|v| v.place))).map(|p| p.map(f32::from)).collect::<Vec<_>>()
+    });
+    editor::maths::bounds(places).unwrap()
+}
+
+/// Every thing of every track can be put down, and is as large as there; what is kept of it finds it again.
+#[test]
+fn all_there_is_to_put_down() {
+    let Some(game) = game("things") else { return };
+    let mut shelf = Shelf::default();
+    let (mut n, mut faces) = (0, 0);
+    for track in 0..game.places.len() {
+        let all = shelf.props(&game, track).unwrap();
+        assert!(all.iter().filter(|p| p.wide() <= editor::scenery::LARGE).count() > 20, "track {track}");
+        for part in all.chunks(40) {
+            let mut r = round(&game, &mut shelf, 0);
+            r.things = part.iter().map(|p| Thing { source: p.source.clone(), at: [0.0, -4000.0], up: 0.0, turn: 0.0, size: 1.0, solid: true }).collect();
+            let r = Recipe::of(&r.text()).unwrap();
+            let b = bake(&r, &game, &mut shelf).unwrap();
+            assert!(!b.problems.iter().any(|p| p.text.contains("nothing like that")), "track {track}: {:?}", b.problems);
+            for (k, p) in part.iter().enumerate() {
+                let (low, high) = around(&b, k);
+                assert!((0..3).all(|j| (high[j] - low[j] - (p.high[j] - p.low[j])).abs() <= 1.0), "track {track}, {:?}: {low:?} {high:?}", p.source);
+                assert!((low[2] - b.feet[k][2]).abs() <= 1.0);
+            }
+            n += part.len();
+            faces += part.iter().map(|p| p.faces).sum::<usize>();
+        }
+    }
+    println!("{n} things with {faces} faces");
+    assert!(n > 3000);
+}
+
+/// Things stand on the ground: on the land, on the road, across the road; turned, larger, higher; and when the road is changed.
+#[test]
+fn things_stand_on_the_ground() {
+    let Some(game) = game("stand") else { return };
+    let mut shelf = Shelf::default();
+    let mut r = round(&game, &mut shelf, 0);
+    let on_road = r.points[7].at;
+    r.things = vec![
+        some(&mut shelf, &game, 0, 150.0, [1000.0, 800.0]),
+        some(&mut shelf, &game, 9, 60.0, [on_road[0], on_road[1]]),
+        some(&mut shelf, &game, 5, 400.0, [on_road[0], on_road[1]]),
+    ];
+    r.things[0].turn = 30.0;
+    r.things[0].size = 1.5;
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    let ground = |r: &Recipe, at: [f32; 2]| {
+        let b = bake(&Recipe { things: vec![], ..r.clone() }, &game, &mut Shelf::default()).unwrap();
+        scene(&game, &b).under([at[0], at[1], 3000.0], &[]).unwrap().1
+    };
+    // On the land: no part of its foot hangs in the air, and somewhere it only just touches.
+    let low = around(&b, 0).0[2];
+    let bare = scene(&game, &bake(&Recipe { things: vec![], ..r.clone() }, &game, &mut shelf).unwrap());
+    let foot: Vec<V3> = b.things.iter().filter(|t| *t.1 == 0).flat_map(|t| b.track.mesh(*t.0).unwrap().seen.iter().flat_map(|s| s.vertices.iter().map(|v| v.place.map(f32::from))).collect::<Vec<_>>()).filter(|p| p[2] < low + 6.0).collect();
+    let deep: Vec<f32> = foot.iter().map(|p| bare.under([p[0], p[1], 3000.0], &[]).unwrap().1 - p[2]).collect();
+    assert!(!deep.is_empty() && deep.iter().all(|&d| d > -1.6) && deep.iter().any(|&d| d < 1.6), "{deep:?}");
+    assert!((around(&b, 1).0[2] - on_road[2]).abs() < 4.0, "the small one isn't on the road");
+    let land = ground(&r, [around(&b, 2).0[0] + 40.0, on_road[1]]);
+    assert!(around(&b, 2).0[2] < on_road[2] - 20.0 && (around(&b, 2).0[2] - land).abs() < 60.0, "the wide one hangs beside the road");
+    assert!(b.problems.iter().any(|p| p.thing == Some(1)) && !b.problems.iter().any(|p| p.thing == Some(0) || p.stops), "{:?}", b.problems);
+
+    // A thing that nothing ran into there is solid here if it is to be: where it is seen.
+    let soft = shelf.props(&game, 5).unwrap().iter().find(|p| !p.solid() && p.faces > 10).unwrap().clone();
+    let t = Thing { source: soft.source.clone(), solid: true, ..r.things[0].clone() };
+    let made = bake(&Recipe { things: vec![t], ..r.clone() }, &game, &mut shelf).unwrap();
+    let solid: usize = made.things.keys().map(|&m| editor::scene::solid_triangles(made.track.mesh(m).unwrap()).len()).sum();
+    assert_eq!(solid, soft.faces);
+
+    // The road goes up: what stands on it goes too. One so far up more.
+    r.points[7].at[2] += 40.0;
+    r.things[1].up = 25.0;
+    let up = bake(&r, &game, &mut shelf).unwrap();
+    assert!((up.feet[1][2] - b.feet[1][2] - 65.0).abs() < 1.0);
+
+    // Not solid: seen all the same, and in nobody's way.
+    r.things.iter_mut().for_each(|t| t.solid = false);
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    assert!(b.problems.is_empty() && b.things.keys().all(|&m| b.track.mesh(m).is_some_and(|m| m.points.is_none() && m.seen.is_some())));
+
+    // Of two the same the second needs no more textures, and what isn't there any more is said and left out.
+    let one = bake(&Recipe { things: vec![r.things[0].clone()], ..r.clone() }, &game, &mut shelf).unwrap();
+    let two = bake(&Recipe { things: vec![r.things[0].clone(); 2], ..r.clone() }, &game, &mut shelf).unwrap();
+    let materials = |b: &Baked| b.track.items.iter().filter(|i| matches!(***i, assets::track::Item::Material(_))).count();
+    assert_eq!(materials(&one), materials(&two));
+    r.things[0].source = Source::Original { track: 0, middle: [9000.0; 3], size: [77.0; 3] };
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    assert!(b.problems.iter().any(|p| p.thing == Some(0) && !p.stops) && !b.things.values().any(|&k| k == 0));
 }

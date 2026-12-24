@@ -315,6 +315,16 @@ fn fill(f: &Flat, rgb: &mut [[u8; 3]], near: &mut [f32], what: &mut [u32], width
 }
 
 impl Canvas {
+    /// For each dot, whether nothing is there.
+    pub fn nothing(&self) -> impl Iterator<Item = bool> + '_ {
+        self.near.iter().map(|&n| n == 0.0)
+    }
+
+    /// Another colour where nothing is.
+    pub fn behind(&mut self, colour: [u8; 3]) {
+        self.rgb.iter_mut().zip(&self.near).filter(|d| *d.1 == 0.0).for_each(|d| *d.0 = colour);
+    }
+
     /// What is at a dot.
     pub fn at(&self, s: &Scene, x: usize, y: usize) -> Option<What> {
         match *self.what.get(y * self.width + x).filter(|_| x < self.width)? {

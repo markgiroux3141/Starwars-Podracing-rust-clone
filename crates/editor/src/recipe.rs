@@ -56,6 +56,30 @@ pub struct Stretch {
     pub of: usize,
 }
 
+/// Where a piece of scenery comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// Something of an original track: the middle of the box around it there, and how large that is.
+    Original { track: usize, middle: V3, size: V3 },
+    /// A model of one's own, a file in `custom/scenery`.
+    File(String),
+}
+
+/// Something beside the road (or on it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thing {
+    pub source: Source,
+    /// The middle of its foot, on the map. It stands on the ground that is there.
+    pub at: [f32; 2],
+    /// So far above the ground; below 0: in it.
+    pub up: f32,
+    /// To the left, in degrees.
+    pub turn: f32,
+    pub size: f32,
+    /// Pods run into it.
+    pub solid: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recipe {
     pub name: String,
@@ -71,6 +95,7 @@ pub struct Recipe {
     pub points: Vec<Knot>,
     /// Their points have the numbers after those of the round, one side road after the other.
     pub sides: Vec<Side>,
+    pub things: Vec<Thing>,
 }
 
 /// The kinds of ground a stretch can have. (The others need more than ground: a flight, a fall, a place for the snow.)
@@ -102,7 +127,7 @@ impl Recipe {
             ([70.0, -740.0, 0.0], 220.0, 4.0),
         ];
         let points = ROUND.map(|(at, width, lean)| Knot { at, width, lean, walls: [36.0; 2], ground: 0 }).to_vec();
-        Recipe { name: name.into(), place, sky, coats: usual.map(|texture| Named { track: sky, texture, size: 1.0 }), hills: 160.0, points, sides: vec![] }
+        Recipe { name: name.into(), place, sky, coats: usual.map(|texture| Named { track: sky, texture, size: 1.0 }), hills: 160.0, points, sides: vec![], things: vec![] }
     }
 
     fn step(&self, k: usize, by: isize) -> usize {
@@ -415,6 +440,18 @@ impl Recipe {
             }
             t += "  ]";
         }
+        if !self.things.is_empty() {
+            t += ",\n  \"scenery\": [\n";
+            for (k, s) in self.things.iter().enumerate() {
+                let end = if k + 1 < self.things.len() { "," } else { "" };
+                let source = match &s.source {
+                    Source::Original { track, middle, size } => format!("\"track\": {track}, \"there\": {middle:?}, \"large\": {size:?}"),
+                    Source::File(name) => format!("\"file\": {}", Value::from(name.as_str())),
+                };
+                writeln!(t, "    {{{source}, \"at\": {:?}, \"up\": {:?}, \"turn\": {:?}, \"size\": {:?}, \"solid\": {}}}{end}", s.at, s.up, s.turn, s.size, s.solid).unwrap();
+            }
+            t += "  ]";
+        }
         t + "\n}\n"
     }
 
@@ -454,7 +491,16 @@ impl Recipe {
         let name = v["name"].as_str().ok_or("it has no name")?.to_string();
         let side = |s: &Value| Ok(Side { from: whole(s, "from")? as usize, to: whole(s, "to")? as usize, ground: ground(s)?, points: row_of(s)? });
         let sides = v["side_roads"].as_array().into_iter().flatten().enumerate().map(|(k, s)| side(s).map_err(|e: String| format!("side road {k}: {e}"))).collect::<Outcome<Vec<_>>>()?;
-        let r = Recipe { name, place: whole(&v, "place")? as usize, sky: whole(&v, "sky")? as usize, coats, hills: number(&v, "hills")?, points, sides };
+        let thing = |s: &Value| {
+            let source = match s["file"].as_str() {
+                Some(name) => Source::File(name.into()),
+                None => Source::Original { track: whole(s, "track")? as usize, middle: row(s, "there")?, size: row(s, "large")? },
+            };
+            let solid = s["solid"].as_bool().ok_or("\"solid\" is neither true nor false")?;
+            Ok(Thing { source, at: row(s, "at")?, up: number(s, "up")?, turn: number(s, "turn")?, size: number(s, "size")?, solid })
+        };
+        let things = v["scenery"].as_array().into_iter().flatten().enumerate().map(|(k, s)| thing(s).map_err(|e: String| format!("scenery {k}: {e}"))).collect::<Outcome<Vec<_>>>()?;
+        let r = Recipe { name, place: whole(&v, "place")? as usize, sky: whole(&v, "sky")? as usize, coats, hills: number(&v, "hills")?, points, sides, things };
         r.check()?;
         Ok(r)
     }
@@ -474,6 +520,8 @@ mod tests {
         let mut r = Recipe::new("A \"round\"", 0, 3, [1, 2, 3, 4]);
         r.points[2].ground = 1 << 2 | 1 << 5;
         r.points[3].at = [0.1, -1.0e-7, 12345.678];
+        let rock = Thing { source: Source::Original { track: 3, middle: [1.5, 2.0, -3.0], size: [40.0, 50.0, 60.0] }, at: [100.0, -20.5], up: -4.0, turn: 90.0, size: 1.25, solid: true };
+        r.things = vec![rock.clone(), Thing { source: Source::File("my \"rock\".glb".into()), solid: false, ..rock }];
         assert_eq!(Recipe::of(&r.text()).unwrap(), r);
         assert!(Recipe::of(&r.text().replace("\"Fast\"", "\"Vast\"")).unwrap_err().contains("point 2"));
         assert!(Recipe::of("{}").is_err());

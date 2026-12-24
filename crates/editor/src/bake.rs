@@ -10,7 +10,7 @@
 //! The road is cut into pieces no longer than a stretch: at the start of a race the game notes for each piece of ground which part of
 //! the path runs over it, and finds a pod's place on the way by the piece below it (`func_8007F098`, `func_800807E0`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use assets::track::{Anim, Draw, Faces, Id, Item, Layout, Material, Mesh, Node, Seen, Shape, Surface, Texture, Track, Values, Vertex};
@@ -20,14 +20,17 @@ use crate::change::Look;
 use crate::coats::{Coat, Coats, Role, ROLES};
 use crate::game::Game;
 use crate::maths::{add, cross, dot, length, sub, times, unit, V3};
-use crate::recipe::{Knot, Outcome, Recipe, Stretch, ABOVE, BENT};
-use crate::scene::along;
+use crate::recipe::{Knot, Outcome, Recipe, Source, Stretch, ABOVE, BENT};
+use crate::scene::{along, solid_triangles};
+use crate::scenery::{self, Prop, Shared};
 
 /// Something that isn't right yet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Problem {
     /// The point it is about (the stretch from there on).
     pub at: Option<usize>,
+    /// Or the piece of scenery.
+    pub thing: Option<usize>,
     pub text: String,
     /// The game couldn't take it: no race with it.
     pub stops: bool,
@@ -49,6 +52,9 @@ pub struct Baked {
     pub flight: Spline,
     /// The stretch each piece of the road, its walls and banks belongs to.
     pub stretch: HashMap<Id, usize>,
+    /// The scenery each of its pieces belongs to, and where each stands: the middle of its foot.
+    pub things: HashMap<Id, usize>,
+    pub feet: Vec<V3>,
     pub problems: Vec<Problem>,
     pub gauges: Vec<Gauge>,
     /// How long a lap is.
@@ -421,7 +427,7 @@ impl Roads {
                 if up < 90.0 && !said.contains(&high.stretch) {
                     said.push(high.stretch);
                     let text = if up > BELOW { format!("It goes over another stretch, but only {up:.0} above it: a pod needs 90.") } else { "It runs into another stretch.".into() };
-                    problems.push(Problem { at: Some(high.stretch), text, stops: false });
+                    problems.push(Problem { at: Some(high.stretch), thing: None, text, stops: false });
                 }
             }
         }
@@ -434,7 +440,7 @@ impl Roads {
         for w in 1..self.ways.len() {
             let mut rows = self.ways[w].clone();
             if rows.all(|i| self.rows[i].joined) {
-                problems.push(Problem { at: Some(self.rows[self.ways[w].start].stretch), text: "This side road never gets away from the round: pull its points farther out.".into(), stops: false });
+                problems.push(Problem { at: Some(self.rows[self.ways[w].start].stretch), thing: None, text: "This side road never gets away from the round: pull its points farther out.".into(), stops: false });
             }
         }
     }
@@ -688,29 +694,31 @@ fn seen(corners: &[[Vertex; 3]]) -> Seen {
 
 /// A part of another track, with all it needs, put into this one.
 pub fn graft(from: &Track, id: Id, to: &mut Track) -> Id {
-    fn part(from: &Track, id: Id, to: &mut Track, made: &mut HashMap<Id, Id>) -> Id {
-        if let Some(&there) = made.get(&id) {
-            return there;
-        }
-        let mut item = from.item(id).clone();
-        let mut other = |id: Option<Id>| id.map(|id| part(from, id, to, made));
-        match &mut item {
-            Item::Node(n) => n.children.iter_mut().for_each(|c| *c = other(*c)),
-            Item::Mesh(m) => {
-                (m.material, m.surface) = (other(m.material), other(m.surface));
-                m.other = None;
-            }
-            Item::Material(m) => (m.texture, m.drawing) = (other(m.texture), other(m.drawing)),
-            Item::Texture(t) => t.tiles = t.tiles.map(other),
-            // (What a trigger moves stays behind.)
-            Item::Surface(s) => s.trigger = None,
-            Item::Tile(_) | Item::Drawing(_) | Item::Trigger(_) | Item::Anim(_) | Item::Raw(_) => {}
-        }
-        let new = to.add(item);
-        made.insert(id, new);
-        new
+    copied_part(from, id, to, &mut Shared::new())
+}
+
+/// The same for several parts that may have something in common: that is put in once.
+pub(crate) fn copied_part(from: &Track, id: Id, to: &mut Track, made: &mut Shared) -> Id {
+    if let Some(&there) = made.get(&(std::ptr::from_ref(from), id)) {
+        return there;
     }
-    part(from, id, to, &mut HashMap::new())
+    let mut item = from.item(id).clone();
+    let mut other = |id: Option<Id>| id.map(|id| copied_part(from, id, to, made));
+    match &mut item {
+        Item::Node(n) => n.children.iter_mut().for_each(|c| *c = other(*c)),
+        Item::Mesh(m) => {
+            (m.material, m.surface) = (other(m.material), other(m.surface));
+            m.other = None;
+        }
+        Item::Material(m) => (m.texture, m.drawing) = (other(m.texture), other(m.drawing)),
+        Item::Texture(t) => t.tiles = t.tiles.map(other),
+        // (What a trigger moves stays behind.)
+        Item::Surface(s) => s.trigger = None,
+        Item::Tile(_) | Item::Drawing(_) | Item::Trigger(_) | Item::Anim(_) | Item::Raw(_) => {}
+    }
+    let new = to.add(item);
+    made.insert((std::ptr::from_ref(from), id), new);
+    new
 }
 
 /// How the view comes down to the start before a race: ten places, as the originals have, seen from the first point ahead and to the
@@ -768,6 +776,7 @@ pub type Choice = (usize, Look);
 pub struct Shelf {
     coats: HashMap<usize, Arc<Coats>>,
     skies: HashMap<usize, Arc<Track>>,
+    props: HashMap<usize, Arc<Vec<Arc<Prop>>>>,
 }
 
 impl Shelf {
@@ -797,6 +806,24 @@ impl Shelf {
         out.sort_by_key(|c| (c.1.texture.index, c.0));
         out.dedup_by_key(|c| c.1.texture.index);
         out
+    }
+
+    /// The things of an original track.
+    pub fn props(&mut self, game: &Game, track: usize) -> Outcome<Arc<Vec<Arc<Prop>>>> {
+        if let Some(p) = self.props.get(&track) {
+            return Ok(p.clone());
+        }
+        let p = Arc::new(scenery::of_track(game, track)?);
+        self.props.insert(track, p.clone());
+        Ok(p)
+    }
+
+    /// What a track of one's own means by it.
+    pub fn prop(&mut self, game: &Game, source: &Source) -> Outcome<Arc<Prop>> {
+        match source {
+            Source::Original { track, middle, size } => scenery::find(&self.props(game, *track)?, *middle, *size).ok_or_else(|| format!("In {} there is nothing like that.", game.places[*track].first_name)),
+            Source::File(name) => Err(format!("The file {name} can't be read.")),
+        }
     }
 
     fn sky(&mut self, game: &Game, track: usize) -> Outcome<Arc<Track>> {
@@ -838,7 +865,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     // No piece longer than its vertices' numbers go.
     let longest = (cloths[..3].iter().zip(&along)).map(|(c, dot)| (60000.0 / c.st[1] - 2.0 * c.again[1]) * dot).fold(700.0, f32::min);
 
-    let mut stretch = HashMap::new();
+    let (mut stretch, mut paved) = (HashMap::new(), HashSet::new());
     let mut from = 0;
     while from < rows.len() {
         let (k, way) = (rows[from].stretch, rows[from].way);
@@ -901,6 +928,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             vec![span(row, left, row.top(0), 0.0, [0.85, 1.0]), span(row, row.top(1), right, 0.0, [1.0, 0.85]), span(row, below.0, below.1, 0.0, [0.7, 0.7])]
         });
         let made = [(road, Role::Road, grounds[way][rows[from].part]), (walls, Role::Wall, 0), (banks, Role::Bank, 0)].map(|(f, role, ground)| w.mesh(&f, &cloths[role as usize], ground));
+        paved.extend(made[0]);
         let made: Vec<Id> = made.into_iter().flatten().collect();
         stretch.extend(made.iter().map(|&m| (m, k)));
         w.group(&made);
@@ -925,6 +953,33 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
         }
     }
 
+    let (mut things, mut feet) = (HashMap::new(), vec![]);
+    if !r.things.is_empty() {
+        let ground = Ground::of(&w.track, &paved);
+        let mut shared = Shared::new();
+        for (k, t) in r.things.iter().enumerate() {
+            let prop = shelf.prop(game, &t.source);
+            let high = ground.below(t, prop.as_deref().ok());
+            feet.push([t.at[0], t.at[1], high + t.up]);
+            let mut say = |text: String| problems.push(Problem { at: None, thing: Some(k), text, stops: false });
+            let prop = match prop {
+                Ok(p) => p,
+                Err(e) => {
+                    say(e);
+                    continue;
+                }
+            };
+            let made = prop.put(&mut w.track, &prop.moved_to(feet[k], t.turn, t.size), t.solid, &mut shared)?;
+            if in_the_way(&w.track, &made, &roads) {
+                say("It stands in the way: the racers will run into it.".into());
+            }
+            w.faces += prop.faces;
+            w.meshes += made.len();
+            w.group(&made);
+            things.extend(made.iter().map(|&m| (m, k)));
+        }
+    }
+
     let (flight, looked) = flight(&rows[0], &land);
     let target = looked_at(&mut w.track, looked);
     w.root.insert(0, Some(target));
@@ -935,9 +990,84 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     // (The game takes the flight's node by the course: all are the same one here.)
     w.track.heads = vec![Some(root), Some(root), sky, Some(target), Some(target), Some(target)];
 
-    let mut b = Baked { track: w.track, path, flight, stretch, problems, gauges: vec![], lap: round };
+    let mut b = Baked { track: w.track, path, flight, stretch, things, feet, problems, gauges: vec![], lap: round };
     look_over(&mut b, r, &roads, (w.meshes, w.faces));
     Ok(b)
+}
+
+/// The solid ground that was made, for things to stand on.
+struct Ground {
+    /// Each piece's box from above, its faces, and whether it is a road.
+    pieces: Vec<([f32; 6], Vec<[V3; 3]>, bool)>,
+}
+
+impl Ground {
+    fn of(track: &Track, paved: &HashSet<Id>) -> Ground {
+        let mesh = |(k, item): (usize, &Arc<Item>)| {
+            let Item::Mesh(m) = &**item else { return None };
+            let faces: Vec<[V3; 3]> = solid_triangles(m).into_iter().filter(|&[a, b, c]| cross(sub(b, a), sub(c, a))[2] > 0.0).collect();
+            Some((m.bounds, faces, paved.contains(&Id(k as u32))))
+        };
+        Ground { pieces: track.items.iter().enumerate().filter_map(mesh).collect() }
+    }
+
+    /// The highest ground at a place, and whether it is a road.
+    fn at(&self, p: [f32; 2]) -> Option<(f32, bool)> {
+        let mut best: Option<(f32, bool)> = None;
+        for (b, faces, road) in &self.pieces {
+            if (0..2).any(|k| p[k] < b[k] || p[k] > b[k + 3]) {
+                continue;
+            }
+            for [a, b, c] in faces {
+                let part = |a: V3, b: V3| (a[0] - p[0]) * (b[1] - p[1]) - (b[0] - p[0]) * (a[1] - p[1]);
+                let (u, v, w) = (part(*b, *c), part(*c, *a), part(*a, *b));
+                if u < 0.0 || v < 0.0 || w < 0.0 || u + v + w < 1e-3 {
+                    continue;
+                }
+                let z = (u * a[2] + v * b[2] + w * c[2]) / (u + v + w);
+                if best.is_none_or(|b| z > b.0) {
+                    best = Some((z, *road));
+                }
+            }
+        }
+        best
+    }
+
+    /// How high the ground is that a thing stands on: the lowest under its foot, so that none of it hangs in the air. What is on the
+    /// road with half of its foot stands on that.
+    fn below(&self, t: &crate::recipe::Thing, prop: Option<&Prop>) -> f32 {
+        let (s, c) = t.turn.to_radians().sin_cos();
+        let foot = prop.map_or(&[][..], |p| &p.stands).iter().map(|&p| times(p, t.size));
+        let mut all: Vec<(f32, bool)> = foot.filter_map(|[x, y, z]| self.at([t.at[0] + x * c - y * s, t.at[1] + x * s + y * c]).map(|(h, road)| (h - z, road))).collect();
+        if all.is_empty() {
+            all.extend(self.at(t.at));
+        }
+        let on = 2 * all.iter().filter(|h| h.1).count() >= all.len();
+        all.iter().filter(|h| !on || h.1).map(|h| h.0).reduce(f32::min).unwrap_or(0.0)
+    }
+}
+
+/// Whether a pod in the middle of a road would run into one of these pieces.
+fn in_the_way(track: &Track, pieces: &[Id], roads: &Roads) -> bool {
+    let faces: Vec<[V3; 3]> = pieces.iter().filter_map(|&m| track.mesh(m)).flat_map(solid_triangles).collect();
+    let Some((low, high)) = crate::maths::bounds(faces.iter().flatten().copied()) else { return false };
+    (0..roads.rows.len()).any(|i| {
+        let Some(next) = roads.next(i) else { return false };
+        [5.0, 12.0, 20.0].iter().any(|&up| {
+            let [a, b] = [&roads.rows[i], &roads.rows[next]].map(|r| add(r.road[PARTS / 2], [0.0, 0.0, up]));
+            (0..3).all(|k| a[k].min(b[k]) <= high[k] && a[k].max(b[k]) >= low[k]) && faces.iter().any(|f| through(a, b, f))
+        })
+    })
+}
+
+/// Whether the way from one place straight to another goes through a face.
+fn through(from: V3, to: V3, &[a, b, c]: &[V3; 3]) -> bool {
+    let (way, n) = (sub(to, from), cross(sub(b, a), sub(c, a)));
+    let down = dot(way, n);
+    let k = dot(sub(a, from), n) / down;
+    let at = add(from, times(way, k));
+    let inside = |a: V3, b: V3| dot(cross(sub(b, a), sub(at, a)), n) >= 0.0;
+    (0.0..=1.0).contains(&k) && inside(a, b) && inside(b, c) && inside(c, a)
 }
 
 /// How many bytes the game loads for the model: itself, and each texture once.
@@ -964,7 +1094,7 @@ pub fn weight(track: &Track) -> Outcome<usize> {
 /// Problems and gauges.
 fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, (meshes, faces): (usize, usize)) {
     let rows = &roads.rows;
-    let mut say = |at: Option<usize>, stops: bool, text: String| b.problems.push(Problem { at, text, stops });
+    let mut say = |at: Option<usize>, stops: bool, text: String| b.problems.push(Problem { at, thing: None, text, stops });
     let n = r.count();
     let ways = r.ways();
     for k in 0..n {
@@ -1020,7 +1150,7 @@ fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, (meshes, faces): (usize, 
     ];
     for g in &b.gauges {
         if g.used > g.room && g.name != "Faces" {
-            b.problems.push(Problem { at: None, text: format!("{}: {:.0} of {:.0} ({}).", g.name, g.used, g.room, g.what), stops: true });
+            b.problems.push(Problem { at: None, thing: None, text: format!("{}: {:.0} of {:.0} ({}).", g.name, g.used, g.room, g.what), stops: true });
         }
     }
     b.problems.sort_by_key(|p| !p.stops);

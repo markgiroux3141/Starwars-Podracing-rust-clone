@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::bake::{bake, Baked, Shelf};
 use crate::document::{told, write, Document, OldFiles};
 use crate::game::{model_name, spline_name, Game, TRACK_LIST};
-use crate::recipe::{Outcome, Recipe};
+use crate::recipe::{Outcome, Recipe, Source};
 
 const FOLDER: &str = "tracks";
 const FILE: &str = "track.json";
@@ -57,7 +57,7 @@ pub fn list(game: &Game) -> Vec<Entry> {
 fn read(game: &Game, name: &str) -> Outcome<Recipe> {
     let file = folder(game, name).join(FILE);
     let recipe = std::fs::read_to_string(&file).map_err(told(&file)).and_then(|t| Recipe::of(&t).map_err(told(&file)))?;
-    let known = [recipe.place, recipe.sky].iter().chain(recipe.coats.iter().map(|c| &c.track)).all(|&t| t < game.places.len());
+    let known = [recipe.place, recipe.sky].iter().chain(recipe.coats.iter().map(|c| &c.track)).chain(recipe.things.iter().filter_map(|t| if let Source::Original { track, .. } = &t.source { Some(track) } else { None })).all(|&t| t < game.places.len());
     if known { Ok(recipe) } else { Err(format!("{}: there are only {} tracks", file.display(), game.places.len())) }
 }
 

@@ -32,6 +32,7 @@ pub fn title(track: &Track, what: What) -> String {
     match what {
         What::Piece(id) => format!("Piece {}", id.0),
         What::Point(k) => format!("Path point {k}"),
+        What::Thing(k) => format!("Scenery {k}"),
         What::Trigger(id) => track.trigger(id).map_or("Trigger".into(), |t| format!("Trigger, kind {}", t.kind)),
     }
 }
@@ -99,6 +100,7 @@ pub fn facts(track: &Track, spline: &Spline, scene: &Scene, what: What) -> Facts
                 f.push(("Fork", "the way parts here".into()));
             }
         }
+        What::Thing(_) => {}
         What::Trigger(id) => {
             let Some(t) = track.trigger(id) else { return f };
             f.push(("Does", trigger_kind(t.kind).into()));

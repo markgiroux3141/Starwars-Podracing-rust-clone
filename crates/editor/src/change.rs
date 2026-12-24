@@ -40,6 +40,8 @@ impl State {
 
 pub type Outcome<T> = Result<T, String>;
 
+const OF_OWN: &str = "Only a track of one's own has that.";
+
 /// Triggers the game can keep going at once (its pool `"Trig"`).
 pub const TRIGGERS: usize = 30;
 
@@ -63,7 +65,7 @@ impl Move {
     }
 
     /// A direction, turned.
-    fn way(&self, d: V3) -> V3 {
+    pub fn way(&self, d: V3) -> V3 {
         let (s, c) = self.turn.sin_cos();
         [d[0] * c - d[1] * s, d[0] * s + d[1] * c, d[2]]
     }
@@ -128,7 +130,7 @@ fn whole(p: V3) -> Outcome<[i16; 3]> {
 }
 
 /// The mesh's points and vertices put elsewhere; `turned` does the same with directions.
-fn reshape(track: &mut Track, id: Id, place: impl Fn(V3) -> V3, turned: impl Fn(V3) -> V3) -> Outcome<()> {
+pub(crate) fn reshape(track: &mut Track, id: Id, place: impl Fn(V3) -> V3, turned: impl Fn(V3) -> V3) -> Outcome<()> {
     let lit = track.mesh(id).and_then(|m| m.material).and_then(|m| track.material(m)).is_some_and(|m| m.words[0] & 1 != 0);
     let mesh = mesh_mut(track, id)?;
     for p in mesh.points.iter_mut().flatten() {
@@ -179,6 +181,7 @@ pub fn moved(s: &mut State, what: &[What], m: &Move) -> Outcome<()> {
                 p.handles = p.handles.map(|h| m.place(h));
                 p.normal = m.way(p.normal);
             }
+            What::Thing(_) => return Err(OF_OWN.into()),
         }
     }
     fit_groups(&mut s.track, groups)
@@ -227,6 +230,7 @@ pub fn copied(s: &mut State, what: &[What]) -> Outcome<Vec<What>> {
                 out.push(What::Trigger(new));
             }
             What::Point(_) => return Err("Points of the path can only be moved.".into()),
+            What::Thing(_) => return Err(OF_OWN.into()),
         }
     }
     Ok(out)
@@ -246,6 +250,7 @@ pub fn deleted(s: &mut State, what: &[What]) -> Outcome<()> {
                 unlink(&mut s.track, id)?;
             }
             What::Point(_) => return Err("Points of the path can only be moved.".into()),
+            What::Thing(_) => return Err(OF_OWN.into()),
         }
     }
     fit_groups(&mut s.track, groups)

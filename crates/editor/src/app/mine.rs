@@ -28,7 +28,7 @@ impl App {
     /// Of a track of one's own the road stands for its points, and the land for nothing.
     pub(super) fn meant(&self, w: What) -> Option<What> {
         match (&self.own, w) {
-            (Some(own), What::Piece(id)) => own.baked.stretch.get(&id).map(|&k| What::Point(k)),
+            (Some(own), What::Piece(id)) => own.baked.stretch.get(&id).map(|&k| What::Point(k)).or(own.baked.things.get(&id).map(|&k| What::Thing(k))),
             _ => Some(w),
         }
     }
@@ -38,6 +38,7 @@ impl App {
         let mut all = self.chosen.clone();
         if let Some(own) = &self.own {
             all.extend(own.baked.stretch.iter().filter(|s| self.chosen.contains(&What::Point(*s.1))).map(|s| What::Piece(*s.0)));
+            all.extend(own.baked.things.iter().filter(|s| self.chosen.contains(&What::Thing(*s.1))).map(|s| What::Piece(*s.0)));
         }
         all
     }
@@ -66,6 +67,7 @@ impl App {
     fn put_up(&mut self, o: Own) {
         self.own = Some(o);
         self.gallery = None;
+        self.store = None;
         self.chosen.clear();
         self.show_own();
         self.from_above();
@@ -229,16 +231,23 @@ impl App {
         let mut now = was.clone();
         let mut name = "track";
         self.own_problems(ui);
-        let points = self.points();
-        if points.is_empty() {
-            ui.label("Click on a point or on the road to change it.");
-        } else {
+        let (points, things) = (self.points(), self.chosen_things());
+        if !things.is_empty() {
+            self.own_things(ui, &things, &mut now, &mut name);
+        } else if !points.is_empty() {
             self.own_points(ui, &points, &mut now, &mut name);
+        } else {
+            ui.label("Click on a point, on the road or on scenery to change it.");
+        }
+        ui.separator();
+        if ui.button("+ Scenery ...").on_hover_text("Rocks, buildings, signs and more from the 25 original tracks").clicked() {
+            self.open_store();
         }
         ui.separator();
         ui.heading("The whole track");
         self.own_whole(ui, &mut now, &mut name);
-        if now != was {
+        // (A button may have made a step of its own already.)
+        if now != was && self.own.as_ref().is_some_and(|o| o.doc.now != now) {
             self.own_goes_on(name, now);
         }
         ui.separator();
@@ -250,11 +259,16 @@ impl App {
     fn own_problems(&mut self, ui: &mut egui::Ui) {
         let Some(own) = &self.own else { return };
         let mut wanted = None;
-        for (k, p) in own.baked.problems.iter().enumerate().take(8) {
-            let from = p.at.map_or(String::new(), |k| format!("Point {k}: "));
+        for p in own.baked.problems.iter().take(8) {
+            let what = p.at.map(What::Point).or(p.thing.map(What::Thing));
+            let from = match what {
+                Some(What::Point(k)) => format!("Point {k}: "),
+                Some(_) => "Scenery: ".into(),
+                None => String::new(),
+            };
             let text = RichText::new(format!("{from}{}", p.text)).color(if p.stops { BAD } else { WARN });
-            if ui.add(egui::Label::new(text).wrap().sense(Sense::click())).on_hover_text(if p.at.is_some() { "Click to choose it" } else { "" }).clicked() {
-                wanted = own.baked.problems[k].at;
+            if ui.add(egui::Label::new(text).wrap().sense(Sense::click())).on_hover_text(if what.is_some() { "Click to choose it" } else { "" }).clicked() {
+                wanted = what;
             }
         }
         let more = own.baked.problems.len().saturating_sub(8);
@@ -264,8 +278,8 @@ impl App {
         if !own.baked.problems.is_empty() {
             ui.separator();
         }
-        if let Some(k) = wanted {
-            self.choose(vec![What::Point(k)]);
+        if let Some(w) = wanted {
+            self.choose(vec![w]);
         }
     }
 
@@ -423,7 +437,16 @@ impl App {
     }
 
     pub(super) fn own_delete(&mut self) {
-        if !self.chosen.is_empty() && self.own_step("delete", |r, points| r.remove(points)).is_some() {
+        let things = self.chosen_things();
+        let delete = |r: &mut Recipe, points: &[usize]| {
+            let mut k = 0;
+            r.things.retain(|_| {
+                k += 1;
+                !things.contains(&(k - 1))
+            });
+            if points.is_empty() { Ok(()) } else { r.remove(points) }
+        };
+        if !self.chosen.is_empty() && self.own_step("delete", delete).is_some() {
             self.choose(vec![]);
         }
     }

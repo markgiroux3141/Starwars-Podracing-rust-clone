@@ -14,3 +14,4 @@ pub mod maths;
 pub mod own;
 pub mod recipe;
 pub mod scene;
+pub mod scenery;

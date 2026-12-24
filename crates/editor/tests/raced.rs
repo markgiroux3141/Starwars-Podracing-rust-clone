@@ -10,7 +10,7 @@ use editor::document::{Document, Saved};
 use editor::bake::Shelf;
 use editor::game::Game;
 use editor::maths::{add, cross, dot, length, placed, sub, times, unit, V3};
-use editor::recipe::Recipe;
+use editor::recipe::{Recipe, Thing};
 use editor::own::{Own, Saved as Kept};
 use editor::scene::{solid_triangles, Scene, What};
 use runtime::{Machine, Pad};
@@ -234,6 +234,34 @@ fn a_track_with_side_roads() {
     goes_round("own-forks", |r| {
         r.branch(3).unwrap();
         r.branch(8).unwrap();
+    });
+}
+
+/// The same with scenery of six planets beside the road and an arch over it: solid, and the pods still get round.
+#[test]
+fn a_track_with_scenery() {
+    let mut shelf = Shelf::default();
+    let assets = root().join("assets");
+    if !assets::folder::is_there(&assets).unwrap_or(false) {
+        eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
+        return;
+    }
+    let game = Game::open(&assets, &root().join("target/no-changes")).unwrap();
+    let tracks = [0, 5, 9, 13, 17, 22];
+    let all = tracks.map(|t| shelf.props(&game, t).unwrap());
+    goes_round("own-things", |r| {
+        for k in 0..30 {
+            let p = &all[k % 6].iter().filter(|p| (60.0..=300.0).contains(&p.wide()) && p.faces > 10).nth(k / 6).unwrap();
+            let q = &r.points[k % r.points.len()];
+            let next = &r.points[(k + 1) % r.points.len()];
+            // (Beside the road on both sides, clear of its bank.)
+            let way = unit(sub(next.at, q.at));
+            let off = q.width / 2.0 + 60.0 + p.wide() * 0.75;
+            let side = if k % 2 == 0 { off } else { -off };
+            let half = times(add(q.at, next.at), 0.5);
+            let at = [half[0] + way[1] * side, half[1] - way[0] * side];
+            r.things.push(Thing { source: p.source.clone(), at, up: p.up.min(0.0), turn: 40.0 * k as f32, size: 1.0, solid: true });
+        }
     });
 }
 
