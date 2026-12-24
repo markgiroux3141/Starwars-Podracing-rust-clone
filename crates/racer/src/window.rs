@@ -87,7 +87,8 @@ const REACH: f32 = 80.0;
 
 struct Game {
     machine: Arc<Machine>,
-    save: PathBuf,
+    /// Where the EEPROM is kept; None: it isn't.
+    save: Option<PathBuf>,
     saved: Vec<u8>,
     window: Option<(Rc<Window>, softbuffer::Surface<Rc<Window>, Rc<Window>>)>,
     pads: Option<Gilrs>,
@@ -101,7 +102,7 @@ struct Game {
 }
 
 /// Runs until the window is closed.
-pub fn run(machine: Arc<Machine>, save: PathBuf) -> ! {
+pub fn run(machine: Arc<Machine>, save: Option<PathBuf>) -> ! {
     let painter = crate::drawn(&machine);
     let saved = machine.look(|_, d| d.pif.eeprom.clone());
     let pads = Gilrs::new().map_err(|e| eprintln!("no controllers: {e}")).ok();
@@ -117,12 +118,13 @@ pub fn run(machine: Arc<Machine>, save: PathBuf) -> ! {
 impl Game {
     /// The EEPROM to its file, if the game has written to it.
     fn keep(&mut self) {
+        let Some(save) = &self.save else { return };
         let now = self.machine.look(|_, d| d.pif.eeprom.clone());
         if now != self.saved {
-            let written = self.save.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&self.save, &now));
+            let written = save.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(save, &now));
             match written {
                 Ok(()) => self.saved = now,
-                Err(e) => eprintln!("{}: {e}", self.save.display()),
+                Err(e) => eprintln!("{}: {e}", save.display()),
             }
         }
     }

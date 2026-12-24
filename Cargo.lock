@@ -1408,6 +1408,7 @@ dependencies = [
  "n64mem",
  "racer-rom",
  "runtime",
+ "serde_json",
  "softbuffer",
  "winit",
 ]
