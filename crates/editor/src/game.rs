@@ -21,6 +21,8 @@ pub struct Image {
 #[derive(Clone, Debug)]
 pub struct Place {
     pub name: String,
+    /// The original's name.
+    pub first_name: String,
     pub model: usize,
     pub spline: usize,
     pub planet: u8,
@@ -28,6 +30,8 @@ pub struct Place {
     /// There is a model or a path of one's own in `custom` for it.
     pub own: bool,
 }
+
+pub const TRACK_LIST: &str = "tracks.json";
 
 pub const PLANETS: [&str; 8] = ["Tatooine", "Ando Prime", "Aquilaris", "Ord Ibanna", "Baroonda", "Mon Gazza", "Oovo IV", "Malastare"];
 
@@ -59,16 +63,20 @@ impl Game {
     }
 
     fn read_places(&self) -> Outcome<Vec<Place>> {
-        let file = [&self.custom, &self.assets].map(|d| d.join("tracks.json")).into_iter().find(|f| f.is_file()).ok_or("there is no tracks.json")?;
-        let list: Value = std::fs::read_to_string(&file).map_err(text).and_then(|t| serde_json::from_str(&t).map_err(text)).map_err(|e| format!("{}: {e}", file.display()))?;
+        let file = [&self.custom, &self.assets].map(|d| d.join(TRACK_LIST)).into_iter().find(|f| f.is_file()).ok_or("there is no tracks.json")?;
+        let read = |file: &Path| -> Outcome<Value> { std::fs::read_to_string(file).map_err(text).and_then(|t| serde_json::from_str(&t).map_err(text)).map_err(|e| format!("{}: {e}", file.display())) };
+        let (list, first) = (read(&file)?, read(&self.assets.join(TRACK_LIST))?);
+        let name = |t: &Value| t["name"].as_str().unwrap_or("?").trim_start_matches('~').to_string();
         let number = |v: &Value, name: &str| v[name].as_u64().ok_or_else(|| format!("{}: a track without \"{name}\"", file.display()));
         list.as_array()
             .into_iter()
             .flatten()
-            .map(|t| {
+            .enumerate()
+            .map(|(k, t)| {
                 let (model, spline) = (number(t, "model")? as usize, number(t, "spline")? as usize);
                 Ok(Place {
-                    name: t["name"].as_str().unwrap_or("?").trim_start_matches('~').to_string(),
+                    name: name(t),
+                    first_name: name(&first[k]),
                     model,
                     spline,
                     planet: number(t, "planet")? as u8,
@@ -105,10 +113,10 @@ impl Game {
         Ok((track, path))
     }
 
-    /// Looks again which tracks have files of one's own.
+    /// Looks again which tracks have files of one's own, and what they are called.
     pub fn look_again(&mut self) {
-        for p in &mut self.places {
-            p.own = self.custom.join(model_name(p.model, "bin")).is_file() || self.custom.join(spline_name(p.spline)).is_file();
+        if let Ok(places) = self.read_places() {
+            self.places = places;
         }
     }
 
@@ -133,6 +141,11 @@ impl Game {
 
     /// The picture a texture of a model names, as large and in the form the model says.
     pub fn picture(&self, t: &assets::track::Texture) -> Option<Arc<Image>> {
+        self.dots(t.index, t.format, t.width, t.height)
+    }
+
+    pub fn picture_of(&self, look: &Look) -> Option<Arc<Image>> {
+        let t = &look.texture;
         self.dots(t.index, t.format, t.width, t.height)
     }
 

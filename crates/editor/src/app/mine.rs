@@ -1,0 +1,516 @@
+//! The window's part for tracks of one's own.
+
+use eframe::egui::{self, Color32, ComboBox, DragValue, RichText, Sense, Slider, TextEdit, Vec2};
+
+use editor::bake::{Choice, Gauge};
+use editor::change::{Look, State};
+use editor::coats::ROLES;
+use editor::document::Document;
+use editor::draw::Camera;
+use editor::ground;
+use editor::maths::{add, bounds, V3};
+use editor::own::{self, Own, Saved};
+use editor::recipe::{Knot, Named, Outcome, Recipe, GROUNDS, MOST_LEAN};
+use editor::scene::What;
+
+use super::{App, WARN};
+
+const BAD: Color32 = Color32::from_rgb(255, 120, 100);
+
+pub(super) const HOW: &str = "Click on a white point or on the road, then drag it. Shift+drag: up and down. On the right: width, walls and ground from there on. Right mouse button: look around; W A S D: fly.";
+
+impl App {
+    /// The numbers of the points chosen.
+    fn points(&self) -> Vec<usize> {
+        self.chosen.iter().filter_map(|w| if let What::Point(k) = *w { Some(k) } else { None }).collect()
+    }
+
+    /// Of a track of one's own the road stands for its points, and the land for nothing.
+    pub(super) fn meant(&self, w: What) -> Option<What> {
+        match (&self.own, w) {
+            (Some(own), What::Piece(id)) => own.baked.stretch.get(&id).map(|&k| What::Point(k)),
+            _ => Some(w),
+        }
+    }
+
+    /// What is shown as chosen: with a point the stretch that begins there.
+    pub(super) fn marked(&self) -> Vec<What> {
+        let mut all = self.chosen.clone();
+        if let Some(own) = &self.own {
+            all.extend(own.baked.stretch.iter().filter(|s| self.chosen.contains(&What::Point(*s.1))).map(|s| What::Piece(*s.0)));
+        }
+        all
+    }
+
+    pub(super) fn new_track(&mut self) {
+        // (The place it takes and its look: those of the training course, which every player has.)
+        match Own::new(&self.game, &mut self.shelf, 0, 0) {
+            Ok(o) => {
+                self.put_up(o);
+                self.say("A new track. Drag its points, or press Play at once.");
+            }
+            Err(e) => self.note = (e, true),
+        }
+    }
+
+    pub(super) fn open_own(&mut self, folder: &str) {
+        match Own::open(&self.game, &mut self.shelf, folder) {
+            Ok(o) => {
+                self.put_up(o);
+                self.say("");
+            }
+            Err(e) => self.note = (e, true),
+        }
+    }
+
+    fn put_up(&mut self, o: Own) {
+        self.own = Some(o);
+        self.gallery = None;
+        self.chosen.clear();
+        self.show_own();
+        self.from_above();
+    }
+
+    /// The view gets what was made last.
+    pub(super) fn show_own(&mut self) {
+        if let Some(o) = &self.own {
+            self.doc = Document::new(o.doc.place, State::made(o.baked.track.clone(), o.baked.path.clone()));
+            self.changed();
+        }
+    }
+
+    /// All of the track from high above, a little aslant.
+    pub(super) fn from_above(&mut self) {
+        let around = match &self.own {
+            Some(o) => bounds(o.doc.now.points.iter().map(|p| p.at)).map(|(low, high)| (add(low, [-500.0; 3]), add(high, [500.0; 3]))),
+            None => None,
+        };
+        self.camera = Camera::above(around.unwrap_or(self.scene.bounds));
+    }
+
+    /// One step; what went wrong is said at the foot.
+    pub(super) fn own_step<T>(&mut self, name: &str, f: impl FnOnce(&mut Recipe, &[usize]) -> Outcome<T>) -> Option<T> {
+        let points = self.points();
+        let own = self.own.as_mut()?;
+        let done = own.doc.change(name, |r| f(r, &points));
+        let made = done.and_then(|t| own.again(&self.game, &mut self.shelf).map(|()| t));
+        self.after(made)
+    }
+
+    /// Part of a step that goes on: a number being dragged.
+    pub(super) fn own_goes_on(&mut self, name: &str, r: Recipe) {
+        let Some(own) = self.own.as_mut() else { return };
+        own.doc.go_on(name, r);
+        let made = own.again(&self.game, &mut self.shelf);
+        self.after(made);
+    }
+
+    fn after<T>(&mut self, made: Outcome<T>) -> Option<T> {
+        match made {
+            Ok(t) => {
+                self.show_own();
+                self.say("");
+                Some(t)
+            }
+            Err(e) => {
+                self.note = (e, true);
+                None
+            }
+        }
+    }
+
+    pub(super) fn own_undo(&mut self, back: bool) {
+        let Some(own) = self.own.as_mut() else { return };
+        if if back { own.doc.undo() } else { own.doc.redo() } {
+            let made = own.again(&self.game, &mut self.shelf);
+            self.after(made);
+        }
+    }
+
+    /// Somebody's changes to the original lie where this track wants to go.
+    fn in_the_way(&self) -> bool {
+        self.own.as_ref().is_some_and(|o| o.in_game != Some(o.doc.now.place) && self.game.places[o.doc.now.place].own && own::who_has(&self.game, o.doc.now.place).is_none())
+    }
+
+    /// Whether the track is in the game now. (If something is to be asked first, it isn't: the answer goes on with it.)
+    pub(super) fn own_save(&mut self, then_play: bool) -> bool {
+        if self.in_the_way() && !self.sure {
+            self.asked = Some(then_play);
+            return false;
+        }
+        self.sure = false;
+        let Some(own) = self.own.as_mut() else { return false };
+        let place = own.doc.now.place;
+        let saved = own.save(&mut self.game, &mut self.shelf);
+        self.mine = own::list(&self.game);
+        match saved {
+            Ok(Saved::InGame) => {
+                self.say(format!("Saved. In the game it is where {} was.", self.game.places[place].first_name));
+                true
+            }
+            Ok(Saved::Kept(why)) => {
+                self.note = (format!("It is kept, but it can't be raced yet. {why}"), true);
+                false
+            }
+            Err(e) => {
+                self.note = (e, true);
+                false
+            }
+        }
+    }
+
+    pub(super) fn own_ask(&mut self, ctx: &egui::Context) {
+        let Some(play) = self.asked else { return };
+        let Some(place) = self.own.as_ref().map(|o| o.doc.now.place) else { return };
+        let mut answer = None;
+        egui::Modal::new("in the way".into()).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading(&self.game.places[place].first_name);
+            ui.label("You have changed that original yourself. Your own track would take its place; the changes would be put away in the folder custom/before.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Put my track there").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Leave it").on_hover_text("You can choose another place on the right, under \"Takes the place of\".").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if let Some(yes) = answer {
+            self.asked = None;
+            self.sure = yes;
+            if yes && play {
+                self.play();
+            } else if yes {
+                self.save();
+            }
+        }
+    }
+
+    pub(super) fn own_take_out(&mut self) {
+        let Some(own) = self.own.as_mut() else { return };
+        match own.take_out(&mut self.game) {
+            Ok(()) => self.say("The original has its place in the game again. Your track is kept: Save or Play puts it back."),
+            Err(e) => self.note = (e, true),
+        }
+        self.mine = own::list(&self.game);
+    }
+
+    /// Tracks of one's own, in the list on the left; the one clicked on.
+    pub(super) fn own_list(&mut self, ui: &mut egui::Ui) -> Option<super::Leaving> {
+        let mut wanted = None;
+        ui.label(RichText::new("My tracks").weak());
+        for e in &self.mine {
+            let open = self.own.as_ref().is_some_and(|o| o.folder.as_ref() == Some(&e.folder));
+            let mark = if open && self.unsaved() { " *" } else { "" };
+            let label = ui.selectable_label(open, format!("{}{mark}", e.name));
+            let label = match (&e.fault, e.in_game) {
+                (Some(f), _) => label.on_hover_text(format!("It can't be read. {f}")),
+                (None, Some(p)) => label.on_hover_text(format!("In the game, where {} was", self.game.places[p].first_name)),
+                (None, None) => label.on_hover_text("Not in the game now"),
+            };
+            if label.clicked() && !open {
+                wanted = Some(super::Leaving::Own(e.folder.clone()));
+            }
+        }
+        if let Some(o) = self.own.as_ref().filter(|o| o.folder.is_none()) {
+            let _ = ui.selectable_label(true, format!("{} *", o.doc.now.name));
+        }
+        if ui.button("+ New track").clicked() {
+            wanted = Some(super::Leaving::New);
+        }
+        wanted
+    }
+
+    pub(super) fn own_side(&mut self, ui: &mut egui::Ui) {
+        let Some(own) = &self.own else { return };
+        let was = own.doc.now.clone();
+        let mut now = was.clone();
+        let mut name = "track";
+        self.own_problems(ui);
+        let points = self.points();
+        if points.is_empty() {
+            ui.label("Click on a point or on the road to change it.");
+        } else {
+            self.own_points(ui, &points, &mut now, &mut name);
+        }
+        ui.separator();
+        ui.heading("The whole track");
+        self.own_whole(ui, &mut now, &mut name);
+        if now != was {
+            self.own_goes_on(name, now);
+        }
+        ui.separator();
+        self.own_tools(ui);
+        ui.separator();
+        self.own_gauges(ui);
+    }
+
+    fn own_problems(&mut self, ui: &mut egui::Ui) {
+        let Some(own) = &self.own else { return };
+        let mut wanted = None;
+        for (k, p) in own.baked.problems.iter().enumerate().take(8) {
+            let from = p.at.map_or(String::new(), |k| format!("Point {k}: "));
+            let text = RichText::new(format!("{from}{}", p.text)).color(if p.stops { BAD } else { WARN });
+            if ui.add(egui::Label::new(text).wrap().sense(Sense::click())).on_hover_text(if p.at.is_some() { "Click to choose it" } else { "" }).clicked() {
+                wanted = own.baked.problems[k].at;
+            }
+        }
+        let more = own.baked.problems.len().saturating_sub(8);
+        if more > 0 {
+            ui.label(RichText::new(format!("and {more} more")).weak());
+        }
+        if !own.baked.problems.is_empty() {
+            ui.separator();
+        }
+        if let Some(k) = wanted {
+            self.choose(vec![What::Point(k)]);
+        }
+    }
+
+    fn own_points(&mut self, ui: &mut egui::Ui, points: &[usize], now: &mut Recipe, name: &mut &'static str) {
+        let n = now.points.len();
+        ui.heading(match points {
+            [0] => "Point 0: the start".into(),
+            [k] => format!("Point {k}, and the road to the next"),
+            all => format!("{} points", all.len()),
+        });
+        self.place_fields(ui);
+        let first = now.points[points[0]].clone();
+        let mut set = |f: &dyn Fn(&mut Knot)| points.iter().for_each(|&k| f(&mut now.points[k]));
+        egui::Grid::new("point").num_columns(2).show(ui, |ui| {
+            let mut v = first.width;
+            ui.label("Width").on_hover_text("A pod is about 40 wide; most of the original roads are 120 to 250.");
+            if ui.add(DragValue::new(&mut v).speed(1.0).max_decimals(0).range(40.0..=3000.0)).changed() {
+                set(&|p| p.width = v);
+                *name = "width";
+            }
+            ui.end_row();
+            let mut v = first.lean;
+            ui.label("Leans to the right").on_hover_text("Below 0: to the left. In a bend the road should lean inwards.");
+            if ui.add(DragValue::new(&mut v).speed(0.2).max_decimals(0).suffix("°").range(-MOST_LEAN..=MOST_LEAN)).changed() {
+                set(&|p| p.lean = v);
+                *name = "lean";
+            }
+            ui.end_row();
+            for (s, text) in ["Wall on the left", "Wall on the right"].into_iter().enumerate() {
+                let mut v = first.walls[s];
+                ui.label(text).on_hover_text("How high. 0: none, and pods can leave the road there.");
+                if ui.add(DragValue::new(&mut v).speed(0.5).max_decimals(0).range(0.0..=600.0)).changed() {
+                    set(&|p| p.walls[s] = v);
+                    *name = "wall";
+                }
+                ui.end_row();
+            }
+        });
+        egui::CollapsingHeader::new("Ground from here to the next point").default_open(true).show(ui, |ui| {
+            for bit in GROUNDS {
+                let kind = ground::KINDS.iter().find(|k| k.bit == bit).unwrap();
+                let many = points.iter().filter(|&&k| now.points[k].ground >> bit & 1 != 0).count();
+                let mut on = many == points.len();
+                let some = many != 0 && !on;
+                if ui.add(egui::Checkbox::new(&mut on, kind.what).indeterminate(some)).changed() {
+                    points.iter().for_each(|&k| now.points[k].ground = now.points[k].ground & !(1 << bit) | u32::from(on) << bit);
+                    *name = "kind of ground";
+                }
+            }
+        });
+        let mut wanted = None;
+        ui.horizontal_wrapped(|ui| {
+            if points.len() == 1 {
+                if ui.button("+ Point after it").on_hover_text("In the middle of the way to the next (Ctrl+D)").clicked() {
+                    wanted = Some(0);
+                }
+                if points[0] != 0 && ui.button("Start here").on_hover_text("The race starts at this point").clicked() {
+                    wanted = Some(2);
+                }
+            }
+            if ui.add_enabled(n > points.len(), egui::Button::new("Delete")).on_hover_text("Delete").clicked() {
+                wanted = Some(1);
+            }
+        });
+        match wanted {
+            Some(0) => self.own_insert(),
+            Some(1) => self.own_delete(),
+            Some(_) => {
+                let k = points[0];
+                self.own_step("start here", |r, _| Ok(r.start_at(k)));
+                self.choose(vec![What::Point(0)]);
+            }
+            None => return,
+        }
+        // (The points are others now; nothing else can have been changed in the same picture.)
+        if let Some(own) = &self.own {
+            *now = own.doc.now.clone();
+        }
+    }
+
+    pub(super) fn own_insert(&mut self) {
+        let [k] = self.points()[..] else { return };
+        if let Some(new) = self.own_step("new point", |r, _| r.insert(k)) {
+            self.choose(vec![What::Point(new)]);
+        }
+    }
+
+    pub(super) fn own_delete(&mut self) {
+        if !self.chosen.is_empty() && self.own_step("delete", |r, points| r.remove(points)).is_some() {
+            self.choose(vec![]);
+        }
+    }
+
+    fn own_whole(&mut self, ui: &mut egui::Ui, now: &mut Recipe, name: &mut &'static str) {
+        egui::Grid::new("whole").num_columns(2).show(ui, |ui| {
+            ui.label("Name");
+            if ui.add(TextEdit::singleline(&mut now.name).char_limit(40).desired_width(170.0)).changed() {
+                *name = "name";
+            }
+            ui.end_row();
+            ui.label("In the game as");
+            ui.label(own::game_name(&now.name, &format!("~~{}", self.game.places[now.place].first_name)).trim_start_matches('~')).on_hover_text("The game has only as much room for the name as the original's took.");
+            ui.end_row();
+            let tracks = |ui: &mut egui::Ui, id: &str, at: &mut usize| {
+                let was = *at;
+                ComboBox::from_id_salt(id).width(170.0).selected_text(&self.game.places[*at].first_name).height(400.0).show_ui(ui, |ui| {
+                    for (k, p) in self.game.places.iter().enumerate() {
+                        ui.selectable_value(at, k, &p.first_name);
+                    }
+                });
+                was != *at
+            };
+            ui.label("Takes the place of").on_hover_text("In the game's menu it stands where this track was. Its music, weather and other racers are that track's.");
+            if tracks(ui, "place", &mut now.place) {
+                *name = "place in the game";
+            }
+            ui.end_row();
+            ui.label("Sky of");
+            if tracks(ui, "sky", &mut now.sky) {
+                *name = "sky";
+            }
+            ui.end_row();
+            ui.label("Dressed like").on_hover_text("Takes the textures and the sky of an original track.");
+            let mut like = now.coats[0].track;
+            if tracks(ui, "like", &mut like) {
+                if let Ok(c) = self.shelf.coats(&self.game, like) {
+                    now.coats = c.usual().map(|texture| Named { track: like, texture, size: 1.0 });
+                    now.sky = like;
+                    *name = "dress";
+                }
+            }
+            ui.end_row();
+            ui.label("Hills").on_hover_text("How high the land goes up away from the road");
+            if ui.add(Slider::new(&mut now.hills, 0.0..=1200.0).max_decimals(0)).changed() {
+                *name = "hills";
+            }
+            ui.end_row();
+        });
+        if let Some(who) = own::who_has(&self.game, now.place).filter(|w| self.own.as_ref().is_some_and(|o| o.folder.as_ref() != Some(&w.folder))) {
+            ui.label(RichText::new(format!("{} has this place now; it would go out of the game (but is kept).", who.name)).weak());
+        }
+        for role in ROLES {
+            let c = &mut now.coats[role as usize];
+            ui.horizontal(|ui| {
+                let look = self.shelf.coats(&self.game, c.track).ok().and_then(|all| all.get(c.texture).map(|c| c.look.clone()));
+                if let Some(look) = look {
+                    if self.picture(ui, &look, 40.0).on_hover_text("Click to choose another").clicked() {
+                        self.role = Some(role);
+                        self.gallery = None;
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.label(["Road", "Walls", "Banks", "Land"][role as usize]);
+                    let mut size = c.size * 100.0;
+                    if ui.add(DragValue::new(&mut size).speed(1.0).max_decimals(0).range(10.0..=1000.0).prefix("size ").suffix(" %")).changed() {
+                        c.size = size / 100.0;
+                        *name = "texture's size";
+                    }
+                });
+            });
+        }
+    }
+
+    fn own_tools(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Lean into the bends").on_hover_text("Every point leans as its bend wants it").clicked() {
+                self.own_step("lean into the bends", |r, _| Ok(r.lean_into_bends()));
+            }
+            if ui.button("The other way round").on_hover_text("The same track, driven in the other direction").clicked() {
+                self.own_step("the other way round", |r, _| Ok(r.turn_round()));
+                self.choose(vec![]);
+            }
+            if ui.button("Choose all points").clicked() {
+                let n = self.own.as_ref().map_or(0, |o| o.doc.now.points.len());
+                self.choose((0..n).map(What::Point).collect());
+            }
+        });
+    }
+
+    fn own_gauges(&self, ui: &mut egui::Ui) {
+        let Some(own) = &self.own else { return };
+        ui.heading("What the game has room for");
+        ui.label(format!("One lap is {:.0} long: about {:.0} seconds.", own.baked.lap, own.baked.lap / 400.0)).on_hover_text("The shortest original lap is 12200 long, the longest 93300.");
+        for Gauge { name, used, room, what } in &own.baked.gauges {
+            let part = used / room;
+            let colour = if part > 1.0 { BAD } else if part > 0.8 { WARN } else { Color32::from_rgb(60, 130, 90) };
+            ui.add(egui::ProgressBar::new(part.min(1.0)).fill(colour).text(format!("{name}: {used:.0} of {room:.0}"))).on_hover_text(*what);
+        }
+    }
+
+    /// Textures for a part of the track.
+    pub(super) fn own_gallery(&mut self, ctx: &egui::Context) {
+        let Some(role) = self.role else { return };
+        let Some(own) = &self.own else { return };
+        let track = own.doc.now.coats[role as usize].track;
+        let (mut open, mut wanted, mut all) = (true, None, self.all_coats);
+        let title = format!("Texture for the {}", role.name());
+        egui::Window::new(title).id("coats".into()).open(&mut open).default_size([560.0, 480.0]).default_pos([260.0, 120.0]).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut all, false, format!("Of {}", self.game.places[track].first_name));
+                ui.selectable_value(&mut all, true, "Of all tracks");
+            });
+            let coats: Vec<Choice> = if all { self.shelf.all(&self.game) } else { self.shelf.of(&self.game, track) };
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (track, look) in &coats {
+                        let t = &look.texture;
+                        if self.picture(ui, look, 72.0).on_hover_text(format!("number {}, {} by {}", t.index, t.width, t.height)).clicked() {
+                            wanted = Some(Named { track: *track, texture: t.index, size: 1.0 });
+                        }
+                    }
+                });
+            });
+        });
+        self.all_coats = all;
+        if let Some(c) = wanted {
+            self.own_step("texture", |r, _| Ok(r.coats[role as usize] = c));
+        }
+        if !open {
+            self.role = None;
+        }
+    }
+
+    /// A small picture of a texture.
+    pub(super) fn picture(&mut self, ui: &mut egui::Ui, look: &Look, wide: f32) -> egui::Response {
+        let t = &look.texture;
+        let (rect, r) = ui.allocate_exact_size(Vec2::splat(wide), Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return r;
+        }
+        let key = (t.index, t.format, t.width, t.height);
+        if !self.small.contains_key(&key) {
+            let Some(i) = self.game.picture_of(look) else { return r };
+            let image = egui::ColorImage::from_rgba_unmultiplied([i.width, i.height], &i.rgba);
+            self.small.insert(key, ui.ctx().load_texture("small", image, egui::TextureOptions::LINEAR));
+        }
+        ui.painter().image(self.small[&key].id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        if r.hovered() {
+            ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(2.0, WARN), egui::StrokeKind::Inside);
+        }
+        r
+    }
+
+    /// The places of points as the recipe has them.
+    pub(super) fn own_place(&self, k: usize) -> Option<V3> {
+        Some(self.own.as_ref()?.doc.now.points.get(k)?.at)
+    }
+}

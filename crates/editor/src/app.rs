@@ -1,5 +1,7 @@
 //! The window.
 
+mod mine;
+
 use std::collections::HashMap;
 use std::process::{Child, Command};
 use std::time::Duration;
@@ -7,18 +9,24 @@ use std::time::Duration;
 use assets::track::Id;
 use eframe::egui::{self, Color32, DragValue, Key, Modifiers, PointerButton, RichText, Sense, TextureHandle, TextureOptions, Vec2};
 
+use editor::bake::Shelf;
 use editor::change::{self, Look, Move, State};
+use editor::coats::Role;
 use editor::describe;
 use editor::document::{Document, Saved};
 use editor::draw::{self, Camera, Canvas, Layers};
 use editor::game::{Game, PLANETS};
 use editor::ground;
 use editor::maths::{add, bounds, dot, sub, times, V3};
+use editor::own::{self, Own};
+use editor::recipe::Recipe;
 use editor::scene::{Scene, What};
 
 /// The chosen things on their way: always counted from how they were when they were chosen, so that nothing is lost to rounding.
 struct Moving {
     base: State,
+    /// Of a track of one's own.
+    recipe: Option<Recipe>,
     by: Move,
 }
 
@@ -30,9 +38,12 @@ struct Grip {
     upright: bool,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Leaving {
     To(usize),
+    /// A track of one's own, by its folder; or a new one.
+    Own(String),
+    New,
     Close,
 }
 
@@ -45,7 +56,17 @@ struct Gallery {
 
 pub struct App {
     game: Game,
+    /// The track that is shown. With one of one's own it is only what was made of it: that is changed in `own`.
     doc: Document,
+    own: Option<Own>,
+    shelf: Shelf,
+    mine: Vec<own::Entry>,
+    /// The part of the track that a texture is being chosen for, and whether from all tracks.
+    role: Option<Role>,
+    all_coats: bool,
+    /// Asked whether a track may take the place of a changed original (and then be raced); the answer was yes.
+    asked: Option<bool>,
+    sure: bool,
     scene: Scene,
     camera: Camera,
     layers: Layers,
@@ -87,7 +108,12 @@ pub fn run(game: Game, place: usize) -> Result<(), String> {
                 s.text_styles.values_mut().for_each(|f| f.size *= 1.1);
                 s.spacing.item_spacing = Vec2::new(8.0, 6.0);
             });
-            Ok(Box::new(App::new(game, doc)))
+            let mut app = App::new(game, doc);
+            // (Where a track of one's own is, that one is opened.)
+            if let Some(e) = own::who_has(&app.game, place) {
+                app.open_own(&e.folder);
+            }
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| format!("the window: {e}"))
@@ -106,8 +132,15 @@ impl App {
     fn new(game: Game, doc: Document) -> App {
         let mut app = App {
             scene: scene(&game, &doc),
+            mine: own::list(&game),
             game,
             doc,
+            own: None,
+            shelf: Shelf::default(),
+            role: None,
+            all_coats: false,
+            asked: None,
+            sure: false,
             camera: Camera { place: [0.0; 3], turn: 0.0, tilt: 0.0, wide: 0.8 },
             layers: Layers::default(),
             chosen: vec![],
@@ -144,6 +177,8 @@ impl App {
         match Document::open(&self.game, place) {
             Ok(d) => {
                 self.doc = d;
+                self.own = None;
+                self.role = None;
                 self.chosen.clear();
                 self.gallery = None;
                 self.changed();
@@ -151,6 +186,23 @@ impl App {
                 self.to_start();
             }
             Err(e) => self.note = (e, true),
+        }
+    }
+
+    /// There is something that isn't saved.
+    fn unsaved(&self) -> bool {
+        self.own.as_ref().map_or(self.doc.unsaved(), |o| o.doc.unsaved())
+    }
+
+    /// The track's name, as the list has it.
+    fn name(&self) -> &str {
+        self.own.as_ref().map_or(&self.game.places[self.doc.place].first_name, |o| &o.doc.now.name)
+    }
+
+    fn settle(&mut self) {
+        self.doc.settle();
+        if let Some(o) = &mut self.own {
+            o.doc.settle();
         }
     }
 
@@ -176,7 +228,7 @@ impl App {
         self.canvas = None;
         self.moving = None;
         self.grip = None;
-        self.doc.settle();
+        self.settle();
     }
 
     /// One step; what went wrong is said at the foot.
@@ -200,7 +252,7 @@ impl App {
         let track = &self.doc.now.track;
         bounds(self.chosen.iter().flat_map(|w| match *w {
             What::Piece(id) => self.scene.bounds_of(track, id).map_or(vec![], |b| vec![b.0, b.1]),
-            What::Point(k) => self.doc.now.spline.points.get(k).map(|p| p.position).into_iter().collect(),
+            What::Point(k) => self.own_place(k).or(self.doc.now.spline.points.get(k).map(|p| p.position)).into_iter().collect(),
             What::Trigger(id) => track.trigger(id).map(|t| t.place).into_iter().collect(),
         }))
     }
@@ -210,7 +262,7 @@ impl App {
         if self.moving.is_none() {
             let (low, high) = self.around()?;
             let about = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, low[2]];
-            self.moving = Some(Moving { base: self.doc.now.clone(), by: Move::about(about) });
+            self.moving = Some(Moving { base: self.doc.now.clone(), recipe: self.own.as_ref().map(|o| o.doc.now.clone()), by: Move::about(about) });
         }
         self.moving.as_ref().map(|m| m.by)
     }
@@ -218,6 +270,19 @@ impl App {
     fn move_to(&mut self, by: Move) {
         let Some(moving) = &mut self.moving else { return };
         if moving.by == by {
+            return;
+        }
+        if let Some(mut recipe) = moving.recipe.clone() {
+            for w in &self.chosen {
+                if let Some(p) = if let What::Point(k) = *w { recipe.points.get_mut(k) } else { None } {
+                    p.at = by.place(p.at);
+                }
+            }
+            moving.by = by;
+            // (What was chosen stays, and so does how it was at first.)
+            let (moving, grip) = (self.moving.take(), self.grip.take());
+            self.own_goes_on(MOVE, recipe);
+            (self.moving, self.grip) = (moving, grip);
             return;
         }
         let mut state = moving.base.clone();
@@ -233,6 +298,9 @@ impl App {
     }
 
     fn copy(&mut self) {
+        if self.own.is_some() {
+            return self.own_insert();
+        }
         // To the side, as seen from here, so that both are seen.
         let [right, ..] = self.camera.axes();
         let Some((low, high)) = self.around() else { return };
@@ -250,18 +318,27 @@ impl App {
     }
 
     fn delete(&mut self) {
+        if self.own.is_some() {
+            return self.own_delete();
+        }
         if !self.chosen.is_empty() {
             self.step("delete", change::deleted);
         }
     }
 
     fn undo(&mut self, back: bool) {
+        if self.own.is_some() {
+            return self.own_undo(back);
+        }
         if if back { self.doc.undo() } else { self.doc.redo() } {
             self.changed();
         }
     }
 
     fn save(&mut self) -> bool {
+        if self.own.is_some() {
+            return self.own_save(false);
+        }
         match self.doc.save(&mut self.game) {
             Ok(s) => {
                 self.say(match s {
@@ -278,7 +355,12 @@ impl App {
     }
 
     fn play(&mut self) {
-        if self.doc.unsaved() && !self.save() {
+        // (A track of one's own may be out of the game though it is saved.)
+        let ready = match &self.own {
+            Some(o) => !o.doc.unsaved() && o.in_game == Some(o.doc.now.place) || self.own_save(true),
+            None => !self.doc.unsaved() || self.save(),
+        };
+        if !ready {
             return;
         }
         let started = std::env::current_exe().and_then(|me| {
@@ -295,22 +377,29 @@ impl App {
 
     fn bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let racing = self.race.is_some();
-            if ui.add_enabled(!racing, egui::Button::new(RichText::new("▶ Play").strong()).fill(Color32::from_rgb(30, 110, 60))).on_hover_text("Saves, and races on this track").clicked() {
+            let ready = self.race.is_none() && self.own.as_ref().is_none_or(|o| o.stopped().is_none());
+            if ui.add_enabled(ready, egui::Button::new(RichText::new("▶ Play").strong()).fill(Color32::from_rgb(30, 110, 60))).on_hover_text("Saves, and races on this track").clicked() {
                 self.play();
             }
             ui.separator();
-            if ui.add_enabled(self.doc.unsaved(), egui::Button::new("Save")).on_hover_text("Ctrl+S").clicked() {
+            if ui.add_enabled(self.unsaved(), egui::Button::new("Save")).on_hover_text("Ctrl+S").clicked() {
                 self.save();
             }
-            for (back, name, keys, step) in [(true, "Undo", "Ctrl+Z", self.doc.undoable()), (false, "Redo", "Ctrl+Y", self.doc.redoable())].map(|(b, n, k, s)| (b, n, k, s.map(str::to_string))) {
+            let (undoable, redoable) = self.own.as_ref().map_or((self.doc.undoable(), self.doc.redoable()), |o| (o.doc.undoable(), o.doc.redoable()));
+            for (back, name, keys, step) in [(true, "Undo", "Ctrl+Z", undoable), (false, "Redo", "Ctrl+Y", redoable)].map(|(b, n, k, s)| (b, n, k, s.map(str::to_string))) {
                 let hint = step.as_ref().map_or(keys.to_string(), |s| format!("{s} ({keys})"));
                 if ui.add_enabled(step.is_some(), egui::Button::new(name)).on_hover_text(hint).clicked() {
                     self.undo(back);
                 }
             }
             let other = self.game.places[self.doc.place].own || self.doc.unsaved();
-            if ui.add_enabled(other, egui::Button::new("Back to the original")).on_hover_text("The track as the game came with it. It can be undone.").clicked() {
+            if let Some(o) = &self.own {
+                let there = o.in_game.map(|p| self.game.places[p].first_name.clone());
+                let hint = there.as_ref().map_or("It isn't in the game now".to_string(), |n| format!("{n} gets its place back. Your track is kept."));
+                if ui.add_enabled(there.is_some(), egui::Button::new("Take it out of the game")).on_hover_text(hint).clicked() {
+                    self.own_take_out();
+                }
+            } else if ui.add_enabled(other, egui::Button::new("Back to the original")).on_hover_text("The track as the game came with it. It can be undone.").clicked() {
                 match self.doc.to_original(&self.game) {
                     Ok(()) => {
                         self.chosen.clear();
@@ -325,7 +414,7 @@ impl App {
                 self.to_start();
             }
             if ui.button("From above").clicked() {
-                self.camera = Camera::above(self.scene.bounds);
+                self.from_above();
             }
             ui.separator();
             ui.label("Speed");
@@ -337,6 +426,7 @@ impl App {
         ui.heading("Tracks");
         let mut wanted = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            wanted = self.own_list(ui);
             let mut planet = u8::MAX;
             for (k, p) in self.game.places.iter().enumerate() {
                 if p.planet != planet {
@@ -344,20 +434,35 @@ impl App {
                     ui.add_space(6.0);
                     ui.label(RichText::new(PLANETS.get(planet as usize).copied().unwrap_or("?")).weak());
                 }
-                let open = k == self.doc.place;
+                let open = k == self.doc.place && self.own.is_none();
                 let mark = if open && self.doc.unsaved() { " *" } else { "" };
-                let name = if p.own { format!("{} (changed){mark}", p.name) } else { format!("{}{mark}", p.name) };
+                let taken = self.mine.iter().find(|e| e.in_game == Some(k));
+                let name = match taken {
+                    Some(e) => format!("{}: {}", p.first_name, e.name),
+                    None if p.own => format!("{} (changed){mark}", p.first_name),
+                    None => format!("{}{mark}", p.first_name),
+                };
                 if ui.selectable_label(open, name).clicked() && !open {
-                    wanted = Some(k);
+                    wanted = Some(taken.map_or(Leaving::To(k), |e| Leaving::Own(e.folder.clone())));
                 }
             }
         });
-        if let Some(k) = wanted {
-            if self.doc.unsaved() {
-                self.leaving = Some(Leaving::To(k));
+        let there = |w: &Leaving| matches!(w, Leaving::Own(f) if self.own.as_ref().is_some_and(|o| o.folder.as_ref() == Some(f)));
+        if let Some(to) = wanted.filter(|w| !there(w)) {
+            if self.unsaved() {
+                self.leaving = Some(to);
             } else {
-                self.open(k);
+                self.leave_for(to);
             }
+        }
+    }
+
+    fn leave_for(&mut self, to: Leaving) {
+        match to {
+            Leaving::To(k) => self.open(k),
+            Leaving::Own(folder) => self.open_own(&folder),
+            Leaving::New => self.new_track(),
+            Leaving::Close => {}
         }
     }
 
@@ -385,6 +490,10 @@ impl App {
                 });
             }
             ui.separator();
+            if self.own.is_some() {
+                self.own_side(ui);
+                return;
+            }
             ui.heading("Chosen");
             match self.chosen[..] {
                 [] => {
@@ -645,21 +754,7 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     for look in looks {
                         let t = &look.texture;
-                        let (rect, r) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::click());
-                        if !ui.is_rect_visible(rect) {
-                            continue;
-                        }
-                        let key = (t.index, t.format, t.width, t.height);
-                        if !self.small.contains_key(&key) {
-                            let Some(i) = self.game.dots(t.index, t.format, t.width, t.height) else { continue };
-                            let image = egui::ColorImage::from_rgba_unmultiplied([i.width, i.height], &i.rgba);
-                            self.small.insert(key, ctx.load_texture("small", image, TextureOptions::LINEAR));
-                        }
-                        ui.painter().image(self.small[&key].id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                        if r.hovered() {
-                            ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(2.0, WARN), egui::StrokeKind::Inside);
-                        }
-                        if r.on_hover_text(format!("number {}, {} by {}", t.index, t.width, t.height)).clicked() {
+                        if self.picture(ui, look, 72.0).on_hover_text(format!("number {}, {} by {}", t.index, t.width, t.height)).clicked() {
                             wanted = Some(look.clone());
                         }
                     }
@@ -686,7 +781,7 @@ impl App {
         let (w, h) = (((room.x * dots * less) as usize).max(16), ((room.y * dots * less) as usize).max(16));
         let same = self.canvas.as_ref().is_some_and(|(c, camera, layers)| (c.width, c.height, *camera, *layers) == (w, h, self.camera, self.layers));
         if !same {
-            let canvas = draw::scene(&self.scene, &self.camera, &self.layers, &self.chosen, w, h);
+            let canvas = draw::scene(&self.scene, &self.camera, &self.layers, &self.marked(), w, h);
             let image = egui::ColorImage::from_rgb([w, h], canvas.rgb.as_flattened());
             match &mut self.shown {
                 Some(t) => t.set(image, TextureOptions::LINEAR),
@@ -698,7 +793,7 @@ impl App {
             ui.painter().image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
         if r.clicked() {
-            let what = r.interact_pointer_pos().and_then(|p| self.at(p, rect)).map(|a| a.0);
+            let what = r.interact_pointer_pos().and_then(|p| self.at(p, rect)).and_then(|a| self.meant(a.0));
             let more = ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
             let mut chosen = if more { self.chosen.clone() } else { vec![] };
             // The whole of it: a tower with its roof and its solid shape.
@@ -744,7 +839,7 @@ impl App {
     fn drag(&mut self, ui: &egui::Ui, r: &egui::Response, rect: egui::Rect) {
         if r.drag_started_by(PointerButton::Primary) {
             let from = ui.input(|i| i.pointer.press_origin());
-            let held = from.and_then(|p| self.at(p, rect)).filter(|(w, _)| self.chosen.contains(w));
+            let held = from.and_then(|p| self.at(p, rect)).filter(|(w, _)| self.meant(*w).is_some_and(|w| self.chosen.contains(&w)));
             if let (Some((_, at)), Some(by)) = (held, self.moving()) {
                 self.grip = Some(Grip { at, shift: by.shift, upright: false });
             } else {
@@ -809,7 +904,7 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.leaving.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.leaving.is_some() || self.asked.is_some() {
             return;
         }
         let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
@@ -832,15 +927,15 @@ impl App {
 
     /// What isn't saved: keep it?
     fn ask(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && self.doc.unsaved() && !self.leave {
+        if ctx.input(|i| i.viewport().close_requested()) && self.unsaved() && !self.leave {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.leaving = Some(Leaving::Close);
         }
-        let Some(to) = self.leaving else { return };
+        let Some(to) = self.leaving.clone() else { return };
         let mut go = false;
         egui::Modal::new("leaving".into()).show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.heading(&self.game.places[self.doc.place].name);
+            ui.heading(self.name());
             ui.label("There are changes that aren't saved.");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -858,12 +953,11 @@ impl App {
         });
         if go {
             self.leaving = None;
-            match to {
-                Leaving::To(k) => self.open(k),
-                Leaving::Close => {
-                    self.leave = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+            if to == Leaving::Close {
+                self.leave = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                self.leave_for(to);
             }
         }
     }
@@ -900,6 +994,7 @@ impl App {
         }
         self.keys(&ctx);
         self.ask(&ctx);
+        self.own_ask(&ctx);
         egui::Panel::top("bar").show_inside(ui, |ui| {
             ui.add_space(4.0);
             self.bar(ui);
@@ -907,16 +1002,17 @@ impl App {
         });
         egui::Panel::bottom("note").show_inside(ui, |ui| {
             let (text, bad) = &self.note;
-            let text = if text.is_empty() { HOW } else { text };
+            let text = if !text.is_empty() { text } else if self.own.is_some() { mine::HOW } else { HOW };
             ui.label(RichText::new(text).color(if *bad { Color32::from_rgb(255, 120, 100) } else { ui.visuals().text_color() }));
         });
         egui::Panel::left("tracks").default_size(230.0).show_inside(ui, |ui| self.tracks(ui));
         egui::Panel::right("side").default_size(320.0).show_inside(ui, |ui| self.side(ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| self.view(ui));
         self.gallery(&ctx);
+        self.own_gallery(&ctx);
         // A thing let go, a number typed to its end: one step is over.
         if !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() {
-            self.doc.settle();
+            self.settle();
         }
     }
 }
@@ -926,6 +1022,7 @@ impl App {
 mod tests {
     use super::*;
     use eframe::egui::{vec2, Event, Pos2, RawInput, Rect};
+    use editor::maths::length;
     use std::path::Path;
 
     struct Desk {
@@ -1108,5 +1205,75 @@ mod tests {
         desk.app.leaving = Some(Leaving::To(3));
         desk.picture(vec![]);
         assert!(desk.app.doc.place == 0 && desk.app.leaving.is_some() && desk.app.doc.unsaved());
+    }
+
+    /// A track of one's own: made, a point dragged, taken back, a point more, saved, another opened, and out of the game again.
+    #[test]
+    fn own_track_by_hand() {
+        let Some(mut desk) = Desk::new("window-own") else { return };
+        desk.app.new_track();
+        (0..3).for_each(|_| desk.picture(vec![]));
+        let own = |d: &Desk| d.app.own.as_ref().unwrap().doc.now.clone();
+        let first = own(&desk);
+
+        // The road stands for its points: a click on it chooses the one it comes from.
+        let (at, piece) = desk.find(|w| matches!(w, What::Piece(id) if desk.app.own.as_ref().unwrap().baked.stretch.contains_key(&id)));
+        desk.click(at);
+        assert_eq!(desk.app.chosen, [desk.app.meant(piece).unwrap()]);
+        assert!(matches!(desk.app.chosen[0], What::Point(_)));
+
+        let (at, what) = desk.find(|w| matches!(w, What::Point(k) if k > 1));
+        let What::Point(k) = what else { unreachable!() };
+        desk.click(at);
+        assert_eq!(desk.app.chosen, [what]);
+        desk.drag(at, vec2(40.0, 0.0));
+        let moved = sub(own(&desk).points[k].at, first.points[k].at);
+        assert!(moved[0].hypot(moved[1]) > 3.0 && moved[2].abs() < 0.01, "{moved:?}");
+        assert!((0..first.points.len()).all(|n| n == k || own(&desk).points[n] == first.points[n]), "other points moved too");
+        // (What is shown is made of the new points.)
+        assert_eq!(desk.app.doc.now.spline.points.len(), first.points.len());
+        assert!(length(sub(desk.app.doc.now.spline.points[k].position, own(&desk).points[k].at)) < 20.0);
+        desk.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(own(&desk), first);
+        desk.key(Key::Y, Modifiers::COMMAND);
+        assert_ne!(own(&desk), first);
+
+        desk.key(Key::D, Modifiers::COMMAND);
+        assert_eq!((own(&desk).points.len(), &desk.app.chosen[..]), (first.points.len() + 1, &[What::Point(k + 1)][..]));
+        desk.key(Key::Delete, Modifiers::NONE);
+        assert_eq!((own(&desk).points.len(), desk.app.chosen.len()), (first.points.len(), 0));
+
+        // Saved: in the list, in the game, and the same when it is opened again.
+        assert!(desk.app.unsaved());
+        desk.key(Key::S, Modifiers::COMMAND);
+        assert!(!desk.app.unsaved() && desk.app.game.places[0].own, "{:?}", desk.app.note);
+        assert_eq!((desk.app.mine.len(), desk.app.mine[0].in_game), (1, Some(0)));
+        let (kept, folder) = (own(&desk), desk.app.mine[0].folder.clone());
+        desk.app.open(1);
+        desk.picture(vec![]);
+        assert!(desk.app.own.is_none());
+        desk.app.open_own(&folder);
+        desk.picture(vec![]);
+        assert_eq!(own(&desk), kept);
+
+        desk.app.own_take_out();
+        assert!(!desk.app.game.places[0].own && desk.app.mine.len() == 1 && desk.app.mine[0].in_game.is_none(), "{:?}", desk.app.note);
+    }
+
+    /// One's own changes to an original aren't put away without asking.
+    #[test]
+    fn own_track_asks_first() {
+        let Some(mut desk) = Desk::new("window-asks") else { return };
+        desk.app.doc.change("move", |s| change::moved(s, &[What::Point(3)], &Move::by([5.0, 0.0, 0.0]))).unwrap();
+        assert!(desk.app.save());
+        desk.app.new_track();
+        desk.picture(vec![]);
+        assert!(!desk.app.save() && desk.app.asked == Some(false));
+        desk.picture(vec![]);
+        assert!(desk.app.mine.is_empty(), "it was saved unasked");
+        desk.app.asked = None;
+        desk.app.sure = true;
+        assert!(desk.app.save(), "{:?}", desk.app.note);
+        assert_eq!(desk.app.mine[0].in_game, Some(0));
     }
 }

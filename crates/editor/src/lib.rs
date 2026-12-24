@@ -2,11 +2,15 @@
 //! file (`editor --png`). NOTES.md, "The track editor".
 
 pub mod apart;
+pub mod bake;
 pub mod change;
+pub mod coats;
 pub mod describe;
 pub mod document;
 pub mod draw;
 pub mod game;
 pub mod ground;
 pub mod maths;
+pub mod own;
+pub mod recipe;
 pub mod scene;

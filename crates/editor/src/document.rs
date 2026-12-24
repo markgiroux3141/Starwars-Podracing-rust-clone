@@ -11,21 +11,23 @@ use crate::game::{model_name, spline_name, Game};
 /// Steps that can be undone. (Each keeps only what it changed, but the list of a track's parts too: 0.1 MB.)
 const STEPS: usize = 300;
 
-struct Step {
+struct Step<S> {
     name: String,
-    state: State,
+    state: S,
     number: u64,
 }
 
-pub struct Document {
+/// Of an original ([`State`]) or of a track of one's own ([`crate::recipe::Recipe`]).
+pub struct Document<S = State> {
+    /// The track's place in the game.
     pub place: usize,
-    pub now: State,
+    pub now: S,
     /// Every state has a number of its own, so that one is known again.
     number: u64,
     last: u64,
     saved: u64,
-    before: Vec<Step>,
-    after: Vec<Step>,
+    before: Vec<Step<S>>,
+    after: Vec<Step<S>>,
     /// The step that is still going on (a thing being dragged).
     going_on: Option<String>,
 }
@@ -39,14 +41,13 @@ pub enum Saved {
     Original,
 }
 
-fn told<E: std::fmt::Display>(file: &Path) -> impl Fn(E) -> String + '_ {
+pub(crate) fn told<E: std::fmt::Display>(file: &Path) -> impl Fn(E) -> String + '_ {
     move |e| format!("{}: {e}", file.display())
 }
 
-impl Document {
-    pub fn open(game: &Game, place: usize) -> Outcome<Document> {
-        let (track, spline) = game.track(place)?;
-        Ok(Document { place, now: State::new(track, spline), number: 0, last: 0, saved: 0, before: vec![], after: vec![], going_on: None })
+impl<S: Clone> Document<S> {
+    pub fn new(place: usize, now: S) -> Document<S> {
+        Document { place, now, number: 0, last: 0, saved: 0, before: vec![], after: vec![], going_on: None }
     }
 
     /// There is something that isn't saved.
@@ -55,7 +56,7 @@ impl Document {
     }
 
     /// One step. If it can't be done, nothing has happened.
-    pub fn change<T>(&mut self, name: &str, f: impl FnOnce(&mut State) -> Outcome<T>) -> Outcome<T> {
+    pub fn change<T>(&mut self, name: &str, f: impl FnOnce(&mut S) -> Outcome<T>) -> Outcome<T> {
         self.settle();
         let mut state = self.now.clone();
         let done = f(&mut state)?;
@@ -64,7 +65,7 @@ impl Document {
     }
 
     /// The new state of a step that goes on until [`Self::settle`]: all of it is one step to undo.
-    pub fn go_on(&mut self, name: &str, state: State) {
+    pub fn go_on(&mut self, name: &str, state: S) {
         if self.going_on.as_deref() == Some(name) {
             self.last += 1;
             (self.now, self.number) = (state, self.last);
@@ -78,7 +79,7 @@ impl Document {
         self.going_on = None;
     }
 
-    fn step(&mut self, name: &str, state: State) {
+    fn step(&mut self, name: &str, state: S) {
         self.going_on = None;
         self.after.clear();
         if self.before.len() == STEPS {
@@ -114,8 +115,25 @@ impl Document {
     }
 
     /// The step's state is the one now; back comes the same step with the one there was.
-    fn put(&mut self, step: Step) -> Step {
+    fn put(&mut self, step: Step<S>) -> Step<S> {
         Step { name: step.name, state: std::mem::replace(&mut self.now, step.state), number: std::mem::replace(&mut self.number, step.number) }
+    }
+
+    /// What there is now is what the files have.
+    pub(crate) fn is_saved(&mut self) {
+        self.saved = self.number;
+    }
+
+    /// Nothing of it is in the files yet.
+    pub(crate) fn is_new(&mut self) {
+        self.saved = u64::MAX;
+    }
+}
+
+impl Document {
+    pub fn open(game: &Game, place: usize) -> Outcome<Document> {
+        let (track, spline) = game.track(place)?;
+        Ok(Document::new(place, State::new(track, spline)))
     }
 
     /// The track as the game came with it: a step like others, so it can be undone.
@@ -142,35 +160,18 @@ impl Document {
         if packed(&again)? != (model.clone(), mask.clone()) {
             return Err("The track can't be written: it isn't the same when it is read again.".into());
         }
-        let files = [(model_name(place.model, "bin"), model, own_model), (model_name(place.model, "mask"), mask, own_model), (spline_name(place.spline), path, own_path)];
         let old = OldFiles::new(&game.custom);
-        for (name, data, own) in &files {
-            let file = game.custom.join(name);
-            let there = match std::fs::read(&file) {
-                Ok(d) => Some(d),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => return Err(told(&file)(e)),
-            };
-            if there.as_ref() == Some(data) && *own {
-                continue;
-            }
-            if there.is_some() {
-                old.keep(&file, name)?;
-            }
-            if *own {
-                write(&file, data)?;
-            } else if there.is_some() {
-                std::fs::remove_file(&file).map_err(told(&file))?;
-            }
-        }
-        self.saved = self.number;
+        old.put(&game.custom, &model_name(place.model, "bin"), own_model.then_some(&model))?;
+        old.put(&game.custom, &model_name(place.model, "mask"), own_model.then_some(&mask))?;
+        old.put(&game.custom, &spline_name(place.spline), own_path.then_some(&path))?;
+        self.is_saved();
         game.look_again();
         Ok(if own_model || own_path { Saved::Changed } else { Saved::Original })
     }
 }
 
 /// All of a file or, if something goes wrong, the one there was.
-fn write(file: &Path, data: &[u8]) -> Outcome<()> {
+pub(crate) fn write(file: &Path, data: &[u8]) -> Outcome<()> {
     let dir = file.parent().expect("a file in a folder");
     std::fs::create_dir_all(dir).map_err(told(dir))?;
     let new = file.with_extension("new");
@@ -179,12 +180,32 @@ fn write(file: &Path, data: &[u8]) -> Outcome<()> {
 }
 
 /// Copies of files that go, in a folder for each time.
-struct OldFiles(PathBuf);
+pub(crate) struct OldFiles(PathBuf);
 
 impl OldFiles {
-    fn new(custom: &Path) -> OldFiles {
+    pub(crate) fn new(custom: &Path) -> OldFiles {
         let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs());
         OldFiles(custom.join("before").join(time.to_string()))
+    }
+
+    /// Makes a file of `custom` be this, or not be there; what there was before is kept.
+    pub(crate) fn put(&self, custom: &Path, name: &str, data: Option<&Vec<u8>>) -> Outcome<()> {
+        let file = custom.join(name);
+        let there = match std::fs::read(&file) {
+            Ok(d) => Some(d),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(told(&file)(e)),
+        };
+        if there.as_ref() == data {
+            return Ok(());
+        }
+        if there.is_some() {
+            self.keep(&file, name)?;
+        }
+        match data {
+            Some(d) => write(&file, d),
+            None => std::fs::remove_file(&file).map_err(told(&file)),
+        }
     }
 
     /// The first and the last twenty stay.

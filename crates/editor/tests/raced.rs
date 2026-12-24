@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex};
 use assets::track::Id;
 use editor::change::{self, Move, State};
 use editor::document::{Document, Saved};
+use editor::bake::Shelf;
 use editor::game::Game;
 use editor::maths::{add, cross, dot, length, placed, sub, times, unit, V3};
+use editor::own::{Own, Saved as Kept};
 use editor::scene::{solid_triangles, Scene, What};
 use runtime::{Machine, Pad};
 
@@ -216,4 +218,63 @@ fn all_sorts_aquilaris() {
 #[test]
 fn all_sorts_mines() {
     all_sorts(17);
+}
+
+/// A new track, as "+ New track" makes it, saved and raced: all twelve pods go round it once (the player's steered by the computer
+/// too), and the game draws and holds no more than the editor says it has room for.
+#[test]
+fn an_own_track() {
+    let assets = root().join("assets");
+    if !assets::folder::is_there(&assets).unwrap_or(false) {
+        eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
+        return;
+    }
+    let custom = root().join("target/test-editor/own-raced");
+    let _ = std::fs::remove_dir_all(&custom);
+    std::fs::create_dir_all(&custom).unwrap();
+    let mut game = Game::open(&assets, &custom).unwrap();
+    let mut shelf = Shelf::default();
+    let mut own = Own::new(&game, &mut shelf, 0, 0).unwrap();
+    assert!(own.baked.problems.is_empty());
+    assert!(matches!(own.save(&mut game, &mut shelf).unwrap(), Kept::InGame));
+    let gauge = |name: &str| own.baked.gauges.iter().find(|g| g.name == name).unwrap_or_else(|| panic!("no {name}"));
+
+    let machine: Arc<Machine> = racer::machine(assets::folder::cartridge(&assets, Some(&custom)).unwrap().into(), None);
+    racer::race::to_the_line(&machine, 0).unwrap();
+    racer::draw(&machine, None);
+    let free = machine.look(|r, _| {
+        let mut m = r.mem();
+        let first = m.read_u32(0x800A_1FF0);
+        for p in (0..12).map(|k| first + 0x1EE8 * k) {
+            // (A pod with the bit 0x20 is steered by a player, one with 0x80 by the computer.)
+            let bits = m.read_u32(p + 0x60);
+            if bits & 0x20 != 0 {
+                m.write_u32(p + 0x60, bits & !0x20 | 0x80);
+            }
+        }
+        let level = m.read_u32(0x800A_2868);
+        i64::from(m.read_u32(0x800D_9DBC)) - i64::from(m.read_u32(0x800D_9DD8 + 4 * level))
+    });
+    assert!(free > 0x40000, "only {free} bytes are left");
+
+    // How many laps each has, and how far round it is.
+    let round = || {
+        machine.look(|r, _| {
+            let m = r.mem();
+            let seats = m.read_u32(0x8011_B1B8);
+            (0..12).map(|k| seats + 0x88 * k).map(|s| (m.read_u32(s + 0x78), m.read_f32(m.read_u32(s + 0x84) + 0xE0))).collect::<Vec<_>>()
+        })
+    };
+    let (mut most, mut pictures) = (0, 0);
+    while round().iter().any(|r| r.0 == 0) {
+        assert!(pictures < 90 * 60, "not all are round after 90 seconds: {:?}", round());
+        machine.run(1).unwrap();
+        pictures += 1;
+        most = most.max(machine.look(|r, _| (r.mem().read_u32(0x8012_17B0) - r.mem().read_u32(0x8012_17B4)) / 8));
+    }
+    println!("all round after {} s; {free} bytes free; at most {most} commands in a picture", pictures / 60);
+    // What the editor counts for the track, and what it keeps for the pods and all else.
+    let picture = gauge("Picture");
+    println!("{} of them reckoned for the track", picture.used);
+    assert!(most as f32 - picture.used <= 10_000.0 - picture.room, "{most} commands");
 }

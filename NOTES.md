@@ -659,7 +659,7 @@ Read with a throwaway reader over the 25 tracks: 93 to 99.9% of each file's byte
 ### A race without the menus (session 19; `racer::race`, `racer --race TRACK`)
 `racer` is a library too. `race::to_the_line` taps A through the menus (6 pictures of 16) and writes the track's number into the menu's record while the game stands still: `[[0x800A2068] + 0x5D]`, which `func_8004F358` hands to the race; also no tournament, 12 racers, 3 laps. So locked tracks work too. The race's judge is at `[0x800A2090]`: state `+8 & 0xF` (4, 5 the views before, 0 the countdown, 1 the race, 2 over), time `+0xC`. The countdown is there after some 1130 pictures, 2 s of ours if nothing is drawn. The EEPROM is a fresh one and is never written. All 25 tracks: `cargo test --release -p racer --test race` (unoptimised it takes minutes).
 
-### The track editor (design; stages 1 to 4 built)
+### The track editor (design; stages 1 to 5 built)
 **As built:** crate `editor`. `scene.rs` takes a track apart, `draw.rs` draws it on the processor (so the window and `editor --png FILE --track N --view start|above --layers seen,solid,path,...` show the same), `describe.rs` says what a thing is, `app.rs` is the window (eframe 0.34, the last for Rust 1.92). It reads through `folder::cartridge`, as the game does, so `custom/` counts. "Play" starts the program itself with `--race N`.
 
 **Changing an original (stage 4):** `change.rs` has the changes (move, turn, size, copy, delete, texture, kind of ground, triggers, points of the path), each a function on the model's and the path's structs; `document.rs` the steps back and forward (whole states, cheap by the model's `Arc`s) and the files: only what differs from the original is written into `custom/models`, `custom/splines`; what is as the original loses its file there; a file that goes or is written over is kept in `custom/before/<time>/` (the first and the last twenty times). Facts it stands on, found over the 25 tracks:
@@ -672,6 +672,17 @@ Read with a throwaway reader over the 25 tracks: 93 to 99.9% of each file's byte
 - **A trigger only works while a pod is on the ground whose surface has it** (`func_800665A4` gets `[surface + 0x3C]`); the game has room for 30 at once (the pool `"Trig"`; up to 33 are in a track, made as they are needed).
 - Walls: the pod is a ball kept out of the whole track's solid faces (`func_800678A8`, the tree `[pod + 0x13C]` is the first node), and its way of each step mustn't go through one.
 
+**A track of one's own (stage 5):** `recipe.rs` is what is kept (`custom/tracks/<name>/track.json`: points with width, lean, two walls and the kinds of ground up to the next point; four textures by the original track they are from; sky, hills, the place it takes). `bake.rs` makes the model, the race's path and the flight of it in some 10 ms, so it is made again at every movement of the mouse. `own.rs` puts it into the game and out again; `in-game.txt` beside the recipe says where it is; the name in the menu gets as much room as the original's took. `coats.rs` finds the textures of a track that can be repeated and what each is used for. `app/mine.rs` is the window's part. Facts it stands on:
+- **The path's numbers.** `ids[1]` a point's own number, by which tables are looked up (`func_8003A568`, `func_8007EE98`); `ids[2]` the number of the second way at a fork; `ids[0]` the own number, or the one that points beside each other at a fork share (`func_8007FDC0` measures the ways by it). A plain loop: `[k, k, -1 x 7, 0]`. The spline's first word `0x10000`: bent by the handles. **At most 250 stretches** (`func_800801B8`), or there are no laps. A first point that nothing leads to: a track from one place to another.
+- **The road must be one piece for each stretch.** When a track is loaded the game notes for ten places of each stretch the mesh below the path (`0x8011DCF8`, mesh `+0x3C`); a pod is found on the path again by the ground below it (`func_800807E0`). A mesh below two parts of the path far from each other gets a bit that makes it count for neither.
+- **Start and grid:** point 0 is the line; the posts and the sign are put there by the code (`func_8005FA38`); the grid is 100 behind it (`func_8005F33C`), so the road before point 0 should be straight and wide for some 250.
+- **A lost pod** is put back on ground without the bits `0x16000` (lava, fall, not here), with nobody within 900 (`func_80070BBC`). If there is none it looks for ever: the editor doesn't let a track be only of such ground.
+- **How much a picture can have:** two lists of `0x13880` bytes, 10,000 commands each, and nothing checks it. The originals come to 3000 to 5935 at most, at the start. A mesh costs up to 14. The editor lets a track have 6000 (all of it in view at once) and leaves 4000 for the pods and the rest: with the first loop 1806 are reckoned and 4808 were the most in a race. Faces have no limit of their own.
+- **Memory:** 2.67 to 3.48 MB are free in a race on the originals; the first loop leaves 3.4.
+- **The flight before the race** moves the header's node 3, 4 or 5 (by course): that node needs one animation of its place, and the path is a spline of its own by the track's number (10 points, open).
+- **What goes by the track's number and so can't be chosen yet:** the flight's spline, fog (`fog_of`), how good the other racers are (`0x800A5A2C`), which way they take at some forks (`fork_known`, planets 1, 3, 4), sounds along the way, music, snow, the zones' grid of tracks 2 and 11 (`0x800A5B5C`), moving things (`SCENE_MODELS`; they stay hidden). None of it disturbs a plain loop: it was raced in all 25 places, each with its own textures and sky.
+- **Measured on the originals:** the path 6 to 10 above the ground, the road 120 to 240 wide, points some 600 apart, hardly any slope above a quarter.
+
 The design:
 
 A program of its own, `cargo run --release -p editor`: opens the 25 tracks and makes new ones. It writes what the game reads already (a `Trak` model, splines, `tracks.json`, textures) into `custom/`, so **the ported code isn't touched**.
@@ -682,8 +693,73 @@ A program of its own, `cargo run --release -p editor`: opens the 25 tracks and m
 - **Play**: saves, bakes, starts `racer --race <track>`, which goes through the menus unseen and shows the window at the start line.
 - **Program**: eframe/egui (MIT/Apache) with its own simple 3D view; the crate `gfx` for a picture as the game draws it. Checks without a window: every command on the document is a function with a test; `editor --png FILE --track N` draws the view into `dumps/`.
 - **Order**: (1) reader and writer, (2) `racer --race`, (3) viewer, (4) changing an original, (5) new tracks from a path, (6) scenery, glTF, surfaces and triggers of one's own.
-- **Not known yet:** where the line and the grid come from (the spline's point 0 lies at the line in the three tracks looked at; **guess**), what the splines' `ids` and first word do, how the other racers choose their way at a fork, how many triangles a picture can have before the game's own list buffers are full.
 - **Licences:** blender-swe1r is GPL, SW_RACER_RE AGPL: facts only.
+
+### What the tracks contain (the yardstick for the editor)
+The aim: a new track can have everything an original has. Counted by `cargo run --release -p editor --example catalogue` (it also says which track has what how often). The lap is along the first way at each fork. Kinds by the game's names (`ground.rs` says what they do).
+
+| | track | lap | points | forks | up and down | seen / solid faces | textures | solid pieces by kind of ground |
+|---|---|---|---|---|---|---|---|---|
+| 0 | The Boonta Training Course, Tatooine | 28632 | 31 | 0 | 633 | 4132 / 1759 | 26 | Dust 23, Flat 9, Ruff 14, Side 1, Slow 33 |
+| 1 | The Boonta Classic, Tatooine | 88789 | 180 | 7 | 1122 | 15868 / 8069 | 56 | Dust 34, Fall 8, Flat 9, NRSp 40, Ruff 19, Side 1, Slow 49, Swmp 15 |
+| 2 | Beedo's Wild Ride, Ando Prime | 49723 | 135 | 4 | 1550 | 8649 / 4358 | 54 | Fall 8, Fast 5, Mirr 9, NRSp 3, NSnw 22, Ruff 11, Slip 8, Slow 11, Snow 11, Swmp 11 |
+| 3 | Howler Gorge, Ando Prime | 62595 | 121 | 2 | 3074 | 9982 / 5430 | 60 | Fall 5, Fast 5, Mirr 7, NRSp 1, NSnw 42, Ruff 9, Slip 6, Slow 9, Snow 9, Swmp 9 |
+| 4 | Andobi Mountain Run, Ando Prime | 72935 | 173 | 6 | 3147 | 11691 / 7073 | 62 | Fall 1, Fast 5, Mirr 9, NRSp 1, NSnw 43, Ruff 9, Slip 8, Slow 9, Snow 9, Swmp 9 |
+| 5 | Ando Prime Centrum, Ando Prime | 49619 | 171 | 8 | 1436 | 13281 / 3854 | 62 | Dust 27, NRSp 1, NSnw 63, Slow 4, Snow 4, Soft 31, Swmp 4 |
+| 6 | Aquilaris Classic, Aquilaris | 46937 | 83 | 8 | 723 | 9582 / 3891 | 89 | Dust 5, Flat 11, Mirr 1, NRSp 10, Wet 1 |
+| 7 | Sunken City, Aquilaris | 78099 | 124 | 12 | 1039 | 11304 / 5106 | 93 | Dust 5, Flat 11, Mirr 2, NRSp 10, Wet 2 |
+| 8 | Bumpy's Breakers, Aquilaris | 87398 | 108 | 5 | 1023 | 14625 / 5461 | 83 | Dust 2, Fall 6, Flat 5, Mirr 3, NRSp 19, Wet 3 |
+| 9 | Scrapper's Run, Ord Ibanna | 33314 | 38 | 0 | 366 | 7442 / 2319 | 65 | Fall 6, Fast 4, Flat 1, NRSp 3, Side 4 |
+| 10 | Dethro's Revenge, Ord Ibanna | 39118 | 72 | 1 | 317 | 11264 / 4759 | 67 | Fall 11, Fast 2, Flat 1, NRSp 3, Side 3 |
+| 11 | Abyss, Ord Ibanna | 50359 | 107 | 3 | 580 | 12920 / 4645 | 66 | Fall 7, Flat 1, NRSp 3, Side 7 |
+| 12 | Baroo Coast, Baroonda | 67098 | 113 | 3 | 1278 | 11096 / 3774 | 67 | Dust 3, Fall 1, NRSp 3, NSnw 8, Slow 2, Soft 3, Swst 2, Wet 4 |
+| 13 | Grabvine Gateway, Baroonda | 69463 | 129 | 4 | 1407 | 14872 / 3499 | 74 | Dust 14, Fall 1, Mirr 11, NRSp 3, NSnw 8, Ruff 3, Slow 3, Soft 14, Wet 14 |
+| 14 | Fire Mountain Rally, Baroonda | 84652 | 171 | 5 | 1630 | 14117 / 5546 | 73 | Dust 14, Fall 2, Lava 5, NRSp 6, NSnw 77, Ruff 3, Slow 8, Soft 4, Swmp 1, Wet 3 |
+| 15 | Inferno, Baroonda | 42647 | 140 | 6 | 1215 | 8417 / 4898 | 32 | Fall 2, Lava 25, NRSp 3, Slow 30, Soft 5, Swmp 8 |
+| 16 | Mon Gazza Speedway, Mon Gazza | 12159 | 16 | 2 | 60 | 2054 / 567 | 32 |  |
+| 17 | Spice Mine Run, Mon Gazza | 68316 | 97 | 7 | 1429 | 8834 / 3462 | 81 | Dust 19, Fast 10 |
+| 18 | Zugga Challenge, Mon Gazza | 78152 | 110 | 10 | 1695 | 10009 / 4591 | 76 | Dust 22, Fall 2, NRSp 3, Ruff 2, Slow 2 |
+| 19 | Vengeance, Oovo IV | 55796 | 97 | 0 | 2769 | 8616 / 4496 | 60 | Dust 1, Fast 12, Flat 2, Slow 3, ZOff 12, ZOn 2 |
+| 20 | Executioner, Oovo IV | 69865 | 137 | 4 | 3184 | 11523 / 6180 | 63 | Dust 8, Fast 19, Flat 2, Ruff 4, Slow 9, ZOff 26, ZOn 14 |
+| 21 | The Gauntlet, Oovo IV | 93342 | 146 | 2 | 1702 | 10279 / 5820 | 57 | Dust 37, Fall 3, Fast 4, Flat 2, Ruff 15, Slow 16, ZOff 17, ZOn 1 |
+| 22 | Malastare 100, Malastare | 31166 | 38 | 3 | 459 | 3785 / 1415 | 35 | Fall 2, Fast 4, Mirr 1, Ruff 2, Wet 1 |
+| 23 | Dug Derby, Malastare | 29058 | 32 | 1 | 309 | 3287 / 1300 | 30 | Ruff 2 |
+| 24 | Sebulba's Legacy, Malastare | 33064 | 54 | 3 | 465 | 3628 / 1872 | 31 | Mirr 1, Ruff 1, Wet 1 |
+
+**What there is, where, and whether a new track can have it:**
+
+| Feature | In the originals | New track |
+|---|---|---|
+| A closed way with bends, slopes, banks, walls, any width | all | yes |
+| Fast, slow, slippery, rough, dust, snow behind the pod, water, swamp, lava, falling, soft, not put back here | Fast 10 tracks, Slow 14, Slip 3, Ruff 13, Dust 14, Snow 4, Wet 8, Swmp 7, Lava 2, Fall 15, Soft 5, NRSp 16 | yes, a stretch at a time, over the whole width (not a strip or a patch) |
+| Very slow (Swst), level (Flat) | 1 track, 11 | yes |
+| A bridge over the way itself | many (**guess**) | yes, by crossing it |
+| Textures and sky of any track | all | yes; colours of the vertices only from light and height |
+| Forks and short cuts | 22 tracks, 1 to 12 each; none in 0, 9, 19 | no: stage 6 |
+| Scenery: rocks, buildings, stands, arches | all | no: stage 6 (pieces of originals, glTF) |
+| Tunnels and roofs | not counted | no |
+| No weight (ZOn, ZOff) | 19, 20, 21 | no: needs a tube to fly in, and what the path does there |
+| Snow or rain not falling in a place (NSnw), mirrors (Mirr), Side | 7, 9, 5 tracks | no: easy ones to add; mirrors need a look at what is drawn twice |
+| Light and fog of a place's own, echo | all; echo 16 | no |
+| Zones: parts of a track that are only there from some places | all | no: all of a new track is always there, and that is what sets its size |
+| Textures that run (water, lava) | 20 tracks | no |
+| Things that move and turn | all move something, 23 turn something | no |
+| Triggers | 21 (all but 9, 10, 11, 16) | no; can be copied and moved in an original |
+| Light streaks (`"Data"`, **guess**) | 12 | no |
+| Pieces shown by a trigger | 6, 7, 8, 17, 18 | no |
+
+**Triggers by kind** (what they do from `func_8007D3CC`, `func_8007CD50` and what these call; mostly **guess** until seen in a race):
+- *A thing that bursts when a pod runs into it, and slows it down:* 100 (tracks 2 to 5), 102 (19, 20, 21), 202 (0 to 4, 15), 212 (12, 13); 314 (22, 23, 24) and 501 (15) burst without being hit.
+- *Something in the pod's way or thrown up by it:* 108 (2, 3).
+- *The camera shakes, something starts to move:* 105 (4), 312 (23), 213 (13, 14), 306 (8).
+- *Things fall ahead of the pod:* 106 (21), 203 (1).
+- *Something is started or turned round:* 101 (19, 20), 304 (6, 7), 307 (6, 7, 8).
+- *A pod loses an engine:* 104 (19).
+- *Something is hidden:* 103 (2, 3, 4).
+- *A model of the planet's put there, nothing else found:* 208 (0, 1), 211 (13, 14, 15, 17, 18), 308 (6, 7, 8), 310 (17, 18).
+- *Not known:* 107 (20), 301 (22), 503 (15).
+
+**The order that seems best** after stage 6: ground in strips and patches; running textures; NSnw, light, fog and echo by stretch; tunnels; zones made by the program itself (larger tracks); triggers from a list of ready ones, each seen in a race first; things that move; no weight last.
 
 ## Upstream projects (checked 2026-09-28)
 
@@ -1238,22 +1314,26 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 
 ### 2026-12-24 — Session 19
 
-**Done** (the track editor, stages 1 to 4 of 6)
+**Done** (the track editor, stages 1 to 5 of 6)
 - **`assets::track`**: the tracks' models as structs and back; the 25 byte for byte, and laid out in another order they give the same pictures in a race.
 - **`racer --race TRACK`**: through the menus unseen, all 25.
 - **The crate `editor`**: the viewer, then changing an original (Facts: "The track editor"), with undo, saving into `custom/` and back to the original. `cargo run --release -p editor`.
 - **After the user's first try** ("it will sometimes select multiple things at once like they're linked"): each thing is separate.
-- **Tests**: `editor` 23 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 23; all pass. The ported code wasn't touched, so the rest wasn't run.
+- **New tracks from a path** (Facts: "A track of one's own" under "The track editor"): points, width, lean, walls, ground, textures, hills, limits; the first loop is raced a full lap by all twelve, and in all 25 places.
+- **The catalogue** of what the 25 tracks contain (Facts: "What the tracks contain"), the yardstick for the user's aim: a new track can have any feature of an original.
+- **Tests**: `editor` 34 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 23; all pass. The ported code wasn't touched, so the rest wasn't run.
 
 **Surprises**
 - Seen and solid pieces are apart, even for one and the same rock: the editor has a button that chooses both.
 - A race that loads for a few ticks longer slowly becomes another race.
+- Marks along the walls of the first loop weren't holes: a light dot in the corner of the original's wall texture.
 
 **In progress / not done**
-- The user tries stage 4. A changed texture doesn't keep a movement the old one had (its animation belongs to the old material). Points of the path can be moved, not added.
-- Most kinds of triggers aren't understood.
+- The user tries stage 5.
+- A changed texture of an original doesn't keep a movement the old one had (its animation belongs to the old material). Points of an original's path can be moved, not added.
+- What most kinds of triggers do is read from the code, not seen.
 - main is ahead of origin/main; push only when the user says so.
 
 **Suggested next step**
-1. Stage 5, a new track from a path. First find out: what the path's `ids` and first word do, how the other racers choose at a fork, how many triangles a picture can have.
-2. Stage 6: scenery, glTF, forks.
+1. Stage 6: scenery (pieces of the originals, glTF from Blender), forks (`ids` as above; both ways need a road each and the ways' numbers).
+2. Then the list in "What the tracks contain".

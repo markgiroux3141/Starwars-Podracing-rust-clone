@@ -27,6 +27,11 @@ impl State {
         State { track, spline, apart }
     }
 
+    /// Of a track just made: its pieces stay as they are.
+    pub fn made(track: Track, spline: Spline) -> State {
+        State { track, spline, apart: Arc::default() }
+    }
+
     /// The model for the files.
     pub fn model(&self) -> Track {
         put_together(&self.track, &self.apart)
