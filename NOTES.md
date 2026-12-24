@@ -634,7 +634,8 @@ The user's aim: nothing of the original in the program or the repository. Somebo
 - **The compressor is the original's**, a classic LZSS with a binary tree, down to a fault of it (QUIRK in `lzss.rs`: "none" is place 0 and gets removed from the tree like a string). All 92 packed models come out the same.
 - **The sound area** `0xAF4B0..0x102ABB0`: the main bank (bank `0xAF4B0`, samples `0xB8960`, both in the code), then by tables at `0x8009A3A8`/`A460` and `0x8009A4BC`/`A574` two of 23 banks (the racers'), and at `0x8009A5E0`/`A690` six more. No sequences: the music is samples. Every bank has one instrument, all books are 2 by 4. Played at 22050 Hz.
 - **Where a block's own files don't fit in its place**, its table stays and its parts go behind the cartridge's end: the game only wants them one behind the other. Tried with a longer spline: the race is the same.
-- **Not possible yet:** more textures, models or tracks than the original has (the game stops above 1700 textures); a main bank with another number of sounds.
+- **Textures of one's own** go behind the originals': `custom/textures/1648.png` to `1699.png` (the game's table has room for 1700, 1648 are the original's). Numbers left out between them get a tiny one.
+- **Not possible yet:** more models or tracks than the original has; more than 52 new textures; a main bank with another number of sounds.
 
 ### Track models (probed after session 18; `tools/track_tree.py`)
 Read with a throwaway reader over the 25 tracks: 93 to 99.9% of each file's bytes explained (median 98.8%), no triangle that doesn't decode, every mesh's collision counts add up; drawn from above, ground, collision and spline lie on one another. **Facts** unless marked guess. **`assets::track` reads and writes them** (session 19): all 25 come out byte for byte the same.
@@ -659,7 +660,7 @@ Read with a throwaway reader over the 25 tracks: 93 to 99.9% of each file's byte
 ### A race without the menus (session 19; `racer::race`, `racer --race TRACK`)
 `racer` is a library too. `race::to_the_line` taps A through the menus (6 pictures of 16) and writes the track's number into the menu's record while the game stands still: `[[0x800A2068] + 0x5D]`, which `func_8004F358` hands to the race; also no tournament, 12 racers, 3 laps. So locked tracks work too. The race's judge is at `[0x800A2090]`: state `+8 & 0xF` (4, 5 the views before, 0 the countdown, 1 the race, 2 over), time `+0xC`. The countdown is there after some 1130 pictures, 2 s of ours if nothing is drawn. The EEPROM is a fresh one and is never written. All 25 tracks: `cargo test --release -p racer --test race` (unoptimised it takes minutes).
 
-### The track editor (design; stages 1 to 5 built)
+### The track editor (design; stages 1 to 6 built)
 **As built:** crate `editor`. `scene.rs` takes a track apart, `draw.rs` draws it on the processor (so the window and `editor --png FILE --track N --view start|above --layers seen,solid,path,...` show the same), `describe.rs` says what a thing is, `app.rs` is the window (eframe 0.34, the last for Rust 1.92). It reads through `folder::cartridge`, as the game does, so `custom/` counts. "Play" starts the program itself with `--race N`.
 
 **Changing an original (stage 4):** `change.rs` has the changes (move, turn, size, copy, delete, texture, kind of ground, triggers, points of the path), each a function on the model's and the path's structs; `document.rs` the steps back and forward (whole states, cheap by the model's `Arc`s) and the files: only what differs from the original is written into `custom/models`, `custom/splines`; what is as the original loses its file there; a file that goes or is written over is kept in `custom/before/<time>/` (the first and the last twenty times). Facts it stands on, found over the 25 tracks:
@@ -681,7 +682,26 @@ Read with a throwaway reader over the 25 tracks: 93 to 99.9% of each file's byte
 - **Memory:** 2.67 to 3.48 MB are free in a race on the originals; the first loop leaves 3.4.
 - **The flight before the race** moves the header's node 3, 4 or 5 (by course): that node needs one animation of its place, and the path is a spline of its own by the track's number (10 points, open).
 - **What goes by the track's number and so can't be chosen yet:** the flight's spline, fog (`fog_of`), how good the other racers are (`0x800A5A2C`), which way they take at some forks (`fork_known`, planets 1, 3, 4), sounds along the way, music, snow, the zones' grid of tracks 2 and 11 (`0x800A5B5C`), moving things (`SCENE_MODELS`; they stay hidden). None of it disturbs a plain loop: it was raced in all 25 places, each with its own textures and sky.
+- **What goes for a fork** is under "Side roads" below.
 - **Measured on the originals:** the path 6 to 10 above the ground, the road 120 to 240 wide, points some 600 apart, hardly any slope above a quarter.
+
+**Side roads (stage 6):** `Recipe.sides`: each leaves at a point, comes back at a later one and has points of its own. `bake.rs` makes both roads whole and takes out what lies on the other (`join`, `level`). Facts it stands on:
+- **Numbers at a fork.** `ids[0]` is in all 25 originals the longest way from the start counted in points, so points beside each other share it; `ids[1]` stays the point's own number; `ids[2]` is the number of the extra stretch. In the originals no fork is at the start and no way comes back at point 0; the editor keeps to that.
+- **Which way the other racers take:** drawn at random at each fork (`fork_drawn`); `fork_known` forces a way only in certain stretches of the places with `[0x800A5B6C]` 1 to 6.
+- **The seam:** two roads count as one ground where their heights differ by less than 45, near a fork by less than 160: in a leaning bend the outer edge lies that much above the side road, and with 45 there was a hole in the wall.
+- **Raced:** twelve pods for 60 s over tracks with forks: all come round, most use the side roads, at most 6136 of 10,000 commands. Pods are wrecked in pairs, by each other: 5 without a fork, 9, 2 and 0 with one.
+
+**Scenery (stage 6):** `scenery.rs`. A recipe names a thing by its track, its middle and its size (never a copy), or by its file in `custom/scenery`; place, height, turn, size, and whether pods run into it. Facts:
+- **8777 different shapes** in the 25 tracks, found in some 0.05 s a track. Wider than 600 counts as landscape.
+- A thing stands on the ground by the outline of its foot, so that one corner just touches and none hangs.
+- Where the original has nothing solid for a thing, the solid shape is made of the faces that are seen.
+- **Raced:** 30 things of six planets and two huts from Blender: all round after 57 s, at most 4885 commands, 3.2 MB free.
+
+**Models from Blender (stage 6):** `model.rs` reads `.glb` with the crate `gltf` (MIT/Apache). One metre is 10 of the game's units. Objects with "solid" in their name are what pods run into and aren't seen; without any, the seen faces are solid.
+- **Pictures** become 64 by 64 with 16 colours, or 64 by 32 (32 by 64) with 256, whichever is more like the original; the numbers in the texture's description are as the originals have them. No smaller versions, so far away they flicker a little (**guess**, not compared).
+- **Limits:** the largest mesh of an original has 1080 seen faces and 393 solid ones; the editor makes pieces of 300. Every solid mesh of the originals has a material, also the 2601 that can't be seen: so ours do too.
+- `own.rs` gives the textures numbers when the track is saved, the same picture the same number in all tracks; ones that no track needs go to `custom/before`.
+- The tests' model, `crates/editor/tests/data/hut.glb`, is our own: `hut.py` beside it makes it in Blender.
 
 The design:
 
@@ -735,8 +755,8 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 | Very slow (Swst), level (Flat) | 1 track, 11 | yes |
 | A bridge over the way itself | many (**guess**) | yes, by crossing it |
 | Textures and sky of any track | all | yes; colours of the vertices only from light and height |
-| Forks and short cuts | 22 tracks, 1 to 12 each; none in 0, 9, 19 | no: stage 6 |
-| Scenery: rocks, buildings, stands, arches | all | no: stage 6 (pieces of originals, glTF) |
+| Forks and short cuts | 22 tracks, 1 to 12 each; none in 0, 9, 19 | yes; not at the start, and a side road has none of its own |
+| Scenery: rocks, buildings, stands, arches | all | yes: any thing of the 25 tracks, parts of the landscape too, and models from Blender |
 | Tunnels and roofs | not counted | no |
 | No weight (ZOn, ZOff) | 19, 20, 21 | no: needs a tube to fly in, and what the path does there |
 | Snow or rain not falling in a place (NSnw), mirrors (Mirr), Side | 7, 9, 5 tracks | no: easy ones to add; mirrors need a look at what is drawn twice |
@@ -759,7 +779,7 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 - *A model of the planet's put there, nothing else found:* 208 (0, 1), 211 (13, 14, 15, 17, 18), 308 (6, 7, 8), 310 (17, 18).
 - *Not known:* 107 (20), 301 (22), 503 (15).
 
-**The order that seems best** after stage 6: ground in strips and patches; running textures; NSnw, light, fog and echo by stretch; tunnels; zones made by the program itself (larger tracks); triggers from a list of ready ones, each seen in a race first; things that move; no weight last.
+**The order that seems best** for the rest: ground in strips and patches; running textures; NSnw, light, fog and echo by stretch; tunnels; zones made by the program itself (larger tracks); triggers from a list of ready ones, each seen in a race first; things that move; no weight last.
 
 ## Upstream projects (checked 2026-09-28)
 
@@ -1314,26 +1334,28 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 
 ### 2026-12-24 — Session 19
 
-**Done** (the track editor, stages 1 to 5 of 6)
+**Done** (the track editor, all six stages)
 - **`assets::track`**: the tracks' models as structs and back; the 25 byte for byte, and laid out in another order they give the same pictures in a race.
 - **`racer --race TRACK`**: through the menus unseen, all 25.
 - **The crate `editor`**: the viewer, then changing an original (Facts: "The track editor"), with undo, saving into `custom/` and back to the original. `cargo run --release -p editor`.
 - **After the user's first try** ("it will sometimes select multiple things at once like they're linked"): each thing is separate.
 - **New tracks from a path** (Facts: "A track of one's own" under "The track editor"): points, width, lean, walls, ground, textures, hills, limits; the first loop is raced a full lap by all twelve, and in all 25 places.
 - **The catalogue** of what the 25 tracks contain (Facts: "What the tracks contain"), the yardstick for the user's aim: a new track can have any feature of an original.
-- **Tests**: `editor` 34 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 23; all pass. The ported code wasn't touched, so the rest wasn't run.
+- **Side roads, scenery of the originals, models from Blender** (Facts: under "The track editor").
+- **Tests**: `editor` 50 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
 
 **Surprises**
 - Seen and solid pieces are apart, even for one and the same rock: the editor has a button that chooses both.
 - A race that loads for a few ticks longer slowly becomes another race.
 - Marks along the walls of the first loop weren't holes: a light dot in the corner of the original's wall texture.
+- A hole in the wall where a side road leaves a leaning bend was real: seen in a picture first, then made into a test. A thin crack at the tips of the walls there is only checked by eye.
 
 **In progress / not done**
-- The user tries stage 5.
+- The user tries stage 6.
 - A changed texture of an original doesn't keep a movement the old one had (its animation belongs to the old material). Points of an original's path can be moved, not added.
 - What most kinds of triggers do is read from the code, not seen.
 - main is ahead of origin/main; push only when the user says so.
 
 **Suggested next step**
-1. Stage 6: scenery (pieces of the originals, glTF from Blender), forks (`ids` as above; both ways need a road each and the ways' numbers).
-2. Then the list in "What the tracks contain".
+1. What the user finds in stage 6.
+2. Then the rows with "no" in "What the tracks contain", in the order given below that table: ground in strips and patches first.
