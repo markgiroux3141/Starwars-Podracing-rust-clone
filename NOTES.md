@@ -636,6 +636,30 @@ The user's aim: nothing of the original in the program or the repository. Somebo
 - **Where a block's own files don't fit in its place**, its table stays and its parts go behind the cartridge's end: the game only wants them one behind the other. Tried with a longer spline: the race is the same.
 - **Not possible yet:** more textures, models or tracks than the original has (the game stops above 1700 textures); a main bank with another number of sounds.
 
+### Track models (probed after session 18; `tools/track_tree.py`)
+Read with a throwaway reader over the 25 tracks: 93 to 99.9% of each file's bytes explained (median 98.8%), no triangle that doesn't decode, every mesh's collision counts add up; drawn from above, ground, collision and spline lie on one another. **Facts** unless marked guess; nothing is ported or tested yet.
+- **Header:** `"Trak"`, node offsets up to -1, then optional `"Data"` (count, words: `"LStr"` and three floats each, light streaks, **guess**), `"Anim"` (offsets up to 0), `"AltN"`, `"HEnd"`. Tracks have 6 node words: `[0]` the track, `[1]` the same node again, `[2]` a `0xD065` node with one child, a `0xD066` (**guess**: the backdrop that goes with the camera), `[3]`..`[5]` empty `0xD065` nodes, one per course that uses the model: what the flight before the race moves (`func_8005E1A4` takes words `+0xC`..`+0x14`). Every offset in a file is from its start and has its bit in the mask.
+- **Node:** type `+0`, flag words `+4`, `+8`, halfwords `+0xC`, `+0xE`, word `+0x10`, count `+0x14`, children `+0x18`; sizes `0x3064` 0x38 (box of 6 floats at `+0x1C`), `0x5064` 0x1C, `0x5065` 0x20, `0x5066` 0x44, `0xD064` 0x4C (3x4 at `+0x1C`), `0xD065` 0x58 (and a pivot), `0xD066` 0x6C (**guess** beyond 0x1C). The children of `0x3064` are meshes. A node or a list can be used more than once. Names and shapes agree with what SW_RACER_RE says of the PC version.
+- **Mesh** (0x40): material `+0`, surface `+4`, box `+8`, groups `+0x20` (u16), their kind `+0x22` (3 triangles, 4 quads, 5 strips), strip lengths (u32 each) `+0x24`, collision points (s16 x 3) `+0x2C` and how many `+0x38`, display list `+0x30`, vertices (16 bytes, the N64's) `+0x34` and how many `+0x3A`. **A mesh can be seen, solid or both.** Lists only use `G_VTX`, `G_CULLDL`, `G_TRI1`, `G_TRI2`, `G_ENDDL`. All points are s16 in world units: the solid ones of the 25 tracks lie within 17000 of the middle.
+- **Material** (0x10): flags, texture part `+8` (0x40; formats, sizes, the reference at `+0x38`), drawing part `+0xC` (0x34: combiner, blender, colours).
+- **Surface** (0x40): what the ground does. Halfword `+0` bits (`func_80066A80`, `ground_kinds`), kinds `+0x2C` by bit (0 ZOn, 1 ZOff, 2 Fast, 3 Slow, 4 Swst, 5 Slip, 10 Swmp, 13 Lava, 14 Fall, 15 Soft, 17 Flat; all names at `0x800AABA0`, `func_800438BC`), light and fog from `+4` (`func_800408D0`, `func_80040CE8`), echo bit 0 of `h[+0x30]`, **zones** `+0x34`/`+0x38`, triggers `+0x3C`.
+- **Zones:** the pod's word `+0x26C` loses the bits of the ground's `+0x34` and gets those of `+0x38` (never the low 8). The track's groups carry such bits in their flag words above the low 8, so driving over a piece of ground decides which parts of the track exist for it (**guess**: drawn and solid). A new track can have all bits set everywhere.
+- **Trigger** (0x2C): place, direction, width `+0x18`, height `+0x1C`, node `+0x20`, kind `h[+0x24]`, flags `h[+0x26]`, next `+0x28` (`func_800665A4`, `func_8007D3CC`). The kinds go with the planet: 1xx, 2xx, 3xx, 5xx.
+- **By the track's number, not in its model:** the flight's spline (`FLIGHTS`), the moving things of the planet (`SCENE_MODELS`), snow or rain, a few boxes in the code (`[race + 0x1AC]` planet, `[race + 0x1C0]` course). The Boonta Training Course (planet 0, course 0, model 115, spline 74, flight 0x19) is the smallest set and open from the start.
+- **Room:** 3.3 MB of the heap are free in a race on that track (its model is 0.2 MB, the biggest 0.77 MB). 1648 textures of at most 1700. The menus to a race, unseen: under 4 s.
+
+### The track editor (design; to be built)
+A program of its own, `cargo run --release -p editor`: opens the 25 tracks and makes new ones. It writes what the game reads already (a `Trak` model, splines, `tracks.json`, textures) into `custom/`, so **the ported code isn't touched**.
+- **`assets::track`**, no window: `Trak` bytes <-> a tree of Rust structs, words not understood kept as they are. Two proofs: the 25 originals come out byte for byte; laid out anew (other order and places), a race on one gives the same pictures.
+- **Two kinds of document.** An *original opened* keeps its meshes: things are moved, copied, deleted, given another texture, surface or trigger. A *track of one's own* is a recipe, `custom/tracks/<name>/track.json`: a path with width, bank and a cross-section for each point, a set of textures, scenery; "bake" makes the model, the race's spline and the flight's of it. The recipe is what is kept; the baked files can be made again at any time.
+- **Road from a path**: the shape is swept along the curve, giving the seen meshes (pieces of at most 32 vertices for the chip, with boxes), the solid ones (strips), and the surface kind by stretch. Scenery: pieces taken out of the originals (a reference to them, never a copy in the repository) and glTF files made in Blender.
+- **A track takes the place of one of the 25** at first, the Training Course by default, and has the planet's sky, music and moving things from it. More than 25, and one's own entry in the menu, later.
+- **Play**: saves, bakes, starts `racer --race <track>`, which goes through the menus unseen and shows the window at the start line.
+- **Program**: eframe/egui (MIT/Apache) with its own simple 3D view; the crate `gfx` for a picture as the game draws it. Checks without a window: every command on the document is a function with a test; `editor --png FILE --track N` draws the view into `dumps/`.
+- **Order**: (1) reader and writer, (2) `racer --race`, (3) viewer, (4) changing an original, (5) new tracks from a path, (6) scenery, glTF, surfaces and triggers of one's own.
+- **Not known yet:** where the line and the grid come from (the spline's point 0 lies at the line in the three tracks looked at; **guess**), what the splines' `ids` and first word do, how the other racers choose their way at a fork, how many triangles a picture can have before the game's own list buffers are full.
+- **Licences:** blender-swe1r is GPL, SW_RACER_RE AGPL: facts only.
+
 ## Upstream projects (checked 2026-09-28)
 
 | Project | Licence | State / how we use it |
@@ -1180,9 +1204,9 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 
 **In progress / not done**
 - No sound. No editable form of the models. Own sounds can't be put in yet.
-- main is ahead of origin/main; push only when the user says so.
+- main was pushed at the end; push only when the user says so.
 
 **Suggested next step**
-1. **The models' format as files one can edit** (a track first: its meshes, what the pod collides with, its triggers), so that a track of one's own can be made: model, spline, a line in `tracks.json`.
+1. **The track editor** (Facts: "Track models", "The track editor"): first `assets::track`, the reader and writer of the models.
 2. The sound: the mixer of the audio microcode, a device; then an encoder for WAVs of one's own.
 3. `data.bin` split up: the pods' numbers, the texts.
