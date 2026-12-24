@@ -20,9 +20,9 @@ commands:
   recomp              Run N64Recomp with recomp.toml into generated/ (replacing
                       it). N64Recomp.exe defaults to third_party/N64Recomp/build;
                       override with RACER_N64RECOMP_EXE.
-  extract             Dump the asset blocks from baserom.z64 into extracted/
-                      (gitignored), decompress models, decode referenced
-                      textures to PNG (extracted/png, textures.csv).
+  extract             Take the game's data out of baserom.z64 into assets/
+                      (gitignored): pictures, sounds, splines, models, tables.
+                      The program does it itself if the folder isn't there.
   next-function [-n N] [--subsystem S] [--toward func_XXXXXXXX]
                       Propose port targets: status recomp, no indirect calls,
                       every callee verified. Lowest depth first, preferring S.

@@ -82,6 +82,144 @@ pub fn decompress(input: &[u8]) -> Result<Decompressed, Error> {
     }
 }
 
+/// The longest repeat there can be, and the shortest that is worth its two bytes.
+const LONGEST: usize = 17;
+const SHORTEST: usize = 2;
+
+/// The strings of the window (each place's next [`LONGEST`] bytes) as a sorted binary tree, by which the original's
+/// compressor found repeats. Which of several equally long ones is taken depends on the tree's shape, so it is kept as there: no
+/// balancing, a string met again in full takes the old one's place, one removed is replaced by the next smaller.
+/// Place 0 is never a string: it stands for "none".
+///
+/// QUIRK: "none" is told what it hangs from all the same, and is removed like any other when the window comes round to
+/// it. That cuts whatever is the smaller one below that string then off the tree, and what was cut off still
+/// changes the tree when it is removed itself.
+struct Tree {
+    up: Vec<usize>,
+    /// The smaller, the larger ones below.
+    down: Vec<[usize; 2]>,
+    window: Vec<u8>,
+}
+
+/// Where the tree hangs, as the larger one below.
+const ROOT: usize = WINDOW;
+
+impl Tree {
+    fn new() -> Self {
+        Tree { up: vec![0; WINDOW + 1], down: vec![[0; 2]; WINDOW + 1], window: vec![0; WINDOW] }
+    }
+
+    /// Puts `new` where `old` hangs: on `side` if `old` is there, else on the other, whatever is there (see QUIRK).
+    fn hang(&mut self, old: usize, new: usize, side: usize) {
+        let up = self.up[old];
+        let side = if self.down[up][side] == old { side } else { 1 - side };
+        self.down[up][side] = new;
+        self.up[new] = up;
+    }
+
+    /// `new` has everything `old` had.
+    fn replace(&mut self, old: usize, new: usize) {
+        self.hang(old, new, 0);
+        self.down[new] = self.down[old];
+        for below in self.down[new] {
+            self.up[below] = new;
+        }
+        self.up[old] = 0;
+    }
+
+    fn remove(&mut self, p: usize) {
+        if self.up[p] == 0 {
+            return;
+        }
+        match self.down[p] {
+            [below, 0] | [0, below] => {
+                self.hang(p, below, 1);
+                self.up[p] = 0;
+            }
+            [mut next, _] => {
+                while self.down[next][1] != 0 {
+                    next = self.down[next][1];
+                }
+                self.remove(next);
+                self.replace(p, next);
+            }
+        }
+    }
+
+    /// Puts in the string at `p`; how long the best repeat of it is, and where.
+    fn add(&mut self, p: usize) -> (usize, usize) {
+        if p == 0 {
+            return (0, 0);
+        }
+        self.down[p] = [0; 2];
+        let mut best = (0, 0);
+        let (mut at, mut side) = (ROOT, 1);
+        loop {
+            let below = self.down[at][side];
+            if below == 0 {
+                (self.down[at][side], self.up[p]) = (p, at);
+                return best;
+            }
+            at = below;
+            let byte = |k: usize| self.window[k % WINDOW];
+            let same = (0..LONGEST).take_while(|&i| byte(p + i) == byte(at + i)).count();
+            if same >= best.0 {
+                best = (same, at);
+                if same == LONGEST {
+                    self.replace(at, p);
+                    return best;
+                }
+            }
+            side = usize::from(byte(p + same) >= byte(at + same));
+        }
+    }
+}
+
+/// The other way: a stream that [`decompress`] and the game turn into `data`. It is, byte for byte, what the original's
+/// makers got (all 92 compressed models of the USA ROM, `tests/rom.rs`).
+pub fn compress(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![];
+    let (mut flags, mut bit) = (0, 8);
+    let mut give = |literal: bool, bytes: &[u8]| {
+        if bit == 8 {
+            (flags, bit) = (out.len(), 0);
+            out.push(0);
+        }
+        out[flags] |= u8::from(literal) << bit;
+        bit += 1;
+        out.extend_from_slice(bytes);
+    };
+    let mut tree = Tree::new();
+    let mut ahead = data.len().min(LONGEST);
+    tree.window[START..START + ahead].copy_from_slice(&data[..ahead]);
+    (tree.down[ROOT][1], tree.up[START]) = (START, ROOT);
+    let (mut at, mut read, mut best) = (START, ahead, (0, 0));
+    while ahead > 0 {
+        let (length, from) = (best.0.min(ahead), best.1);
+        let step = if length < SHORTEST {
+            give(true, &[tree.window[at]]);
+            1
+        } else {
+            give(false, &[((length - SHORTEST) << 4 | from >> 8) as u8, from as u8]);
+            length
+        };
+        for _ in 0..step {
+            let next = (at + LONGEST) % WINDOW;
+            tree.remove(next);
+            match data.get(read) {
+                Some(&b) => (tree.window[next], read) = (b, read + 1),
+                None => ahead -= 1,
+            }
+            at = (at + 1) % WINDOW;
+            if ahead > 0 {
+                best = tree.add(at);
+            }
+        }
+    }
+    give(false, &[0, 0]);
+    out
+}
+
 /// A "Comp" block: the 12-byte header and its stream.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Comp<'a> {
@@ -116,6 +254,22 @@ mod tests {
         let d = decompress(&s).unwrap();
         assert_eq!(d.data, b"abcabcab");
         assert_eq!(d.consumed, s.len());
+    }
+
+    #[test]
+    fn there_and_back() {
+        let mut x = 1u32;
+        for (n, letters) in [(0, 1), (1, 1), (17, 1), (18, 1), (5000, 1), (20_000, 3), (20_000, 256), (9000, 20)] {
+            let data: Vec<u8> = (0..n)
+                .map(|_| {
+                    x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                    ((x >> 16) % letters) as u8
+                })
+                .collect();
+            let packed = compress(&data);
+            let d = decompress(&packed).unwrap();
+            assert!(d.data == data && d.consumed == packed.len(), "{n} of {letters}");
+        }
     }
 
     #[test]

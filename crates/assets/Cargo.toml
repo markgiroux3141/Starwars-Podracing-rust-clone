@@ -9,3 +9,7 @@ publish.workspace = true
 # Deliberately no dependency on `game`: ports there call other functions
 # through N64Recomp's C symbols, which only the oracle or the game build
 # provide (NOTES.md, "How ports call other functions").
+
+[dependencies]
+png = "0.18"
+serde_json = "1"

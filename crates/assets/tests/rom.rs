@@ -5,7 +5,7 @@
 //! baserom.z64 is absent. The oracle, and so `cargo test` as a whole, needs
 //! the ROM anyway.
 
-use assets::{fit, Blocks, Fit, Format, MODEL_TAGS};
+use assets::{fit, lzss, Blocks, Fit, Format, MODEL_TAGS};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -147,4 +147,30 @@ fn splines_link_up() {
     }
     assert_eq!((b.splines.count, points, open), (91, 5076, 41));
     assert_eq!(forks, 136 + 3);
+}
+
+/// What the compressor makes of each compressed model is what the ROM has.
+#[test]
+fn compressing_gives_the_original_bytes() {
+    let Some(rom) = rom() else { return };
+    let blocks = Blocks::read(&rom).unwrap();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let check = || {
+        let mut seen = 0;
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if i >= blocks.models.count {
+                return seen;
+            }
+            let entry = blocks.models.entry(i)[1].unwrap();
+            let Some(c) = lzss::parse_comp(entry) else { continue };
+            let d = lzss::decompress(c.stream).unwrap();
+            let packed = lzss::compress(&d.data);
+            let same = packed.iter().zip(c.stream).take_while(|(a, b)| a == b).count();
+            assert!(packed == c.stream[..d.consumed], "model {i}: different from byte {same:#x} of {:#x} on ({:#x})", d.consumed, packed.len());
+            seen += 1;
+        }
+    };
+    let seen: usize = std::thread::scope(|s| (0..4).map(|_| s.spawn(check)).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).sum());
+    assert_eq!(seen, 92);
 }

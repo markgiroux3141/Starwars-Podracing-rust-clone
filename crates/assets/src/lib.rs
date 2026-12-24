@@ -9,7 +9,10 @@
 //! slices, not RDRAM. Decompression is [`lzss`], which is differentially
 //! tested against the original.
 
+pub mod folder;
 pub mod lzss;
+pub mod picture;
+pub mod sound;
 
 use std::borrow::Cow;
 use std::fmt;
@@ -212,6 +215,13 @@ pub enum Format {
 }
 
 impl Format {
+    pub const ALL: [Format; 9] =
+        [Format::Rgba16, Format::Rgba32, Format::Ci4, Format::Ci8, Format::Ia4, Format::Ia8, Format::Ia16, Format::I4, Format::I8];
+
+    pub fn code(self) -> u16 {
+        (0..0x500).find(|&c| Format::from_code(c) == Some(self)).unwrap()
+    }
+
     pub fn from_code(code: u16) -> Option<Self> {
         Some(match code {
             0x002 => Format::Rgba16,

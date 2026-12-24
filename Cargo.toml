@@ -20,6 +20,16 @@ sha1 = "0.10"
 proptest = "1"
 flate2 = "1"
 
+# There are some 240 test programs, all linked again when `game` changes. With debug information and the compiler's cache of
+# half-built pieces that was 220 GB in a day (NOTES.md, "Disk space"). A panic names its line without them; for a debugger:
+# `--config profile.dev.debug=1`.
+[profile.dev]
+debug = 0
+incremental = false
+
 # (Every pixel goes through it: unoptimised, the tests that draw would take minutes.)
+[profile.dev.package.assets]
+opt-level = 3
+
 [profile.dev.package.gfx]
 opt-level = 3

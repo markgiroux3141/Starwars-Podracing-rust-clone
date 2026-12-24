@@ -6,6 +6,9 @@
 /baserom.*
 /rom/
 /extracted/
+# (The game's data, taken out of the user's ROM; the user's own files over it.)
+/assets/
+/custom/
 /snapshots/
 /dumps/
 /replays/

@@ -5,6 +5,7 @@ Behaviour-accurate Rust reimplementation of Star Wars Episode I: Racer (N64, USA
 ## Start of session
 - `cargo xtask verify-rom` must pass (checks `baserom.z64` against `rom/EXPECTED.sha1`).
 - Read the latest session entry in NOTES.md.
+- Look at the free space on the drive; if `target/` has grown past 20 GB, delete `target/debug` (NOTES.md, "Disk space").
 
 ## Per-function loop
 1. Pick the target (`cargo xtask next-function`, or as directed).
