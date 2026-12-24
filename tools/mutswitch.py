@@ -82,13 +82,13 @@ def rules(lines):
             if ' > ' in m[2]:
                 add(s.replace(' > ', ' >= '), '> as >=')
             continue
-        if re.match(r'(sw|sh|sb|sd|g\[|ctx\.gpr\[|f\[|ctx\.fpr\[)', s) and s.endswith(';') and s.count('(') == s.count(')'):
+        if re.match(r'((?:io_|any_)?sw|sh|sb|sd|g\[|ctx\.gpr\[|f\[|ctx\.fpr\[)', s) and s.endswith(';') and s.count('(') == s.count(')'):
             add('', 'dropped')
         for a, b in SWAP:
             if re.search(r'(?<![\w:])' + re.escape(a), s):
                 add(re.sub(r'(?<![\w:])' + re.escape(a), b, s), f'{a[:-1]} as {b[:-1]}')
-        for m in re.finditer(r'(?<!\w)(lw|sw|lhu?|sh|lbu?|sb|ld|sd)\(m, (g\[\w+\]|ctx\.gpr\[\w+\]|li\(\w+\)), (-?\w+)', s):
-            w = WIDTH[m[1]]
+        for m in re.finditer(r'(?<!\w)((?:io_|any_)?[ls]w|lhu?|sh|lbu?|sb|ld|sd)\(m, (g\[\w+\]|ctx\.gpr\[\w+\]|li\(\w+\)), (-?\w+)', s):
+            w = WIDTH[m[1].split('_')[-1]]
             new = f'{m[1]}(m, {m[2]}, ' + (str(num(m[3]) + w) if re.match('-?[0-9]', m[3]) else f'{m[3]} + {w}')
             add(s[:m.start()] + new + s[m.end():], 'offset')
         for m in re.finditer(r'(?<!\w)li\((0x[0-9A-F_]+)\)', s):

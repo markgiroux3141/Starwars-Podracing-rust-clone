@@ -1,12 +1,13 @@
 """Run the workspace's test binaries side by side (session 16).
 
-    .venv/Scripts/python tools/run_tests.py [--jobs N] [--log DIR] [CARGO TEST ARGS ...]
+    .venv/Scripts/python tools/run_tests.py [--jobs N] [--cpus N] [--log DIR] [CARGO TEST ARGS ...]
 
 `cargo test --no-fail-fast` runs its test binaries one after another. This
 builds them once (`cargo test --no-run` with the given arguments, default
 `--workspace`), then runs N at a time (default 4), each from its package's
 directory as cargo does, with RUST_TEST_THREADS = CPUs / N so the machine
-isn't oversubscribed. The longest binaries of the last run go first. Doc
+isn't oversubscribed (--cpus: how many of them to use, to run two suites at
+once on half the machine each). The longest binaries of the last run go first. Doc
 tests run last. Prints every failing binary's output and the totals; exit
 status 1 if anything failed.
 """
@@ -19,10 +20,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 args = sys.argv[1:]
-jobs, log = 4, None
-while args and args[0] in ('--jobs', '--log'):
+jobs, cpus, log = 4, os.cpu_count() or 4, None
+while args and args[0] in ('--jobs', '--cpus', '--log'):
     if args[0] == '--jobs':
         jobs = int(args[1])
+    elif args[0] == '--cpus':
+        cpus = int(args[1])
     else:
         log = args[1]
     args = args[2:]
@@ -45,7 +48,7 @@ print(f'built {len(bins)} test binaries in {time.time() - t0:.0f} s', flush=True
 times_path = 'target/test_times.json'
 times = json.load(open(times_path)) if os.path.exists(times_path) else {}
 bins.sort(key=lambda x: -times.get(x[0], 1e9))
-env = dict(os.environ, RUST_TEST_THREADS=str(max(1, (os.cpu_count() or 4) // jobs)))
+env = dict(os.environ, RUST_TEST_THREADS=str(max(1, cpus // jobs)))
 
 
 def run(x):
