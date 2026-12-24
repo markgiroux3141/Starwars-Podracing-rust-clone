@@ -1098,6 +1098,8 @@ fn turn() -> BoxedStrategy<Turn> {
         1 => (any_page(), 0u32..5, switch()).prop_map(|(last, loaded, x)| (last, 0, loaded, x, true)),
         3 => (any_page(), 0u32..3, 0u32..2).prop_map(|(page, loaded, way)| if way == 0 { (page, 3, loaded, 0, true) } else { (3, page, loaded, 0, true) }),
         2 => (any_page(), any_page(), 0u32..5, switch()).prop_map(|(last, page, loaded, x)| (last, page, loaded, x, false)),
+        // (The two whose size sets more flags.)
+        2 => (prop::sample::select(vec![4u32, 7]), any_page(), 0u32..5, switch()).prop_map(|(last, page, loaded, x)| (last, page, loaded, x, false)),
     ]
     .boxed()
 }
@@ -1144,6 +1146,10 @@ proptest! {
         let (_i, _) = hw::install_int_mask(0x3F);
         let (last, page, loaded, _, on) = t;
         let mut s = put_turn(seed, cursor, &c, e, t, was, flags);
+        // What it sets, something else before.
+        for (k, a) in (0..).zip([PAGE_NEXT, SLIDE_WAY, BEGINS]) {
+            wr(&mut s, a, seed.rotate_left(17 * k) as u32);
+        }
         s.ctx.gpr[A1] = sext(page);
         let after = page_check(&s, page)?;
         let shown = if on { page } else { last };

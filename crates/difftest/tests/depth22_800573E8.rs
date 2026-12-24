@@ -816,6 +816,9 @@ const CAMERAS: u32 = 0x8012_0DF0;
 const CREDITS: u32 = 0x800A_5998;
 const TURN: u32 = 0x800A_52C4;
 const FEW: u32 = 0x800A_52D8;
+/// What a race's music counts, and the time its kind waits for.
+const MUSIC_COUNTER: u32 = 0x800A_52B4;
+const MUSIC_CLOCK: u32 = 0x800D_7740;
 
 /// The records of a race's three drivers' pods.
 fn pod_of(i: u32) -> u32 {
@@ -933,8 +936,16 @@ proptest! {
     fn func_8005C36C(n in numbers(), c in whole(), o in over(), t in frame()) {
         let _rom = install_rom_doubles();
         let _count = hw::install_count(vec![n.seed as u32]);
-        let s = put_race(&n, &c, &o, &t);
+        let mut s = put_race(&n, &c, &o, &t);
+        // The music: its counter anything, the clock of its kind run out or not, sounds (the pool `"Test"`) there or not.
+        let bits = n.seed.rotate_right(23);
+        for (a, v) in [(MUSIC_COUNTER, bits as u32), (MUSIC_CLOCK, if bits & 3 != 0 { 0 } else { 1.5f32.to_bits() }), (VIEW + 0x1B0, (bits >> 8) as u32 % 25), (POOL_LIST + 0x48, (bits >> 3) as u32 % 3)] {
+            wr(&mut s, a, v);
+        }
+        // (The black of the frame before.)
+        wb(&mut s, 0x8009_B77F, (bits >> 16) as u8);
         let after = run("func_8005C36C", misc::func_8005C36C, &s)?;
+        prop_assert_eq!(word(&after, MUSIC_COUNTER), if t.state == 6 || t.credits.is_some() { word(&s, MUSIC_COUNTER) } else { 0 });
         // How black: the colour over the whole screen.
         let dark = 0x8009_B77C;
         // (The credits' end is the page's end too.)
