@@ -9,6 +9,7 @@
 use crate::recomp::recomp_imports;
 
 recomp_imports! {
+    func_80000450, // the entry point's second half
     func_80000520,
     func_8000052C,
     func_80000538,
@@ -202,6 +203,8 @@ recomp_imports! {
     func_80011918,
     func_80011928,
     func_80011940, // comp_decompress
+    func_80011B18, // called by game::os, game::boot
+    func_80011BDC, // called by game::os, game::boot
     func_80011CDC, // rom_read
     func_80011D60, // rom_read_small
     func_80011DF0,
@@ -1080,6 +1083,7 @@ recomp_imports! {
     func_8008D274,
     func_8008D284,
     func_8008D410,
+    func_8008D420, // called by game::os, game::boot
     func_8008D450,
     func_8008D510,
     func_8008D554,
@@ -1155,6 +1159,13 @@ recomp_imports! {
     func_80093A60,
     func_80093A90,
     func_80093B60,
+    func_80093C00, // called by game::os, game::boot
+    func_80093C10, // called by game::os, game::boot
+    func_80093C20, // called by game::os, game::boot
+    func_80093C30, // called by game::os, game::boot
+    func_80093C80, // called by game::os, game::boot
+    func_80093CD0, // called by game::os, game::boot
+    func_80093D50, // called by game::os, game::boot
     func_80093DB0,
     func_80093E3C,
     func_80093FB4,
@@ -1230,6 +1241,13 @@ pub mod runtime {
         /// N64Recomp's `mtc0 v, Status`: the low word becomes CP0 Status (in
         /// the oracle, `status_reg`; a change of the FR bit traps there).
         pub fn cop0_status_write(ctx: *mut crate::recomp::RecompContext, value: u64);
+
+        /// `lw` of a device's register (`0xA4000000` on: SP, DP, MI, VI, AI, PI, RI, SI, the
+        /// cartridge, the PIF). The tests give injected words, the runtime its devices'.
+        pub fn io_read(vaddr: u32) -> u32;
+
+        /// `sw` to a device's register. The device may read or write RDRAM at once.
+        pub fn io_write(rdram: *mut u8, vaddr: u32, value: u32);
     }
 
     #[cfg(test)]
@@ -1271,6 +1289,20 @@ pub mod runtime {
     #[no_mangle]
     pub unsafe extern "C" fn cop0_status_write(_ctx: *mut crate::recomp::RecompContext, _value: u64) {
         eprintln!("cop0_status_write is only linked in the oracle or the game build, not game's unit tests");
+        std::process::abort();
+    }
+
+    #[cfg(test)]
+    #[no_mangle]
+    pub unsafe extern "C" fn io_read(_vaddr: u32) -> u32 {
+        eprintln!("io_read is only linked in the oracle or the game build, not game's unit tests");
+        std::process::abort();
+    }
+
+    #[cfg(test)]
+    #[no_mangle]
+    pub unsafe extern "C" fn io_write(_rdram: *mut u8, _vaddr: u32, _value: u32) {
+        eprintln!("io_write is only linked in the oracle or the game build, not game's unit tests");
         std::process::abort();
     }
 }

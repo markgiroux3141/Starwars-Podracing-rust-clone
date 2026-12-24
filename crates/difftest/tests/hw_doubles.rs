@@ -429,6 +429,14 @@ fn cache_functions() {
             let mut branch = |on: bool| if on { after = pc.wrapping_add(4).wrapping_add((imm as u32) << 2) };
             match (i >> 26, i & 63) {
                 (0, 0) if i == 0 => {}
+                (0, 2) => g[rd] = low(u64::from(g[rt] as u32 >> (i >> 6 & 31))),
+                // (COP0: EntryHi reads 0, nothing else is read; writes and tlbwi change nothing here.)
+                (0x10, _) => {
+                    if rs == 0 {
+                        assert_eq!(rd, 10);
+                        g[rt] = 0;
+                    }
+                }
                 (0, 0x21) => g[rd] = low(g[rs].wrapping_add(g[rt])),
                 (0, 0x23) => g[rd] = low(g[rs].wrapping_sub(g[rt])),
                 (0, 0x25) => g[rd] = g[rs] | g[rt],
@@ -451,10 +459,10 @@ fn cache_functions() {
         panic!("{entry:#x} doesn't return");
     };
     let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig::with_cases(4096));
-    let bytes = prop_oneof![3 => 0u32..0x80, 2 => 0u32..0x2100, 1 => any::<u32>()];
+    let bytes = prop_oneof![3 => 0u32..0x80, 2 => 0u32..0x2100, 1 => 0x3F00u32..0x4100, 1 => any::<u32>()];
     runner
-        .run(&(any::<u64>(), 0u32..3, any::<u32>(), bytes), |(seed, which, address, bytes)| {
-            let (entry, f): (u32, RecompFn) = [(0x8008_7CC0, stubs::func_80087CC0 as RecompFn), (0x8009_3900, imports::func_80093900), (0x8008_8AD0, imports::func_80088AD0)][which as usize];
+        .run(&(any::<u64>(), 0u32..5, any::<u32>(), bytes), |(seed, which, address, bytes)| {
+            let (entry, f): (u32, RecompFn) = [(0x8008_7CC0, stubs::func_80087CC0 as RecompFn), (0x8009_3900, imports::func_80093900), (0x8008_8AD0, imports::func_80088AD0), (0x8009_3CD0, hw::port("func_80093CD0")), (0x8009_3D50, hw::port("func_80093D50"))][which as usize];
             let mut s = State::new();
             s.randomise_registers(seed);
             s.ctx.gpr[A0] = address as i32 as i64 as u64;

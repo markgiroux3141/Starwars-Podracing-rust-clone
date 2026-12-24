@@ -24,6 +24,9 @@ use crate::Result;
 /// 0x80087CC0). Not exact, so it only lowers the rank.
 const OS_RANGE_GUESS: u32 = 0x8008_7CC0;
 
+/// The entry point, which N64Recomp calls `recomp_entrypoint`.
+const ENTRY: u32 = 0x8000_0400;
+
 /// How far a test double for a function goes (crates/oracle/doubles.txt).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Double {
@@ -171,7 +174,8 @@ fn load(root: &Path) -> Result<BTreeMap<u32, Func>> {
                 reads_fcr31: c.as_deref().is_some_and(|c| c.contains("get_cop1_cs")),
                 tests_fcr31_flags: c.as_deref().is_some_and(|c| c.contains("get_cop1_cs") && c.contains("& 0X78")),
                 generated: c.is_some(),
-                double: doubled.remove(&format!("func_{vram:08X}")).or_else(|| doubled.remove(&name)),
+                double: doubled.remove(&format!("func_{vram:08X}")).or_else(|| doubled.remove(&name))
+                    .or_else(|| if vram == ENTRY { doubled.remove("recomp_entrypoint") } else { None }),
                 name,
             },
         );

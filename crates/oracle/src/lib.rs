@@ -78,14 +78,125 @@ pub mod unaligned_probe {
 pub mod runtime {
     use std::ffi::c_char;
 
+    pub use crate::machine::{cop0_status_read, cop0_status_write, io_read, io_write, pause_self};
+
     extern "C" {
         pub fn get_function(vram: i32) -> *const u8;
         pub fn switch_error(func: *const c_char, vram: u32, jtbl: u32);
         pub fn do_break(vram: u32);
-        pub fn pause_self(rdram: *mut u8);
         pub fn oracle_unexpected_call(name: *const c_char);
-        pub fn cop0_status_read(ctx: *mut game::recomp::RecompContext) -> u64;
-        pub fn cop0_status_write(ctx: *mut game::recomp::RecompContext, value: u64);
+    }
+}
+
+/// What lies outside RDRAM and the context: the device registers, CP0 Status, the idle loop, and the functions that have
+/// neither C nor a double. A thread can have a [`Machine`] for them ([`with`](machine::with)); without one, CP0 Status is
+/// the context's `status_reg` and everything else traps.
+pub mod machine {
+    use game::recomp::{RecompContext, RecompFn};
+    use n64mem::{Mem, RDRAM_SIZE};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    pub trait Machine {
+        /// The word of the device register at `a`.
+        fn read(&self, a: u32) -> u32;
+        /// The device register at `a` = `v`; a transfer may be made at once.
+        fn write(&self, m: &mut Mem, a: u32, v: u32);
+        /// Told after CP0 Status (`status_reg`) was written.
+        fn status_written(&self, _ctx: *mut RecompContext) {}
+        /// `b .`: whether this returns to it (then the function does), which by default it refuses.
+        fn pause(&self, _rdram: *mut u8) {
+            crate::trap_now("pause_self: branch-to-self idle loop");
+        }
+        /// What to run for a function that isn't compiled in, before any double is looked for (and without a record of the call).
+        fn function(&self, _name: &str) -> Option<RecompFn> {
+            None
+        }
+    }
+
+    thread_local! {
+        static MACHINE: RefCell<Option<Rc<dyn Machine>>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `run` with `machine` as this thread's.
+    pub fn with<T>(machine: Rc<dyn Machine>, run: impl FnOnce() -> T) -> T {
+        struct Back(Option<Rc<dyn Machine>>);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                MACHINE.set(self.0.take());
+            }
+        }
+        let _back = Back(MACHINE.replace(Some(machine)));
+        run()
+    }
+
+    pub(crate) fn current() -> Option<Rc<dyn Machine>> {
+        MACHINE.with_borrow(Clone::clone)
+    }
+
+    /// A panic can't pass the C's frames: it becomes a trap.
+    fn or_trap<T>(what: &str, run: impl FnOnce() -> T) -> T {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|e| crate::trap_now(&format!("{what} panicked: {}", crate::panic_text(&*e))))
+    }
+
+    /// `lw` of a device register (`game::imports::runtime`).
+    ///
+    /// # Safety
+    /// None needed; `extern "C"` for the ports.
+    #[no_mangle]
+    pub unsafe extern "C" fn io_read(vaddr: u32) -> u32 {
+        let Some(machine) = current() else { crate::trap_now(&format!("device register {vaddr:#010x} read, but the thread has no machine (oracle::machine)")) };
+        or_trap("a device's read", || machine.read(vaddr))
+    }
+
+    /// `sw` to a device register.
+    ///
+    /// # Safety
+    /// `rdram` is the whole of RDRAM, and nobody else's while this runs.
+    #[no_mangle]
+    pub unsafe extern "C" fn io_write(rdram: *mut u8, vaddr: u32, value: u32) {
+        let Some(machine) = current() else { crate::trap_now(&format!("device register {vaddr:#010x} written, but the thread has no machine (oracle::machine)")) };
+        let mut m = Mem::from_raw(rdram, RDRAM_SIZE);
+        or_trap("a device's write", || machine.write(&mut m, vaddr, value));
+    }
+
+    /// `mfc0 rd, Status`: the context's `status_reg`, sign-extended.
+    ///
+    /// # Safety
+    /// `ctx` is a context.
+    #[no_mangle]
+    pub unsafe extern "C" fn cop0_status_read(ctx: *mut RecompContext) -> u64 {
+        (*ctx).status_reg as i32 as i64 as u64
+    }
+
+    /// `mtc0 v, Status`: the low word goes to `status_reg`. A change of FR (bit 26) would switch the FPU's register mode
+    /// (`mips3_float_mode`, `f_odd`), which isn't modelled, so that traps.
+    ///
+    /// # Safety
+    /// `ctx` is a context.
+    #[no_mangle]
+    pub unsafe extern "C" fn cop0_status_write(ctx: *mut RecompContext, value: u64) {
+        let v = value as u32;
+        let was = (*ctx).status_reg;
+        if (v ^ was) & 1 << 26 != 0 {
+            crate::trap_now(&format!("mtc0 Status <- 0x{v:08X} changes FR (from 0x{was:08X}): FPU mode switches are not modelled"));
+        }
+        (*ctx).status_reg = v;
+        if let Some(machine) = current() {
+            or_trap("a change of Status", || machine.status_written(ctx));
+        }
+    }
+
+    /// N64Recomp's `b .`.
+    ///
+    /// # Safety
+    /// `rdram` is the whole of RDRAM.
+    #[no_mangle]
+    pub unsafe extern "C" fn pause_self(rdram: *mut u8) {
+        match current() {
+            Some(machine) => or_trap("the idle loop", || machine.pause(rdram)),
+            None => crate::trap_now("pause_self: branch-to-self idle loop"),
+        }
     }
 }
 
@@ -330,12 +441,7 @@ pub mod doubles {
         // abort, the same way a trap does.
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (body.borrow_mut())(mem, ctx)));
         if let Err(e) = run {
-            let msg = e
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| e.downcast_ref::<&str>().copied())
-                .unwrap_or("(no message)");
-            crate::trap_now(&format!("test double for {name} panicked: {msg}"));
+            crate::trap_now(&format!("test double for {name} panicked: {}", crate::panic_text(&*e)));
         }
         true
     }
@@ -351,6 +457,9 @@ pub unsafe extern "C" fn oracle_callee(name: *const c_char, rdram: *mut u8, ctx:
     let cname = CStr::from_ptr(name);
     // SAFETY: the stubs pass string literals, which live for the whole program.
     let name: &'static str = std::mem::transmute::<&str, &'static str>(cname.to_str().unwrap());
+    if let Some(f) = machine::current().and_then(|m| m.function(name)) {
+        return f(rdram, ctx);
+    }
     let mut mem = n64mem::Mem::from_raw(rdram, n64mem::RDRAM_SIZE);
     if !doubles::dispatch(name, &mut mem, &mut *ctx) {
         runtime::oracle_unexpected_call(cname.as_ptr());
@@ -365,6 +474,11 @@ pub extern "C" fn oracle_trap(msg: *const c_char) -> ! {
     // SAFETY: the C side always passes a NUL-terminated buffer.
     let msg = unsafe { CStr::from_ptr(msg) }.to_string_lossy();
     trap_now(&msg)
+}
+
+/// What a panic said.
+fn panic_text(e: &(dyn std::any::Any + Send)) -> &str {
+    e.downcast_ref::<String>().map(String::as_str).or_else(|| e.downcast_ref::<&str>().copied()).unwrap_or("(no message)")
 }
 
 /// Print straight to the process's stderr (the test harness captures

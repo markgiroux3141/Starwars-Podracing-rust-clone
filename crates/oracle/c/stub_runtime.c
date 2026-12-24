@@ -4,8 +4,7 @@
  * into tests. It provides only the symbols N64Recomp's generated code and
  * recomp.h reference. A pure function never reaches any of them, so most
  * trap: they report what was hit and abort the test process via
- * oracle_trap() on the Rust side. The exception is CP0 Status, which lives in
- * the context's status_reg (NOTES.md, "CP0 Status"). */
+ * oracle_trap() on the Rust side. */
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -59,28 +58,8 @@ void recomp_syscall_handler(uint8_t* rdram, recomp_context* ctx, int32_t instruc
     trap("syscall at 0x%08X", (uint32_t)instruction_vram);
 }
 
-/* CP0 Status is the context's status_reg, a 32-bit register: mfc0 reads it
- * sign-extended, mtc0 writes the low word. Changing FR (bit 26) would switch
- * the FPU register mode (mips3_float_mode, f_odd), which the oracle doesn't
- * model, so that traps. */
-#define STATUS_FR (1u << 26)
-
-gpr cop0_status_read(recomp_context* ctx) {
-    return (gpr)(int64_t)(int32_t)ctx->status_reg;
-}
-
-void cop0_status_write(recomp_context* ctx, gpr value) {
-    uint32_t v = (uint32_t)value;
-    if ((v ^ ctx->status_reg) & STATUS_FR) {
-        trap("mtc0 Status <- 0x%08X changes FR (from 0x%08X): FPU mode switches are not modelled", v, ctx->status_reg);
-    }
-    ctx->status_reg = v;
-}
-
-void pause_self(uint8_t* rdram) {
-    (void)rdram;
-    trap("pause_self: branch-to-self idle loop");
-}
+/* CP0 Status, pause_self and the device registers are on the Rust side (crates/oracle/src/lib.rs, `machine`),
+ * where a thread can have a machine that answers them. */
 
 /* Only used by RELOC_HI16/RELOC_LO16, which N64Recomp emits for relocatable
  * sections. Ours has none. NULL so that any use faults immediately. */

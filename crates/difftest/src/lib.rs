@@ -16,6 +16,7 @@
 //! message queues). Every call through a stub is recorded, and
 //! the two runs must make the same calls with the same registers.
 
+pub mod endless;
 pub mod hw;
 pub mod mq;
 pub mod rom;

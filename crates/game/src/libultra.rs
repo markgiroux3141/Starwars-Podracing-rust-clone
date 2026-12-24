@@ -15698,3 +15698,15 @@ pub unsafe extern "C" fn func_80097F60(rdram: *mut u8, ctx: *mut RecompContext) 
     (g[V0], g[V1], g[AT], g[T0]) = (g[A0], rest, quotient, rest);
     (g[T6], g[T7]) = (whole, kept);
 }
+
+/// `func_80093C20(value)` (libultra's `__osSetFpcCsr`): FCR31 becomes `value`, and `v0` what it was. N64Recomp keeps only
+/// its rounding (the lowest two bits), and the ports start each function in round to nearest, 0: so that is what `v0` gets
+/// and all that `value` may ask for.
+///
+/// # Safety
+/// N64Recomp entry point: see [`crate::recomp::enter`].
+pub unsafe extern "C" fn func_80093C20(rdram: *mut u8, ctx: *mut RecompContext) {
+    let (_mem, ctx) = enter(rdram, ctx);
+    assert_eq!(ctx.gpr[A0] as u32 & 3, fpu::NEAREST, "FCR31 = {:#x}: only round to nearest lasts beyond a function", ctx.gpr[A0]);
+    ctx.gpr[V0] = u64::from(fpu::NEAREST);
+}

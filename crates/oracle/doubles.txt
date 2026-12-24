@@ -16,7 +16,7 @@
 
 func_80011CDC  contract  # rom_read (difftest::rom; NOTES "Test doubles for the ROM reads")
 func_80011D60  contract  # rom_read_small (difftest::rom; same)
-func_800827C0  stand-in  # model_error: just returns (tests that reach model_load's error path)
+func_800827C0  contract  # model_error: keeps its argument on the stack (game::os; tests that reach model_load's error path install their own)
 func_80087E80  contract  # osRecvMesg: the C step by step, refusing to block or to wake a thread (difftest::mq; NOTES "Message-queue doubles", session 15)
 func_800883E0  contract  # osAiGetLength: v0 = an injected AI_LEN (difftest::hw; NOTES "Hardware doubles", session 14)
 func_8008C550  contract  # osGetCount: v0 = an injected Count (difftest::hw; NOTES "The OS boundary", plan item 3)
@@ -44,5 +44,18 @@ func_800941E0  contract  # __osViSwapContext (by shape): writes of the VI's regi
 func_8008D12C  contract  # __osEnqueueAndYield: the C over an injected MI_INTR_MASK (difftest::hw; same)
 func_8008D284  contract  # __osDispatchThread: nothing, the thread that asked goes on at once (difftest::hw; same)
 func_80092560  contract  # __osViInit (by shape): writes of the VI's registers (difftest::hw; same)
-func_8008B580  stand-in  # __osInitialize_common: just returns (what the machine is at its start, tests' business)
+func_8008B580  contract  # __osInitialize_common (game::os; func_8002F4D0's test just returns from it)
 func_8008CB10  stand-in  # __osException: only that func_8008CB00 goes there
+recomp_entrypoint  contract  # the entry point (game::boot; tests/boot_functions.rs)
+func_80000450  contract  # its second half: writes a VI register (game::boot; same)
+func_80093C30  contract  # __osSiRawReadIo (game::os; tests/hw_doubles.rs)
+func_80093C80  contract  # __osSiRawWriteIo (same)
+func_80093CD0  contract  # osInvalICache: its registers (same)
+func_80093D50  contract  # __osMapTLBRdb: its registers (same)
+func_80097950  contract  # __osSiDeviceBusy (same)
+func_800944E0  contract  # osPiRawStartDma (same)
+func_800947F0  contract  # the PI manager's thread (game::os; tests/boot_functions.rs)
+func_8008BC30  contract  # the VI manager's thread (same)
+func_800945C0  stand-in  # osEPiRawStartDma (by shape): only that the PI manager's thread calls it
+func_800979F0  stand-in  # the disk drive's (by shape): only that the PI manager's thread calls it
+func_80097B80  stand-in  # the same

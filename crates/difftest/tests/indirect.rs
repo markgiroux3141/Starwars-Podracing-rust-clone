@@ -182,11 +182,11 @@ fn trap_child() {
 
 /// An address where no function starts traps in get_function; a function
 /// with no C in the oracle and no double traps in its stub. C and Rust alike.
-/// The unported function is the main loop, which no test can run.
+/// The unported function belongs to the disk drive, which the game doesn't use.
 #[test]
 fn bad_callbacks_trap() {
-    assert!(oracle::recomp::by_name("func_8002F750").is_none(), "func_8002F750 is in the oracle now: pick an unported function");
-    for (callback, message) in [("80010000", "LOOKUP_FUNC(0x80010000)"), ("8002F750", "call to func_8002F750")] {
+    assert!(oracle::recomp::by_name("func_800952A0").is_none(), "func_800952A0 is in the oracle now: pick an unported function");
+    for (callback, message) in [("80010000", "LOOKUP_FUNC(0x80010000)"), ("800952A0", "call to func_800952A0")] {
         for side in ["c", "rust"] {
             let out = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "trap_child", "--nocapture", "--test-threads=1"])

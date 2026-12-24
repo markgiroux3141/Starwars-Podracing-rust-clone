@@ -11,4 +11,5 @@ n64mem.workspace = true
 game.workspace = true
 
 [build-dependencies]
-cc = "1"
+# (The C files one beside the other: 1300 of them.)
+cc = { version = "1", features = ["parallel"] }

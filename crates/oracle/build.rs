@@ -76,12 +76,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
         // The C under the name `c_func_X`: `func_X` is an entry of ours that leads there, unless the thread has a
         // hook (`oracle::entries`).
-        let wrapper = wrappers.join(format!("{name}.c"));
-        let text = format!("#define {name} c_{name}\n#include \"{}\"\n", path.canonicalize().unwrap().display().to_string().trim_start_matches(r"\\?\").replace('\\', "/"));
-        if fs::read_to_string(&wrapper).ok().as_deref() != Some(&text) {
-            fs::write(&wrapper, text).unwrap();
-        }
-        sources.push(wrapper);
+        sources.push(renamed(&wrappers, &path, name, "c"));
     }
 
     // Every other recompiled function gets a stub, so any symbol that a
@@ -171,12 +166,14 @@ pub const LISTED: &[(&str, Kind)] = &[
     }
     rs_probes.push_str("];\n");
     fs::write(out.join("oracle_probes.rs"), rs_probes).unwrap();
+    let mut probe_sources = Vec::new();
     for name in &probes {
         let path = generated.join(format!("{name}.c"));
         println!("cargo:rerun-if-changed={}", path.display());
-        let mut probe = base_build(&include);
-        probe.warnings(false).define(name, Some(format!("probe_{name}").as_str())).file(&path);
-        probe.compile(&format!("oracle_probe_{name}"));
+        probe_sources.push(renamed(&wrappers, &path, name, "probe"));
+    }
+    if !probe_sources.is_empty() {
+        base_build(&include).warnings(false).files(&probe_sources).compile("oracle_probes");
     }
 
     // Rust declarations for the selected functions.
@@ -215,6 +212,17 @@ pub const LISTED: &[(&str, Kind)] = &[
     println!("cargo:rerun-if-changed={}", include.join("recomp.h").display());
     println!("cargo:rerun-if-env-changed=RACER_N64RECOMP_DIR");
     println!("cargo:rerun-if-env-changed=RACER_GENERATED_DIR");
+}
+
+/// A C file that has the generated one of `name` with its function called `{prefix}_{name}`.
+fn renamed(dir: &Path, generated: &Path, name: &str, prefix: &str) -> PathBuf {
+    let file = dir.join(if prefix == "c" { format!("{name}.c") } else { format!("{prefix}_{name}.c") });
+    let from = generated.canonicalize().unwrap().display().to_string().trim_start_matches(r"\\?\").replace('\\', "/");
+    let text = format!("#define {name} {prefix}_{name}\n#include \"{from}\"\n");
+    if fs::read_to_string(&file).ok().as_deref() != Some(&text) {
+        fs::write(&file, text).unwrap();
+    }
+    file
 }
 
 fn base_build(include: &Path) -> cc::Build {

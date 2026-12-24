@@ -66,14 +66,14 @@ fn doubles_for_compiled_in_functions_are_refused() {
 #[should_panic(expected = "not listed in crates/oracle/doubles.txt")]
 fn doubles_must_be_listed() {
     // The main loop: not compiled in, and not listed.
-    let _g = install("func_8002F750", |_, _| {});
+    let _g = install("func_800952A0", |_, _| {});
 }
 
 #[test]
 fn listed_kinds() {
     assert_eq!(doubles::listed("func_80011CDC"), Some(doubles::Kind::Contract));
-    assert_eq!(doubles::listed("func_800827C0"), Some(doubles::Kind::StandIn));
-    assert_eq!(doubles::listed("func_8002F750"), None);
+    assert_eq!(doubles::listed("func_800979F0"), Some(doubles::Kind::StandIn));
+    assert_eq!(doubles::listed("func_800952A0"), None);
 }
 
 #[test]

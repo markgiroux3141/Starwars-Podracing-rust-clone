@@ -17,6 +17,7 @@
 
 pub mod anim;
 pub mod asset;
+pub mod boot;
 pub mod channels;
 pub mod collide;
 pub mod heap;
@@ -27,6 +28,7 @@ pub mod loader;
 pub mod math;
 pub mod matrix;
 pub mod misc;
+pub mod os;
 pub mod pools;
 pub mod recomp;
 pub mod render;
@@ -131,8 +133,8 @@ pub const PORTED: &[Ported] = &[
     Ported { vram: 0x8000_6FD4, name: "func_80006FD4", func: misc::func_80006FD4 },
     Ported { vram: 0x8000_6FDC, name: "func_80006FDC", func: misc::func_80006FDC },
     Ported { vram: 0x8000_6FE4, name: "func_80006FE4", func: misc::func_80006FE4 },
-    Ported { vram: 0x8000_7218, name: "func_80007218", func: misc::func_80007218 },
     Ported { vram: 0x8000_7034, name: "func_80007034", func: misc::func_80007034 },
+    Ported { vram: 0x8000_7218, name: "func_80007218", func: misc::func_80007218 },
     Ported { vram: 0x8000_73A4, name: "func_800073A4", func: misc::func_800073A4 },
     Ported { vram: 0x8000_7488, name: "func_80007488", func: misc::func_80007488 },
     Ported { vram: 0x8000_758C, name: "func_8000758C", func: misc::func_8000758C },
@@ -499,7 +501,9 @@ pub const PORTED: &[Ported] = &[
     Ported { vram: 0x8002_F440, name: "func_8002F440", func: misc::func_8002F440 },
     Ported { vram: 0x8002_F480, name: "func_8002F480", func: misc::func_8002F480 },
     Ported { vram: 0x8002_F4D0, name: "func_8002F4D0", func: misc::func_8002F4D0 },
+    Ported { vram: 0x8002_F550, name: "func_8002F550", func: boot::func_8002F550 },
     Ported { vram: 0x8002_F740, name: "func_8002F740", func: misc::func_8002F740 },
+    Ported { vram: 0x8002_F750, name: "func_8002F750", func: boot::func_8002F750 },
     Ported { vram: 0x8002_F9C0, name: "func_8002F9C0", func: misc::func_8002F9C0 },
     Ported { vram: 0x8002_F9E0, name: "func_8002F9E0", func: misc::func_8002F9E0 },
     Ported { vram: 0x8002_FA00, name: "func_8002FA00", func: misc::func_8002FA00 },
@@ -1338,6 +1342,7 @@ pub const PORTED: &[Ported] = &[
     Ported { vram: 0x8009_3B60, name: "func_80093B60", func: libultra::func_80093B60 },
     Ported { vram: 0x8009_3C00, name: "func_80093C00", func: libultra::func_80093C00 },
     Ported { vram: 0x8009_3C10, name: "func_80093C10", func: libultra::func_80093C10 },
+    Ported { vram: 0x8009_3C20, name: "func_80093C20", func: libultra::func_80093C20 },
     Ported { vram: 0x8009_3DB0, name: "func_80093DB0", func: libultra::func_80093DB0 },
     Ported { vram: 0x8009_3E3C, name: "func_80093E3C", func: libultra::func_80093E3C },
     Ported { vram: 0x8009_3FB4, name: "func_80093FB4", func: libultra::func_80093FB4 },

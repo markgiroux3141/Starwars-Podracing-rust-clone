@@ -1,8 +1,10 @@
 //! Contract doubles for functions that touch hardware registers (NOTES.md,
 //! "The OS boundary and message-queue doubles", plan item 3, and "Hardware
 //! doubles"): the test supplies what the registers read, and both runs of a
-//! difftest see the same values. Each double that has generated C is
-//! checked against it in `tests/hw_doubles.rs` (`oracle::probes`).
+//! difftest see the same values. The functions themselves are the ports in
+//! [`game::os`], run with these values as the thread's machine
+//! ([`oracle::machine`]); each that has generated C is checked against it
+//! in `tests/hw_doubles.rs` (`oracle::probes`).
 //!
 //! `osGetCount` (`func_8008C550`) is `mfc0 v0, Count; jr ra`: N64Recomp
 //! can't translate `mfc0 Count` (recomp.toml skips the function), so the
@@ -11,9 +13,17 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use game::recomp::{addu, div, divu, fpu, lhu, li, lw, reg::*, s32, sb, sd, sh, sll, slt, sltu, srl, subu, sw, RecompContext};
+use game::recomp::{call, reg::*, s32, RecompContext, RecompFn};
 use n64mem::Mem;
 use oracle::doubles::{self, Installed};
+use oracle::machine::{self, Machine};
+
+pub use game::os::{AI_DRAM_ADDR, AI_STATUS, MI_INTR_MASK, PI_STATUS, SI_DRAM_ADDR, SI_STATUS, SP_MEM_ADDR, SP_PC, SP_STATUS, VI_CONTROL};
+
+/// The port of a function of [`game::os`].
+pub fn port(name: &str) -> RecompFn {
+    game::os::PORTED.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name} is not in game::os::PORTED")).func
+}
 
 /// `osGetCount`: `v0` = the next of `counts`, sign-extended (`mfc0` of a
 /// 32-bit register). The k-th call of a run gets `counts[k % counts.len()]`
@@ -79,10 +89,19 @@ pub(crate) fn put_message(m: &mut Mem, queue: u32, message: u32) {
 pub fn install_ai_length(lengths: Vec<u32>) -> Installed {
     assert!(!lengths.is_empty(), "install_ai_length needs at least one AI_LEN value");
     assert!(lengths.iter().all(|&l| l < 1 << 18), "AI_LEN is an 18-bit register: {lengths:x?}");
-    doubles::install("func_800883E0", move |_m: &mut Mem, ctx: &mut RecompContext| {
+    struct Length(u32);
+    impl Machine for Length {
+        fn read(&self, a: u32) -> u32 {
+            assert_eq!(a, AI_DRAM_ADDR + 4, "only AI_LEN is injected");
+            self.0
+        }
+        fn write(&self, _m: &mut Mem, a: u32, v: u32) {
+            panic!("{a:#x} <- {v:#x}: only AI_LEN is injected");
+        }
+    }
+    doubles::install("func_800883E0", move |m: &mut Mem, ctx: &mut RecompContext| {
         let k = doubles::calls_in_run("func_800883E0") - 1;
-        ctx.gpr[T6] = li(0xA450_0000);
-        ctx.gpr[V0] = s32(lengths[k % lengths.len()]);
+        machine::with(Rc::new(Length(lengths[k % lengths.len()])), || call(port("func_800883E0"), m, ctx));
     })
 }
 
@@ -115,66 +134,31 @@ impl MiMask {
     }
 }
 
-/// `osSetIntMask` (`func_80090500`): its generated C, step by step, with the
+/// `osSetIntMask` ([`func_80090500`](game::os::func_80090500)), with the
 /// MI mask register read and written through [`MiMask`]. The run's first
 /// call starts the register at `initial` (six bits) with no writes; the
 /// returned handle shows it after the last run. CP0 Status goes through the
-/// same runtime hooks as the C (`oracle::runtime`: read sign-extended,
-/// write the low word, a change of FR traps); the two RDRAM words it reads,
-/// `__OSGlobalIntMask` (`0x800A7B50`) and `__osRcpImTable` (halfwords at
-/// `0x800ADF90`), come from RDRAM. Every register the C writes (`t0`..`t4`,
-/// `at`, `v0`) is left as it leaves it.
+/// same runtime hooks as the C (`oracle::runtime`).
 pub fn install_int_mask(initial: u32) -> (Installed, Rc<RefCell<MiMask>>) {
     assert!(initial < 1 << 6, "MI_INTR_MASK reads six bits: {initial:#x}");
+    struct Mask(Rc<RefCell<MiMask>>);
+    impl Machine for Mask {
+        fn read(&self, a: u32) -> u32 {
+            assert_eq!(a, MI_INTR_MASK, "only MI_INTR_MASK is modelled");
+            self.0.borrow().bits
+        }
+        fn write(&self, _m: &mut Mem, a: u32, v: u32) {
+            assert_eq!(a, MI_INTR_MASK, "only MI_INTR_MASK is modelled");
+            self.0.borrow_mut().write(v);
+        }
+    }
     let mi = Rc::new(RefCell::new(MiMask { bits: initial, writes: Vec::new() }));
     let state = Rc::clone(&mi);
     let installed = doubles::install("func_80090500", move |m: &mut Mem, ctx: &mut RecompContext| {
-        let mut mi = state.borrow_mut();
         if doubles::calls_in_run("func_80090500") == 1 {
-            *mi = MiMask { bits: initial, writes: Vec::new() };
+            *state.borrow_mut() = MiMask { bits: initial, writes: Vec::new() };
         }
-        // SAFETY: the oracle's runtime hook, on this thread's context.
-        let status = unsafe { oracle::runtime::cop0_status_read(ctx) };
-        let g = &mut ctx.gpr;
-        g[T4] = status;
-        g[V0] = g[T4] & 0xFF01;
-        g[T0] = li(0x800A_0000);
-        g[T0] = addu(g[T0], 0x7B50);
-        g[T3] = lw(m, g[T0], 0);
-        g[AT] = s32(-1i32 as u32);
-        g[T0] = g[T3] ^ g[AT];
-        g[T0] &= 0xFF00;
-        g[V0] |= g[T0];
-        // lw t2, 0xC(0xA4300000): the mask register.
-        g[T2] = s32(mi.bits);
-        g[T1] = srl(g[T3], 16);
-        if g[T2] != 0 {
-            g[AT] = s32(-1i32 as u32);
-            g[T1] ^= g[AT];
-            g[T1] &= 0x3F;
-            g[T2] |= g[T1];
-        }
-        g[T2] = sll(g[T2], 16);
-        g[V0] |= g[T2];
-        g[AT] = li(0x003F_0000);
-        g[T0] = g[A0] & g[AT];
-        g[T0] &= g[T3];
-        g[T0] = srl(g[T0], 15);
-        g[T2] = li(0x800B_0000);
-        g[T2] = addu(g[T2], g[T0]);
-        g[T2] = lhu(m, g[T2], -0x2070);
-        g[AT] = li(0xA430_0000);
-        // sw t2, 0xC(at): the mask register.
-        mi.write(g[T2] as u32);
-        g[T0] = g[A0] & 0xFF01;
-        g[T1] = g[T3] & 0xFF00;
-        g[T0] &= g[T1];
-        g[AT] = li(0xFFFF_0000) | 0xFF;
-        g[T4] &= g[AT];
-        g[T4] |= g[T0];
-        let t4 = g[T4];
-        // SAFETY: as above.
-        unsafe { oracle::runtime::cop0_status_write(ctx, t4) };
+        machine::with(Rc::new(Mask(Rc::clone(&state))), || call(port("func_80090500"), m, ctx));
     });
     (installed, mi)
 }
@@ -201,16 +185,62 @@ pub struct Devices {
 
 impl Devices {
     /// The k-th read of the register at `a` in a run gives the k-th of its
-    /// injected words (round and round), sign-extended as `lw` does.
-    fn read(&mut self, a: u32) -> u64 {
+    /// injected words (round and round).
+    fn read(&mut self, a: u32) -> u32 {
         let k = self.reads.iter().filter(|&&r| r == a).count();
         let (_, words) = self.values.iter().find(|(r, _)| *r == a).unwrap_or_else(|| panic!("device register {a:#010x} read, but no value was injected"));
         self.reads.push(a);
-        s32(words[k % words.len()])
+        words[k % words.len()]
     }
 
-    fn write(&mut self, a: u32, v: u64) {
-        self.writes.push((a, v as u32));
+    fn write(&mut self, m: &mut Mem, a: u32, v: u32) {
+        self.writes.push((a, v));
+        const FROM_PIF: u32 = SI_DRAM_ADDR + 4;
+        const TO_PIF: u32 = SI_DRAM_ADDR + 0x10;
+        match a {
+            SP_STATUS => self.rsp_answers(m),
+            FROM_PIF => self.pif_answers(m),
+            TO_PIF => self.pif_gets(m),
+            _ => {}
+        }
+        if let (FROM_PIF | TO_PIF, Some((queue, message))) = (a, self.si_says) {
+            put_message(m, queue, message);
+        }
+    }
+
+    /// Where in RDRAM the PIF's 64 bytes go or come from.
+    fn si_address(&self) -> u32 {
+        self.writes.iter().rev().find(|w| w.0 == SI_DRAM_ADDR).expect("SI_DRAM_ADDR is written before a transfer starts").1 | 0x8000_0000
+    }
+
+    /// The PIF's 64 bytes come: the next of the answers, the EEPROM's, the pack's, or (none of them there) nothing.
+    fn pif_answers(&mut self, m: &mut Mem) {
+        let to = self.si_address();
+        let bytes = if !self.answers.is_empty() {
+            let k = self.writes.iter().filter(|w| w.0 == SI_DRAM_ADDR + 4).count() - 1;
+            self.answers[k % self.answers.len()].to_vec()
+        } else if let Some(eeprom) = self.eeprom.as_mut().filter(|e| e.asked()) {
+            eeprom.answer()
+        } else if let Some(pack) = &mut self.pack {
+            pack.answer()
+        } else {
+            return;
+        };
+        for (i, b) in (0..).zip(bytes) {
+            m.write_u8(to + i, b);
+        }
+    }
+
+    /// 64 bytes go to the PIF.
+    fn pif_gets(&mut self, m: &Mem) {
+        let from = self.si_address();
+        let sent = || (0..64).map(|i| m.read_u8(from + i)).collect::<Vec<u8>>();
+        if let Some(pack) = &mut self.pack {
+            pack.sent = sent();
+        }
+        if let Some(eeprom) = &mut self.eeprom {
+            eeprom.sent = sent();
+        }
     }
 
     /// Each transfer from the PIF brings a controller's buttons and stick (two bytes, across, up) on the first channel, and
@@ -412,29 +442,9 @@ impl Eeprom {
     }
 }
 
-/// `SP_MEM_ADDR`; `SP_DRAM_ADDR`, `SP_RD_LEN`, `SP_WR_LEN`, `SP_STATUS` follow.
-pub const SP_MEM_ADDR: u32 = 0xA404_0000;
-pub const SP_STATUS: u32 = 0xA404_0010;
 /// What `osSpTaskStartGo` and `osSpTaskYield` write to [`SP_STATUS`].
 pub const SP_STARTS: u32 = 0x125;
 pub const SP_YIELDS: u32 = 0x400;
-pub const SP_PC: u32 = 0xA408_0000;
-/// `AI_DRAM_ADDR`; `AI_LEN` follows.
-pub const AI_DRAM_ADDR: u32 = 0xA450_0000;
-pub const AI_STATUS: u32 = 0xA450_000C;
-/// `SI_DRAM_ADDR`; `SI_PIF_ADDR_RD64B` is at `+4`, `SI_PIF_ADDR_WR64B` at `+0x10`.
-pub const SI_DRAM_ADDR: u32 = 0xA480_0000;
-pub const SI_STATUS: u32 = 0xA480_0018;
-/// `VI_STATUS` (the control word); the thirteen others follow, `VI_CURRENT` (the line) at `+0x10`.
-pub const VI_CONTROL: u32 = 0xA440_0000;
-/// `PI_STATUS`; `PI_BSD_DOM1_LAT` and the seven after it from `+4` on.
-pub const PI_STATUS: u32 = 0xA460_0010;
-
-fn c(name: &str) -> game::recomp::RecompFn {
-    oracle::recomp::by_name(name).unwrap_or_else(|| panic!("{name} is not compiled into the oracle"))
-}
-
-type DeviceBody = fn(&RefCell<Devices>, &mut Mem, &mut RecompContext);
 
 /// As [`install_devices`], and each transfer of the PIF's 64 bytes to RDRAM that a run starts
 /// (`func_800907D0(0, address)`) brings the next of `answers` (round and round), at once: the
@@ -446,916 +456,80 @@ pub fn install_devices_answering(values: &[(u32, Vec<u32>)], answers: &[[u8; 64]
 }
 
 /// The functions [`install_devices`] replaces.
-const DEVICE_DOUBLES: [(&str, DeviceBody); 20] = [
-    ("func_80087CC0", inval_dcache),
-    ("func_80088150", ai_set_frequency),
-    ("func_800882B0", ai_set_next_buffer),
-    ("func_80088AD0", writeback_dcache_all),
-    ("func_8008ADA0", ai_get_status),
-    ("func_8008BF3C", pi_domains),
-    ("func_8008D12C", enqueue_and_yield),
-    ("func_8008D284", dispatch),
-    ("func_8008D420", ai_device_busy),
-    ("func_8008D450", probe_tlb),
-    ("func_800907D0", si_raw_start_dma),
-    ("func_80092560", vi_init),
-    ("func_80093890", pi_raw_read_io),
-    ("func_800938F0", sp_get_status),
-    ("func_80093900", writeback_dcache),
-    ("func_80093980", sp_set_status),
-    ("func_80093990", sp_set_pc),
-    ("func_800939D0", sp_raw_start_dma),
-    ("func_80093A60", sp_device_busy),
-    ("func_800941E0", vi_swap_context),
+const DEVICE_DOUBLES: [&str; 20] = [
+    "func_80087CC0",
+    "func_80088150",
+    "func_800882B0",
+    "func_80088AD0",
+    "func_8008ADA0",
+    "func_8008BF3C",
+    "func_8008D12C",
+    "func_8008D284",
+    "func_8008D420",
+    "func_8008D450",
+    "func_800907D0",
+    "func_80092560",
+    "func_80093890",
+    "func_800938F0",
+    "func_80093900",
+    "func_80093980",
+    "func_80093990",
+    "func_800939D0",
+    "func_80093A60",
+    "func_800941E0",
 ];
 
-/// Installs doubles for libultra's functions on the SP's, AI's, SI's, PI's and VI's
-/// registers and on the data cache ([`DEVICE_DOUBLES`]), each its code step
-/// by step, every register it leaves included. `values` gives for each
+/// [`Devices`] as a thread's machine.
+struct Bus(Rc<RefCell<Devices>>);
+
+impl Machine for Bus {
+    fn read(&self, a: u32) -> u32 {
+        self.0.borrow_mut().read(a)
+    }
+    fn write(&self, m: &mut Mem, a: u32, v: u32) {
+        self.0.borrow_mut().write(m, a, v);
+    }
+}
+
+/// Installs the ports in [`game::os`] of libultra's functions on the SP's, AI's, SI's, PI's and VI's
+/// registers and on the data cache ([`DEVICE_DOUBLES`]). `values` gives for each
 /// register read (by its address) the words its reads get, one after the
 /// other in each run; a read of a register without any is refused. Nothing
 /// happens in the devices: a write is only recorded (the handle has the last
 /// run's), and no transfer is made, so what a DMA would bring must be in
 /// RDRAM, and its message in the queue, beforehand.
 ///
-/// The cache functions and `__osProbeTLB` have no generated C. RDRAM is
-/// all there is here, so the former only leave their registers;
-/// the latter (an address outside KSEG0 and KSEG1) is refused.
+/// Two are no ports, as they need the runtime: `__osDispatchThread` (`func_8008D284`: takes the run queue's
+/// first thread and goes on where that one was), of which the thread that asked only sees that it goes on
+/// later, changes nothing; `__osProbeTLB` (`func_8008D450`: an address outside KSEG0 and KSEG1) is refused.
 pub fn install_devices(values: &[(u32, Vec<u32>)]) -> (Vec<Installed>, Rc<RefCell<Devices>>) {
+    let (mut installed, devices) = install_device_ports(values, &DEVICE_DOUBLES.map(|n| (n, None)).into_iter().filter(|(n, _)| !["func_8008D284", "func_8008D450"].contains(n)).collect::<Vec<_>>());
+    installed.push(doubles::install("func_8008D284", |_, _| {}));
+    installed.push(doubles::install("func_8008D450", |_, ctx| panic!("__osProbeTLB({:#x}): the TLB isn't modelled", ctx.gpr[A0])));
+    (installed, devices)
+}
+
+/// As [`install_devices`], for other functions, each run by the code given or (None) its port.
+pub fn install_device_ports(values: &[(u32, Vec<u32>)], functions: &[(&'static str, Option<RecompFn>)]) -> (Vec<Installed>, Rc<RefCell<Devices>>) {
     assert!(values.iter().all(|(_, w)| !w.is_empty()), "install_devices needs at least one word for each register");
     let devices = Rc::new(RefCell::new(Devices { values: values.to_vec(), ..Devices::default() }));
-    let installed = DEVICE_DOUBLES
+    let names: Rc<Vec<&'static str>> = Rc::new(functions.iter().map(|f| f.0).collect());
+    let installed = functions
         .iter()
-        .map(|&(name, body)| {
-            let state = Rc::clone(&devices);
+        .map(|&(name, f)| {
+            let (state, names) = (Rc::clone(&devices), Rc::clone(&names));
+            let f = f.unwrap_or_else(|| port(name));
             doubles::install(name, move |m: &mut Mem, ctx: &mut RecompContext| {
-                if DEVICE_DOUBLES.iter().map(|(n, _)| doubles::calls_in_run(n)).sum::<usize>() == 1 {
+                if names.iter().map(|n| doubles::calls_in_run(n)).sum::<usize>() == 1 {
                     let mut d = state.borrow_mut();
                     d.reads.clear();
                     d.writes.clear();
                     d.pack = d.first_pack.clone();
                     d.eeprom = d.first_eeprom.clone();
                 }
-                body(&state, m, ctx);
+                machine::with(Rc::new(Bus(Rc::clone(&state))), || call(f, m, ctx));
             })
         })
         .collect();
     (installed, devices)
-}
-
-/// `func_800938F0()`: `v0 = SP_STATUS`.
-fn sp_get_status(d: &RefCell<Devices>, _m: &mut Mem, ctx: &mut RecompContext) {
-    ctx.gpr[T6] = li(SP_MEM_ADDR);
-    ctx.gpr[V0] = d.borrow_mut().read(SP_STATUS);
-}
-
-/// `func_80093980(v)`: `SP_STATUS = v`.
-fn sp_set_status(d: &RefCell<Devices>, m: &mut Mem, ctx: &mut RecompContext) {
-    ctx.gpr[T6] = li(SP_MEM_ADDR);
-    let mut d = d.borrow_mut();
-    d.write(SP_STATUS, ctx.gpr[A0]);
-    d.rsp_answers(m);
-}
-
-/// `func_80093990(pc)`: if the SP is halted (bit 0 of `SP_STATUS`) `SP_PC =
-/// pc` and `v0 = 0`, else `v0 = -1`.
-fn sp_set_pc(d: &RefCell<Devices>, _m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    let mut d = d.borrow_mut();
-    g[T6] = li(SP_MEM_ADDR);
-    g[A1] = d.read(SP_STATUS);
-    g[SP] = addu(g[SP], (-8i64) as u64);
-    g[T7] = g[A1] & 1;
-    if g[T7] == 0 {
-        g[V0] = u64::MAX;
-    } else {
-        g[T8] = li(SP_PC);
-        d.write(SP_PC, g[A0]);
-        g[V0] = 0;
-    }
-    g[SP] = addu(g[SP], 8);
-}
-
-/// `func_80093A60()`: 1 if `SP_STATUS` has one of the bits `0x1C` (a DMA or
-/// I/O under way), else 0.
-fn sp_device_busy(d: &RefCell<Devices>, _m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    g[T6] = li(SP_MEM_ADDR);
-    g[A0] = d.borrow_mut().read(SP_STATUS);
-    g[SP] = addu(g[SP], (-8i64) as u64);
-    g[T7] = g[A0] & 0x1C;
-    g[V0] = u64::from(g[T7] != 0);
-    g[SP] = addu(g[SP], 8);
-}
-
-/// `func_800939D0(direction, sp_address, address, bytes)`: -1 if the SP is
-/// busy, else the two addresses and `bytes - 1` go to its registers
-/// (`SP_WR_LEN` for direction 0, else `SP_RD_LEN`), and 0.
-fn sp_raw_start_dma(d: &RefCell<Devices>, m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    g[SP] = addu(g[SP], (-0x18i64) as u64);
-    sw(m, g[SP], 0x14, g[RA]);
-    sw(m, g[SP], 0x18, g[A0]);
-    sw(m, g[SP], 0x1C, g[A1]);
-    sw(m, g[SP], 0x20, g[A2]);
-    sw(m, g[SP], 0x24, g[A3]);
-    sp_device_busy(d, m, ctx);
-    let g = &mut ctx.gpr;
-    if g[V0] != 0 {
-        g[V0] = u64::MAX;
-    } else {
-        g[T6] = lw(m, g[SP], 0x1C);
-        g[T7] = li(SP_MEM_ADDR);
-        d.borrow_mut().write(SP_MEM_ADDR, g[T6]);
-        g[A0] = lw(m, g[SP], 0x20);
-        game::recomp::call(c("func_80088360"), m, ctx);
-        let g = &mut ctx.gpr;
-        g[T8] = li(SP_MEM_ADDR);
-        d.borrow_mut().write(SP_MEM_ADDR + 4, g[V0]);
-        g[T9] = lw(m, g[SP], 0x18);
-        let (bytes, less, at, off) = if g[T9] == 0 { (T0, T1, T2, 0xC) } else { (T3, T4, T5, 8) };
-        g[bytes] = lw(m, g[SP], 0x24);
-        g[at] = li(SP_MEM_ADDR);
-        g[less] = addu(g[bytes], u64::MAX);
-        d.borrow_mut().write(SP_MEM_ADDR + off, g[less]);
-        g[V0] = 0;
-    }
-    let g = &mut ctx.gpr;
-    g[RA] = lw(m, g[SP], 0x14);
-    g[SP] = addu(g[SP], 0x18);
-}
-
-/// `func_8008ADA0()`: `v0 = AI_STATUS`.
-fn ai_get_status(d: &RefCell<Devices>, _m: &mut Mem, ctx: &mut RecompContext) {
-    ctx.gpr[T6] = li(AI_DRAM_ADDR);
-    ctx.gpr[V0] = d.borrow_mut().read(AI_STATUS);
-}
-
-/// `func_8008D420()`: 1 if `AI_STATUS` has its top bit (full), else 0.
-fn ai_device_busy(d: &RefCell<Devices>, _m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    g[T6] = li(AI_DRAM_ADDR);
-    g[A0] = d.borrow_mut().read(AI_STATUS);
-    g[AT] = li(0x8000_0000);
-    g[SP] = addu(g[SP], (-8i64) as u64);
-    g[T7] = g[A0] & g[AT];
-    g[V0] = u64::from(g[T7] != 0);
-    g[SP] = addu(g[SP], 8);
-}
-
-/// `func_800882B0(buffer, bytes)`: -1 if the AI is full, else the buffer
-/// (`0x2000` earlier if the last one ended on a multiple of that, the byte
-/// `0x800A69A0`) and its size go to the AI, and 0.
-fn ai_set_next_buffer(d: &RefCell<Devices>, m: &mut Mem, ctx: &mut RecompContext) {
-    let ended = li(0x800A_69A0);
-    let g = &mut ctx.gpr;
-    g[SP] = addu(g[SP], (-0x20i64) as u64);
-    g[T7] = game::recomp::lbu(m, ended, 0);
-    sw(m, g[SP], 0x20, g[A0]);
-    g[T6] = lw(m, g[SP], 0x20);
-    sw(m, g[SP], 0x14, g[RA]);
-    sw(m, g[SP], 0x24, g[A1]);
-    sw(m, g[SP], 0x1C, g[T6]);
-    if g[T7] != 0 {
-        g[T8] = addu(g[T6], (-0x2000i64) as u64);
-        sw(m, g[SP], 0x1C, g[T8]);
-    }
-    g[T9] = lw(m, g[SP], 0x20);
-    g[T0] = lw(m, g[SP], 0x24);
-    g[T1] = addu(g[T9], g[T0]);
-    g[T2] = g[T1] & 0x1FFF;
-    if g[T2] == 0 {
-        g[T3] = 1;
-        game::recomp::sb(m, ended, 0, 1);
-    } else {
-        game::recomp::sb(m, ended, 0, 0);
-    }
-    ai_device_busy(d, m, ctx);
-    let g = &mut ctx.gpr;
-    if g[V0] != 0 {
-        g[V0] = u64::MAX;
-    } else {
-        g[A0] = lw(m, g[SP], 0x1C);
-        game::recomp::call(c("func_80088360"), m, ctx);
-        let g = &mut ctx.gpr;
-        let mut d = d.borrow_mut();
-        g[T4] = li(AI_DRAM_ADDR);
-        d.write(AI_DRAM_ADDR, g[V0]);
-        g[T5] = lw(m, g[SP], 0x24);
-        g[T7] = li(AI_DRAM_ADDR);
-        g[V0] = 0;
-        d.write(AI_DRAM_ADDR + 4, g[T5]);
-    }
-    let g = &mut ctx.gpr;
-    g[RA] = lw(m, g[SP], 0x14);
-    g[SP] = addu(g[SP], 0x20);
-}
-
-/// `func_800907D0(direction, address)`: -1 if the SI is busy (the lowest two
-/// bits of `SI_STATUS`), else a transfer of the PIF's 64 bytes from (0) or to
-/// `address` is started, and 0. The transfer isn't made, but for the bytes of
-/// [`install_devices_answering`].
-fn si_raw_start_dma(d: &RefCell<Devices>, m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    g[SP] = addu(g[SP], (-0x18i64) as u64);
-    sw(m, g[SP], 0x14, g[RA]);
-    sw(m, g[SP], 0x1C, g[A1]);
-    g[T6] = li(SI_DRAM_ADDR);
-    g[T7] = d.borrow_mut().read(SI_STATUS);
-    g[A2] = g[A0];
-    g[AT] = 1;
-    g[T8] = g[T7] & 3;
-    if g[T8] != 0 {
-        g[V0] = u64::MAX;
-    } else {
-        g[A0] = lw(m, g[SP], 0x1C);
-        if g[A2] == g[AT] {
-            g[A1] = 0x40;
-            sw(m, g[SP], 0x18, g[A2]);
-            writeback_dcache(d, m, ctx);
-            ctx.gpr[A2] = lw(m, ctx.gpr[SP], 0x18);
-        }
-        let g = &mut ctx.gpr;
-        g[A0] = lw(m, g[SP], 0x1C);
-        sw(m, g[SP], 0x18, g[A2]);
-        game::recomp::call(c("func_80088360"), m, ctx);
-        let g = &mut ctx.gpr;
-        g[A2] = lw(m, g[SP], 0x18);
-        g[T9] = li(SI_DRAM_ADDR);
-        d.borrow_mut().write(SI_DRAM_ADDR, g[V0]);
-        let pif = 0x1FC0_07C0;
-        g[T2] = li(0x1FC0_0000);
-        if g[A2] == 0 {
-            (g[T0], g[T1]) = (pif, li(SI_DRAM_ADDR));
-            let mut d = d.borrow_mut();
-            d.write(SI_DRAM_ADDR + 4, pif);
-            if !d.answers.is_empty() {
-                let k = d.writes.iter().filter(|w| w.0 == SI_DRAM_ADDR + 4).count() - 1;
-                let to = lw(m, g[SP], 0x1C) as u32;
-                for (i, &b) in (0..).zip(&d.answers[k % d.answers.len()]) {
-                    m.write_u8(to + i, b);
-                }
-            } else if let Some(eeprom) = d.eeprom.as_mut().filter(|e| e.asked()) {
-                let to = lw(m, g[SP], 0x1C) as u32;
-                for (i, b) in (0..).zip(eeprom.answer()) {
-                    m.write_u8(to + i, b);
-                }
-            } else if let Some(pack) = &mut d.pack {
-                let to = lw(m, g[SP], 0x1C) as u32;
-                for (i, b) in (0..).zip(pack.answer()) {
-                    m.write_u8(to + i, b);
-                }
-            }
-        } else {
-            (g[T2], g[T3]) = (pif, li(SI_DRAM_ADDR));
-            let mut d = d.borrow_mut();
-            d.write(SI_DRAM_ADDR + 0x10, pif);
-            let from = lw(m, g[SP], 0x1C) as u32;
-            let sent = || (0..64).map(|i| m.read_u8(from + i)).collect::<Vec<u8>>();
-            if let Some(pack) = &mut d.pack {
-                pack.sent = sent();
-            }
-            if let Some(eeprom) = &mut d.eeprom {
-                eeprom.sent = sent();
-            }
-        }
-        if let Some((queue, message)) = d.borrow().si_says {
-            put_message(m, queue, message);
-        }
-        g[A0] = lw(m, g[SP], 0x1C);
-        if g[A2] == 0 {
-            g[A1] = 0x40;
-            inval_dcache(d, m, ctx);
-        }
-        ctx.gpr[V0] = 0;
-    }
-    let g = &mut ctx.gpr;
-    g[RA] = lw(m, g[SP], 0x14);
-    g[SP] = addu(g[SP], 0x18);
-}
-
-/// `func_8008D450(address)`: what the TLB maps an address to. Refused.
-fn probe_tlb(_d: &RefCell<Devices>, _m: &mut Mem, ctx: &mut RecompContext) {
-    panic!("__osProbeTLB({:#x}): the TLB isn't modelled", ctx.gpr[A0]);
-}
-
-/// A word of RDRAM, or of a device's register or the cartridge (from KSEG1's `0xA4000000` on).
-fn any_lw(d: &RefCell<Devices>, m: &mut Mem, base: u64, off: i64) -> u64 {
-    let a = addu(base, off as u64) as u32;
-    if a >= 0xA400_0000 { d.borrow_mut().read(a) } else { lw(m, base, off as _) }
-}
-
-fn any_sw(d: &RefCell<Devices>, m: &mut Mem, base: u64, off: i64, v: u64) {
-    let a = addu(base, off as u64) as u32;
-    if a >= 0xA400_0000 { d.borrow_mut().write(a, v) } else { sw(m, base, off as _, v) }
-}
-
-/// `func_8008D12C(queue)` (libultra's `__osEnqueueAndYield`, by shape): the running thread's saved
-/// registers, the interrupts it has (`MI_INTR_MASK` read) and Status go to its record, it goes on
-/// `queue` (unless 0) and the next one runs (`func_8008D284`). Here no other thread is there to
-/// run: it goes on at once ([`dispatch`]).
-fn enqueue_and_yield(d: &RefCell<Devices>, m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    let fcr31 = fpu::NEAREST;
-    g[A1] = li(0x800A_0000);
-    g[A1] = any_lw(d, m, g[A1], 0x7BC0);
-    ctx.gpr[T0] = unsafe { oracle::runtime::cop0_status_read(ctx) };
-    let g = &mut ctx.gpr;
-    g[K1] = any_lw(d, m, g[A1], 0x18);
-    g[T0] = g[T0] | 2;
-    any_sw(d, m, g[A1], 0x118, g[T0]);
-    sd(m, g[A1], 0x98, g[S0]);
-    sd(m, g[A1], 0xA0, g[S1]);
-    sd(m, g[A1], 0xA8, g[S2]);
-    sd(m, g[A1], 0xB0, g[S3]);
-    sd(m, g[A1], 0xB8, g[S4]);
-    sd(m, g[A1], 0xC0, g[S5]);
-    sd(m, g[A1], 0xC8, g[S6]);
-    sd(m, g[A1], 0xD0, g[S7]);
-    sd(m, g[A1], 0xE8, g[GP]);
-    sd(m, g[A1], 0xF0, g[SP]);
-    sd(m, g[A1], 0xF8, g[FP]);
-    sd(m, g[A1], 0x100, g[RA]);
-    any_sw(d, m, g[A1], 0x11C, g[RA]);
-    if g[K1] != 0 {
-        g[K1] = u64::from(fcr31);
-        sd(m, g[A1], 0x180, ctx.fpr[20].u64);
-        sd(m, g[A1], 0x188, ctx.fpr[22].u64);
-        sd(m, g[A1], 0x190, ctx.fpr[24].u64);
-        sd(m, g[A1], 0x198, ctx.fpr[26].u64);
-        sd(m, g[A1], 0x1A0, ctx.fpr[28].u64);
-        sd(m, g[A1], 0x1A8, ctx.fpr[30].u64);
-        any_sw(d, m, g[A1], 0x12C, g[K1]);
-    }
-    g[K1] = any_lw(d, m, g[A1], 0x118);
-    g[T1] = g[K1] & 0xFF00;
-    if g[T1] != 0 {
-        g[T0] = li(0x800A_7B50);
-        g[T0] = any_lw(d, m, g[T0], 0);
-        g[AT] = u64::MAX;
-        g[T0] = g[T0] ^ g[AT];
-        g[AT] = li(0xFFFF_0000);
-        g[T0] = g[T0] & 0xFF00;
-        g[AT] = g[AT] | 0xFF;
-        g[T1] = g[T1] | g[T0];
-        g[K1] = g[K1] & g[AT];
-        g[K1] = g[K1] | g[T1];
-        any_sw(d, m, g[A1], 0x118, g[K1]);
-    }
-    g[K1] = li(0xA430_0000);
-    g[K1] = any_lw(d, m, g[K1], 0xC);
-    if g[K1] != 0 {
-        g[K0] = li(0x800A_7B50);
-        g[K0] = any_lw(d, m, g[K0], 0);
-        g[T0] = any_lw(d, m, g[A1], 0x128);
-        g[AT] = u64::MAX;
-        g[K0] = srl(g[K0], 16);
-        g[K0] = g[K0] ^ g[AT];
-        g[K0] = g[K0] & 0x3F;
-        g[K0] = g[K0] & g[T0];
-        g[K1] = g[K1] | g[K0];
-    }
-    any_sw(d, m, g[A1], 0x128, g[K1]);
-    if g[A0] != 0 {
-        game::recomp::call(c("func_8008D22C"), m, ctx);
-    }
-    dispatch(d, m, ctx);
-}
-
-/// `func_8008D284()` (libultra's `__osDispatchThread`): takes the run queue's first thread and goes
-/// on where that one was. It has no generated C (a runtime's job); to the thread that asked, all that
-/// shows is that it goes on later. The double changes nothing.
-fn dispatch(_d: &RefCell<Devices>, _m: &mut Mem, _ctx: &mut RecompContext) {}
-
-/// `func_80092560()` (libultra's `__osViInit`, by shape): the two records of the VI's settings
-/// (`0x800A7EF0`) cleared, the next one's mode that of the picture's standard (`[0x80000300]`), the VI
-/// waited for (`VI_CURRENT` below 11), stopped, and the settings given ([`vi_swap_context`]).
-fn vi_init(d: &RefCell<Devices>, m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    g[SP] = addu(g[SP], (-0x18i64) as u64);
-    sw(m, g[SP], 0x14, g[RA]);
-    g[A0] = li(0x800A_7EF0);
-    g[A1] = 0x60;
-    game::recomp::call(c("func_80092850"), m, ctx);
-    let g = &mut ctx.gpr;
-    g[T6] = li(0x800A_7EF0);
-    g[AT] = li(0x800A_0000);
-    any_sw(d, m, g[AT], 0x7F50, g[T6]);
-    g[AT] = li(0x800A_0000);
-    g[T7] = addu(g[T6], 0x30);
-    any_sw(d, m, g[AT], 0x7F54, g[T7]);
-    g[T8] = 1;
-    sh(m, g[T6], 0x32, g[T8]);
-    g[T0] = li(0x800A_0000);
-    g[T0] = any_lw(d, m, g[T0], 0x7F50);
-    g[T9] = 1;
-    g[T2] = li(0x800A_0000);
-    sh(m, g[T0], 2, g[T9]);
-    g[T2] = any_lw(d, m, g[T2], 0x7F54);
-    g[T1] = li(0x8000_0000);
-    g[T4] = li(0x800A_0000);
-    any_sw(d, m, g[T2], 4, g[T1]);
-    g[T4] = any_lw(d, m, g[T4], 0x7F50);
-    g[T3] = li(0x8000_0000);
-    g[T5] = li(0x8000_0000);
-    any_sw(d, m, g[T4], 4, g[T3]);
-    g[T5] = any_lw(d, m, g[T5], 0x300);
-    if g[T5] != 0 {
-        g[T6] = li(0x8000_0000);
-        g[T6] = any_lw(d, m, g[T6], 0x300);
-        g[AT] = 2;
-        if g[T6] != g[AT] {
-            g[T2] = li(0x800A_0000);
-            g[T2] = any_lw(d, m, g[T2], 0x7F54);
-            g[T1] = li(0x800A_8070);
-            any_sw(d, m, g[T2], 8, g[T1]);
-        } else {
-            g[T0] = li(0x800A_0000);
-            g[T0] = any_lw(d, m, g[T0], 0x7F54);
-            g[T9] = li(0x800A_8020);
-            any_sw(d, m, g[T0], 8, g[T9]);
-        }
-    } else {
-        g[T8] = li(0x800A_0000);
-        g[T8] = any_lw(d, m, g[T8], 0x7F54);
-        g[T7] = li(0x800A_7FD0);
-        any_sw(d, m, g[T8], 8, g[T7]);
-    }
-    g[T4] = li(0x800A_0000);
-    g[T4] = any_lw(d, m, g[T4], 0x7F54);
-    g[T3] = 0x20;
-    g[T5] = li(0x800A_0000);
-    sh(m, g[T4], 0, g[T3]);
-    g[T5] = any_lw(d, m, g[T5], 0x7F54);
-    g[T6] = li(0xA440_0000);
-    g[T7] = any_lw(d, m, g[T5], 8);
-    g[T8] = any_lw(d, m, g[T7], 4);
-    any_sw(d, m, g[T5], 0xC, g[T8]);
-    g[T9] = any_lw(d, m, g[T6], 0x10);
-    g[AT] = sltu(g[T9], 0xB);
-    if g[AT] == 0 {
-        loop {
-            g[T0] = li(0xA440_0000);
-            g[T1] = any_lw(d, m, g[T0], 0x10);
-            g[AT] = sltu(g[T1], 0xB);
-            if g[AT] != 0 {
-                break;
-            }
-        }
-    }
-    g[T2] = li(0xA440_0000);
-    any_sw(d, m, g[T2], 0, 0);
-    vi_swap_context(d, m, ctx);
-    let g = &mut ctx.gpr;
-    g[RA] = lw(m, g[SP], 0x14);
-    g[SP] = addu(g[SP], 0x18);
-}
-
-/// `func_80088150(rate)` (by shape: `osAiSetFrequency`): how many ticks of the picture's clock
-/// (`[0x800A7B48]`) a sample takes, rounded, goes to the AI (`AI_DACRATE` that less 1, `AI_BITRATE`
-/// a 66th of it, at most 16, less 1, `AI_CONTROL` 1), and what rate that is; -1 if fewer than 132.
-fn ai_set_frequency(d: &RefCell<Devices>, m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    let mut fcr31 = fpu::NEAREST;
-    g[T6] = li(0x800A_0000);
-    g[T6] = any_lw(d, m, g[T6], 0x7B48);
-    ctx.fpr[8].set_u32l(g[A0] as u32);
-    g[SP] = addu(g[SP], (-0x10i64) as u64);
-    ctx.fpr[4].set_u32l(g[T6] as u32);
-    ctx.fpr[10].set_fl(fpu::cvt_s_w(ctx.fpr[8].u32l(), fcr31));
-    ctx.fpr[6].set_fl(fpu::cvt_s_w(ctx.fpr[4].u32l(), fcr31));
-    if (g[A0] as i64) < 0 {
-        g[AT] = li(0x4F80_0000);
-        ctx.fpr[16].set_u32l(g[AT] as u32);
-        ctx.fpr[10].set_fl(ctx.fpr[10].fl() + ctx.fpr[16].fl());
-    }
-    'b_80088214: {
-        ctx.fpr[18].set_fl(ctx.fpr[6].fl() / ctx.fpr[10].fl());
-        g[AT] = li(0x3F00_0000);
-        ctx.fpr[4].set_u32l(g[AT] as u32);
-        g[A1] = 1;
-        ctx.fpr[12].set_fl(ctx.fpr[18].fl() + ctx.fpr[4].fl());
-        g[T7] = u64::from(fcr31);
-        fcr31 = (g[A1] as u32) & 3;
-        ctx.fpr[8].set_u32l(fpu::cvt_w_s(ctx.fpr[12].fl(), fcr31));
-        g[A1] = u64::from(fcr31);
-        g[AT] = g[A1] & 4;
-        g[A1] = g[A1] & 0x78;
-        g[AT] = li(0x4F00_0000);
-        if g[A1] == 0 {
-            g[A1] = s32(ctx.fpr[8].u32l());
-            if (g[A1] as i64) >= 0 {
-                break 'b_80088214;
-            }
-        } else {
-            ctx.fpr[8].set_u32l(g[AT] as u32);
-            g[A1] = 1;
-            ctx.fpr[8].set_fl(ctx.fpr[12].fl() - ctx.fpr[8].fl());
-            fcr31 = (g[A1] as u32) & 3;
-            ctx.fpr[8].set_u32l(fpu::cvt_w_s(ctx.fpr[8].fl(), fcr31));
-            g[A1] = u64::from(fcr31);
-            g[AT] = g[A1] & 4;
-            g[A1] = g[A1] & 0x78;
-            if g[A1] == 0 {
-                g[A1] = s32(ctx.fpr[8].u32l());
-                g[AT] = li(0x8000_0000);
-                g[A1] = g[A1] | g[AT];
-                break 'b_80088214;
-            }
-        }
-        g[A1] = u64::MAX;
-    }
-    g[AT] = sltu(g[A1], 0x84);
-    if g[AT] == 0 {
-        g[AT] = 0x42;
-        g[A2] = divu(g[A1], g[AT]).0;
-        g[T8] = g[A2] & 0xFF;
-        g[A2] = g[T8];
-        g[AT] = slt(g[A2], 0x11);
-        if g[AT] == 0 {
-            g[A2] = 0x10;
-        }
-        g[T9] = addu(g[A1], u64::MAX);
-        g[T0] = li(0xA450_0000);
-        any_sw(d, m, g[T0], 0x10, g[T9]);
-        g[T1] = addu(g[A2], u64::MAX);
-        g[T2] = li(0xA450_0000);
-        any_sw(d, m, g[T2], 0x14, g[T1]);
-        g[T3] = 1;
-        g[T4] = li(0xA450_0000);
-        any_sw(d, m, g[T4], 8, g[T3]);
-        g[T5] = li(0x800A_0000);
-        g[T5] = any_lw(d, m, g[T5], 0x7B48);
-        g[V0] = div(g[T5], g[A1]).0;
-        if g[A1] == 0 {
-            panic!("break at {:#x}", 0x8008_828Cu32);
-        }
-        g[AT] = u64::MAX;
-        let c0 = g[A1] == g[AT];
-        g[AT] = li(0x8000_0000);
-        if c0 && g[T5] == g[AT] {
-            panic!("break at {:#x}", 0x8008_82A4u32);
-        }
-    } else {
-        g[V0] = u64::MAX;
-    }
-    g[SP] = addu(g[SP], 0x10);
-}
-
-/// `func_8008BF3C()` (by shape: the PI manager's start): how the PI's two domains are set (latency, page,
-/// release, pulse width: `PI_BSD_DOM1_LAT` and the seven after it) goes to the two records at 0x8014B0F0
-/// and 0x8014B168, whose bytes `+9` are 0 and 1.
-fn pi_domains(d: &RefCell<Devices>, m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    g[T6] = li(0xA460_0000);
-    g[T7] = any_lw(d, m, g[T6], 0x14);
-    g[V0] = li(0x8014_B0F0);
-    g[T8] = li(0xA460_0000);
-    sb(m, g[V0], 5, g[T7]);
-    g[T9] = any_lw(d, m, g[T8], 0x18);
-    g[T0] = li(0xA460_0000);
-    g[T2] = li(0xA460_0000);
-    sb(m, g[V0], 8, g[T9]);
-    g[T1] = any_lw(d, m, g[T0], 0x1C);
-    g[T4] = li(0xA460_0000);
-    g[V1] = li(0x8015_0000);
-    sb(m, g[V0], 6, g[T1]);
-    g[T3] = any_lw(d, m, g[T2], 0x20);
-    sb(m, g[V0], 9, 0);
-    g[V1] = addu(g[V1], (-0x4E98i64) as u64);
-    sb(m, g[V0], 7, g[T3]);
-    g[T5] = any_lw(d, m, g[T4], 0x24);
-    g[T2] = 1;
-    sb(m, g[V1], 5, g[T5]);
-    g[T7] = any_lw(d, m, g[T6], 0x28);
-    sb(m, g[V1], 8, g[T7]);
-    g[T9] = any_lw(d, m, g[T8], 0x2C);
-    sb(m, g[V1], 6, g[T9]);
-    g[T1] = any_lw(d, m, g[T0], 0x30);
-    sb(m, g[V1], 9, g[T2]);
-    sb(m, g[V1], 7, g[T1]);
-}
-
-/// `func_80093890(address, out)` (by shape: `osPiRawReadIo`): once the PI is free (the lowest two bits of
-/// `PI_STATUS`) the cartridge's word at `address` goes to `[out]`; 0.
-fn pi_raw_read_io(d: &RefCell<Devices>, m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    g[T6] = li(0xA460_0000);
-    g[A2] = any_lw(d, m, g[T6], 0x10);
-    g[SP] = addu(g[SP], (-8i64) as u64);
-    g[T7] = g[A2] & 3;
-    if g[T7] != 0 {
-        loop {
-            g[T8] = li(0xA460_0000);
-            g[A2] = any_lw(d, m, g[T8], 0x10);
-            g[T9] = g[A2] & 3;
-            if g[T9] == 0 {
-                break;
-            }
-        }
-    }
-    g[T0] = li(0x8000_0000);
-    g[T0] = any_lw(d, m, g[T0], 0x308);
-    g[AT] = li(0xA000_0000);
-    g[V0] = 0;
-    g[T1] = g[T0] | g[A0];
-    g[T2] = g[T1] | g[AT];
-    g[T3] = any_lw(d, m, g[T2], 0);
-    g[SP] = addu(g[SP], 8);
-    any_sw(d, m, g[A1], 0, g[T3]);
-}
-
-/// `func_800941E0()` (by shape: `__osViSwapContext`): the picture's next settings (`[0x800A7F54]`) go to the
-/// VI's registers, for the half picture that comes, and become the current ones (`[0x800A7F50]`), the
-/// others the next, a copy of them.
-fn vi_swap_context(d: &RefCell<Devices>, m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    let mut fcr31 = fpu::NEAREST;
-    g[SP] = addu(g[SP], (-0x48i64) as u64);
-    any_sw(d, m, g[SP], 0x18, g[S0]);
-    any_sw(d, m, g[SP], 0x1C, g[RA]);
-    g[S0] = li(0x800A_0000);
-    g[T6] = li(0xA440_0000);
-    g[S0] = any_lw(d, m, g[S0], 0x7F54);
-    g[T7] = any_lw(d, m, g[T6], 0x10);
-    g[A1] = any_lw(d, m, g[S0], 8);
-    g[T8] = g[T7] & 1;
-    any_sw(d, m, g[SP], 0x2C, g[T8]);
-    g[A0] = any_lw(d, m, g[S0], 4);
-    any_sw(d, m, g[SP], 0x44, g[A1]);
-    game::recomp::call(c("func_80088360"), m, ctx);
-    let g = &mut ctx.gpr;
-    g[T9] = any_lw(d, m, g[SP], 0x2C);
-    g[A1] = any_lw(d, m, g[SP], 0x44);
-    g[T2] = lhu(m, g[S0], 0);
-    g[T0] = sll(g[T9], 2);
-    g[T0] = addu(g[T0], g[T9]);
-    g[T0] = sll(g[T0], 2);
-    g[A2] = addu(g[A1], g[T0]);
-    g[T1] = any_lw(d, m, g[A2], 0x28);
-    g[T3] = g[T2] & 2;
-    g[A0] = addu(g[T1], g[V0]);
-    if g[T3] == 0 {
-        g[T8] = any_lw(d, m, g[A1], 0x20);
-        any_sw(d, m, g[S0], 0x20, g[T8]);
-    } else {
-        g[T5] = any_lw(d, m, g[A1], 0x20);
-        g[T4] = any_lw(d, m, g[S0], 0x20);
-        g[AT] = (-0x1000i64) as u64;
-        g[T6] = g[T5] & g[AT];
-        g[T7] = g[T4] | g[T6];
-        any_sw(d, m, g[S0], 0x20, g[T7]);
-    }
-    g[T9] = lhu(m, g[S0], 0);
-    g[T0] = g[T9] & 4;
-    if g[T0] == 0 {
-        g[T6] = any_lw(d, m, g[A2], 0x2C);
-        any_sw(d, m, g[S0], 0x2C, g[T6]);
-    } else {
-        g[V1] = any_lw(d, m, g[A2], 0x2C);
-        ctx.fpr[4].set_u32l(any_lw(d, m, g[S0], 0x24) as u32);
-        g[AT] = li(0x4F80_0000);
-        g[T1] = g[V1] & 0xFFF;
-        ctx.fpr[6].set_u32l(g[T1] as u32);
-        ctx.fpr[8].set_fl(fpu::cvt_s_w(ctx.fpr[6].u32l(), fcr31));
-        if (g[T1] as i64) < 0 {
-            ctx.fpr[10].set_u32l(g[AT] as u32);
-            ctx.fpr[8].set_fl(ctx.fpr[8].fl() + ctx.fpr[10].fl());
-        }
-        'b_80094320: {
-            ctx.fpr[16].set_fl(ctx.fpr[4].fl() * ctx.fpr[8].fl());
-            g[V0] = 1;
-            g[AT] = li(0x4F00_0000);
-            g[T2] = u64::from(fcr31);
-            fcr31 = (g[V0] as u32) & 3;
-            ctx.fpr[18].set_u32l(fpu::cvt_w_s(ctx.fpr[16].fl(), fcr31));
-            g[V0] = u64::from(fcr31);
-            g[V0] = g[V0] & 0x78;
-            if g[V0] == 0 {
-                g[V0] = s32(ctx.fpr[18].u32l());
-                if (g[V0] as i64) >= 0 {
-                    break 'b_80094320;
-                }
-            } else {
-                ctx.fpr[18].set_u32l(g[AT] as u32);
-                g[V0] = 1;
-                ctx.fpr[18].set_fl(ctx.fpr[16].fl() - ctx.fpr[18].fl());
-                fcr31 = (g[V0] as u32) & 3;
-                ctx.fpr[18].set_u32l(fpu::cvt_w_s(ctx.fpr[18].fl(), fcr31));
-                g[V0] = u64::from(fcr31);
-                g[V0] = g[V0] & 0x78;
-                if g[V0] == 0 {
-                    g[V0] = s32(ctx.fpr[18].u32l());
-                    g[AT] = li(0x8000_0000);
-                    g[V0] = g[V0] | g[AT];
-                    break 'b_80094320;
-                }
-            }
-            g[V0] = u64::MAX;
-        }
-        any_sw(d, m, g[S0], 0x2C, g[V0]);
-        g[T3] = any_lw(d, m, g[A2], 0x2C);
-        g[AT] = (-0x1000i64) as u64;
-        g[T5] = g[T3] & g[AT];
-        g[T4] = g[V0] | g[T5];
-        any_sw(d, m, g[S0], 0x2C, g[T4]);
-    }
-    g[V0] = li(0x800A_0000);
-    g[V0] = any_lw(d, m, g[V0], 0x7B7C);
-    g[T7] = any_lw(d, m, g[A2], 0x30);
-    g[T8] = sll(g[V0], 16);
-    g[T9] = subu(g[T7], g[T8]);
-    g[T0] = addu(g[T9], g[V0]);
-    any_sw(d, m, g[SP], 0x34, g[T0]);
-    g[V1] = lhu(m, g[S0], 0);
-    g[A3] = any_lw(d, m, g[A1], 0x1C);
-    g[T1] = g[V1] & 0x20;
-    g[T2] = g[V1] & 0x40;
-    if g[T1] != 0 {
-        g[A3] = 0;
-    }
-    if g[T2] == 0 {
-        g[T3] = g[V1] & 0x80;
-    } else {
-        any_sw(d, m, g[S0], 0x2C, 0);
-        g[A0] = any_lw(d, m, g[S0], 4);
-        any_sw(d, m, g[SP], 0x38, g[A3]);
-        any_sw(d, m, g[SP], 0x24, g[A2]);
-        any_sw(d, m, g[SP], 0x44, g[A1]);
-        game::recomp::call(c("func_80088360"), m, ctx);
-        let g = &mut ctx.gpr;
-        g[A1] = any_lw(d, m, g[SP], 0x44);
-        g[A2] = any_lw(d, m, g[SP], 0x24);
-        g[A3] = any_lw(d, m, g[SP], 0x38);
-        g[A0] = g[V0];
-        g[V1] = lhu(m, g[S0], 0);
-        g[T3] = g[V1] & 0x80;
-    }
-    let g = &mut ctx.gpr;
-    if g[T3] == 0 {
-        g[T7] = li(0xA440_0000);
-    } else {
-        g[T5] = lhu(m, g[S0], 0x28);
-        g[AT] = li(0x3FF_0000);
-        g[A0] = any_lw(d, m, g[S0], 4);
-        g[T4] = sll(g[T5], 16);
-        g[T6] = g[T4] & g[AT];
-        any_sw(d, m, g[S0], 0x2C, g[T6]);
-        any_sw(d, m, g[SP], 0x38, g[A3]);
-        any_sw(d, m, g[SP], 0x24, g[A2]);
-        any_sw(d, m, g[SP], 0x44, g[A1]);
-        game::recomp::call(c("func_80088360"), m, ctx);
-        let g = &mut ctx.gpr;
-        g[A1] = any_lw(d, m, g[SP], 0x44);
-        g[A2] = any_lw(d, m, g[SP], 0x24);
-        g[A3] = any_lw(d, m, g[SP], 0x38);
-        g[A0] = g[V0];
-        g[T7] = li(0xA440_0000);
-    }
-    let g = &mut ctx.gpr;
-    any_sw(d, m, g[T7], 4, g[A0]);
-    g[T8] = any_lw(d, m, g[A1], 8);
-    g[T9] = li(0xA440_0000);
-    g[T1] = li(0xA440_0000);
-    any_sw(d, m, g[T9], 8, g[T8]);
-    g[T0] = any_lw(d, m, g[A1], 0xC);
-    g[T3] = li(0xA440_0000);
-    g[T4] = li(0xA440_0000);
-    any_sw(d, m, g[T1], 0x14, g[T0]);
-    g[T2] = any_lw(d, m, g[A1], 0x10);
-    g[T8] = li(0xA440_0000);
-    g[T0] = li(0xA440_0000);
-    any_sw(d, m, g[T3], 0x18, g[T2]);
-    g[T5] = any_lw(d, m, g[A1], 0x14);
-    g[T2] = li(0xA440_0000);
-    g[V0] = li(0x800A_0000);
-    any_sw(d, m, g[T4], 0x1C, g[T5]);
-    g[T6] = any_lw(d, m, g[A1], 0x18);
-    g[T5] = li(0xA440_0000);
-    g[V0] = addu(g[V0], 0x7F50);
-    any_sw(d, m, g[T7], 0x20, g[T6]);
-    any_sw(d, m, g[T8], 0x24, g[A3]);
-    g[T9] = any_lw(d, m, g[SP], 0x34);
-    g[T6] = li(0xA440_0000);
-    g[V1] = li(0x800A_0000);
-    any_sw(d, m, g[T0], 0x28, g[T9]);
-    g[T1] = any_lw(d, m, g[A2], 0x34);
-    g[V1] = addu(g[V1], 0x7F54);
-    any_sw(d, m, g[T2], 0x2C, g[T1]);
-    g[T3] = any_lw(d, m, g[A2], 0x38);
-    any_sw(d, m, g[T5], 0xC, g[T3]);
-    g[T4] = any_lw(d, m, g[S0], 0x20);
-    g[T3] = g[S0];
-    any_sw(d, m, g[T6], 0x30, g[T4]);
-    g[T7] = any_lw(d, m, g[S0], 0x2C);
-    g[T4] = addu(g[S0], 0x30);
-    any_sw(d, m, g[T8], 0x34, g[T7]);
-    g[T9] = any_lw(d, m, g[S0], 0xC);
-    any_sw(d, m, g[T0], 0, g[T9]);
-    g[T2] = any_lw(d, m, g[V0], 0);
-    any_sw(d, m, g[V0], 0, g[S0]);
-    any_sw(d, m, g[V1], 0, g[T2]);
-    loop {
-        g[AT] = any_lw(d, m, g[T3], 0);
-        g[T3] = addu(g[T3], 0xC);
-        g[T2] = addu(g[T2], 0xC);
-        any_sw(d, m, g[T2], -0xC, g[AT]);
-        g[AT] = any_lw(d, m, g[T3], -8);
-        any_sw(d, m, g[T2], -8, g[AT]);
-        g[AT] = any_lw(d, m, g[T3], -4);
-        any_sw(d, m, g[T2], -4, g[AT]);
-        if g[T3] == g[T4] {
-            break;
-        }
-    }
-    g[RA] = any_lw(d, m, g[SP], 0x1C);
-    g[S0] = any_lw(d, m, g[SP], 0x18);
-    g[SP] = addu(g[SP], 0x48);
-}
-
-/// The registers a loop over the cache's lines leaves: from `t0`, 16 bytes
-/// at a time, the last step the one that starts at or after `t1`.
-fn lines(g: &mut [u64; 32]) {
-    loop {
-        g[AT] = u64::from(g[T0] < g[T1]);
-        let more = g[AT] != 0;
-        g[T0] = addu(g[T0], 16);
-        if !more {
-            break;
-        }
-    }
-}
-
-/// The whole data cache, line by line: `t0`, `t1` are addresses of KSEG0
-/// used as line numbers; `size` holds its bytes.
-fn every_line(g: &mut [u64; 32], size: usize) {
-    g[T0] = li(0x8000_0000);
-    g[T1] = addu(g[T0], g[size]);
-    g[T1] = addu(g[T1], (-16i64) as u64);
-    lines(g);
-}
-
-/// `func_80088AD0()`: the whole data cache is written back.
-fn writeback_dcache_all(_d: &RefCell<Devices>, _m: &mut Mem, ctx: &mut RecompContext) {
-    ctx.gpr[T2] = 0x2000;
-    every_line(&mut ctx.gpr, T2);
-}
-
-/// The start `osWritebackDCache` and `osInvalDCache` share: false if there
-/// is nothing left to do (no bytes, a range that wraps, or the whole cache
-/// done because there are 8 KB or more).
-fn range(g: &mut [u64; 32]) -> bool {
-    if g[A1] as i64 <= 0 {
-        return false;
-    }
-    g[T3] = 0x2000;
-    g[AT] = u64::from(g[A1] < g[T3]);
-    if g[AT] == 0 {
-        every_line(g, T3);
-        return false;
-    }
-    g[T0] = g[A0];
-    g[T1] = addu(g[A0], g[A1]);
-    g[AT] = u64::from(g[T0] < g[T1]);
-    if g[AT] == 0 {
-        return false;
-    }
-    g[T2] = g[T0] & 0xF;
-    g[T1] = addu(g[T1], (-16i64) as u64);
-    true
-}
-
-/// `func_80093900(address, bytes)`: the lines of a range are written back.
-fn writeback_dcache(_d: &RefCell<Devices>, _m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    if range(g) {
-        g[T0] = game::recomp::subu(g[T0], g[T2]);
-        lines(g);
-    }
-}
-
-/// `func_80087CC0(address, bytes)`: the lines of a range are dropped, the
-/// first and the last written back too if the range only has a part of them.
-fn inval_dcache(_d: &RefCell<Devices>, _m: &mut Mem, ctx: &mut RecompContext) {
-    let g = &mut ctx.gpr;
-    if !range(g) {
-        return;
-    }
-    if g[T2] != 0 {
-        g[T0] = game::recomp::subu(g[T0], g[T2]);
-        g[AT] = u64::from(g[T0] < g[T1]);
-        if g[AT] == 0 {
-            return;
-        }
-        g[T0] = addu(g[T0], 16);
-    }
-    g[T2] = g[T1] & 0xF;
-    if g[T2] != 0 {
-        g[T1] = game::recomp::subu(g[T1], g[T2]);
-        g[AT] = u64::from(g[T1] < g[T0]);
-        if g[AT] != 0 {
-            return;
-        }
-    }
-    lines(g);
 }
