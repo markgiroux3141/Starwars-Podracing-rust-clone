@@ -568,7 +568,9 @@ dependencies = [
  "assets",
  "eframe",
  "gfx",
+ "n64mem",
  "racer",
+ "runtime",
  "serde_json",
 ]
 

@@ -1,44 +1,78 @@
 //! The window.
 
+use std::collections::HashMap;
 use std::process::{Child, Command};
 use std::time::Duration;
 
-use assets::track::Track;
-use assets::Spline;
-use eframe::egui::{self, Color32, Key, PointerButton, RichText, Sense, TextureHandle, TextureOptions, Vec2};
+use assets::track::Id;
+use eframe::egui::{self, Color32, DragValue, Key, Modifiers, PointerButton, RichText, Sense, TextureHandle, TextureOptions, Vec2};
 
+use editor::change::{self, Look, Move, State};
 use editor::describe;
+use editor::document::{Document, Saved};
 use editor::draw::{self, Camera, Canvas, Layers};
 use editor::game::{Game, PLANETS};
 use editor::ground;
-use editor::maths::{add, times};
+use editor::maths::{add, bounds, dot, sub, times, V3};
 use editor::scene::{Scene, What};
 
-struct Open {
-    place: usize,
-    track: Track,
-    spline: Spline,
-    scene: Scene,
+/// The chosen things on their way: always counted from how they were when they were chosen, so that nothing is lost to rounding.
+struct Moving {
+    base: State,
+    by: Move,
+}
+
+/// A thing held with the mouse.
+struct Grip {
+    /// The place that was taken hold of, and how far the things had come by then.
+    at: V3,
+    shift: V3,
+    upright: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Leaving {
+    To(usize),
+    Close,
+}
+
+/// The textures to choose from: those of this track, or all.
+struct Gallery {
+    all: bool,
+    here: Vec<Look>,
+    everywhere: Vec<Look>,
 }
 
 pub struct App {
     game: Game,
-    open: Open,
+    doc: Document,
+    scene: Scene,
     camera: Camera,
     layers: Layers,
-    chosen: Option<What>,
-    /// The view as it was drawn last, and what of.
-    canvas: Option<(Canvas, Camera, Layers, Option<What>)>,
+    chosen: Vec<What>,
+    moving: Option<Moving>,
+    grip: Option<Grip>,
+    /// The view as it was drawn last; None if anything has changed since.
+    canvas: Option<(Canvas, Camera, Layers)>,
+    /// Where in the window the view is.
+    seen: Option<egui::Rect>,
     shown: Option<TextureHandle>,
+    gallery: Option<Gallery>,
+    small: HashMap<(u32, u16, u16, u16), TextureHandle>,
     race: Option<Child>,
     /// Said at the foot; whether it is bad news.
     note: (String, bool),
     /// Units a second.
     speed: f32,
+    /// Asked whether to save first.
+    leaving: Option<Leaving>,
+    leave: bool,
+    /// Pictures still to be drawn without a reason.
+    young: u32,
 }
 
 pub fn run(game: Game, place: usize) -> Result<(), String> {
-    let open = open(&game, place)?;
+    let doc = Document::open(&game, place)?;
     let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 900.0]).with_title("racer-rs track editor"), ..Default::default() };
     eframe::run_native(
         "racer-rs track editor",
@@ -49,60 +83,203 @@ pub fn run(game: Game, place: usize) -> Result<(), String> {
                 s.text_styles.values_mut().for_each(|f| f.size *= 1.1);
                 s.spacing.item_spacing = Vec2::new(8.0, 6.0);
             });
-            let mut app = App {
-                game,
-                open,
-                camera: Camera { place: [0.0; 3], turn: 0.0, tilt: 0.0, wide: 0.8 },
-                layers: Layers::default(),
-                chosen: None,
-                canvas: None,
-                shown: None,
-                race: None,
-                note: (HOW.into(), false),
-                speed: 900.0,
-            };
-            app.to_start();
-            Ok(Box::new(app))
+            Ok(Box::new(App::new(game, doc)))
         }),
     )
     .map_err(|e| format!("the window: {e}"))
 }
 
-const HOW: &str = "Hold the right mouse button to look around. W A S D fly, E and Q up and down, Shift faster. The wheel goes ahead and back. Click to choose.";
+const HOW: &str = "Hold the right mouse button to look around. W A S D fly, E and Q up and down, Shift faster. Click to choose, Ctrl+click for more. Drag what is chosen to move it, with Shift up and down.";
 
-fn open(game: &Game, place: usize) -> Result<Open, String> {
-    let (track, spline) = game.track(place)?;
-    let scene = Scene::new(&track, &spline, game.places[place].course, game);
-    Ok(Open { place, track, spline, scene })
+fn scene(game: &Game, doc: &Document) -> Scene {
+    Scene::new(&doc.now.track, &doc.now.spline, game.places[doc.place].course, game)
 }
 
+/// Names of steps, as "Undo" says them.
+const MOVE: &str = "move";
+
 impl App {
+    fn new(game: Game, doc: Document) -> App {
+        let mut app = App {
+            scene: scene(&game, &doc),
+            game,
+            doc,
+            camera: Camera { place: [0.0; 3], turn: 0.0, tilt: 0.0, wide: 0.8 },
+            layers: Layers::default(),
+            chosen: vec![],
+            moving: None,
+            grip: None,
+            canvas: None,
+            seen: None,
+            shown: None,
+            gallery: None,
+            small: HashMap::new(),
+            race: None,
+            note: (HOW.into(), false),
+            speed: 900.0,
+            leaving: None,
+            leave: false,
+            young: 60,
+        };
+        app.to_start();
+        app
+    }
+
     fn to_start(&mut self) {
-        let (from, at) = self.open.scene.start(&self.open.spline);
+        let (from, at) = self.scene.start(&self.doc.now.spline);
         self.camera = Camera::towards(from, at);
     }
 
-    fn change_track(&mut self, place: usize) {
-        match open(&self.game, place) {
-            Ok(o) => {
-                self.open = o;
-                self.chosen = None;
-                self.canvas = None;
-                self.note = (HOW.into(), false);
+    fn say(&mut self, text: impl Into<String>) {
+        self.note = (text.into(), false);
+    }
+
+    fn open(&mut self, place: usize) {
+        match Document::open(&self.game, place) {
+            Ok(d) => {
+                self.doc = d;
+                self.chosen.clear();
+                self.gallery = None;
+                self.changed();
+                self.say(HOW);
                 self.to_start();
             }
             Err(e) => self.note = (e, true),
         }
     }
 
+    /// The track has become another one: everything made of it is made again.
+    fn changed(&mut self) {
+        self.scene = scene(&self.game, &self.doc);
+        self.canvas = None;
+        self.moving = None;
+        self.grip = None;
+        let triggers = change::triggers(&self.doc.now.track);
+        let (scene, points) = (&self.scene, self.doc.now.spline.points.len());
+        self.chosen.retain(|w| match *w {
+            What::Piece(id) => scene.number(id).is_some(),
+            What::Point(k) => k < points,
+            What::Trigger(id) => triggers.iter().any(|t| t.0 == id),
+        });
+    }
+
+    fn choose(&mut self, what: Vec<What>) {
+        self.chosen = what;
+        self.canvas = None;
+        self.moving = None;
+        self.grip = None;
+        self.doc.settle();
+    }
+
+    /// One step; what went wrong is said at the foot.
+    fn step<T>(&mut self, name: &str, f: impl FnOnce(&mut State, &[What]) -> change::Outcome<T>) -> Option<T> {
+        let chosen = self.chosen.clone();
+        match self.doc.change(name, |s| f(s, &chosen)) {
+            Ok(t) => {
+                self.changed();
+                self.say("");
+                Some(t)
+            }
+            Err(e) => {
+                self.note = (e, true);
+                None
+            }
+        }
+    }
+
+    /// The box around all that is chosen.
+    fn around(&self) -> Option<(V3, V3)> {
+        let track = &self.doc.now.track;
+        bounds(self.chosen.iter().flat_map(|w| match *w {
+            What::Piece(id) => self.scene.bounds_of(track, id).map_or(vec![], |b| vec![b.0, b.1]),
+            What::Point(k) => self.doc.now.spline.points.get(k).map(|p| p.position).into_iter().collect(),
+            What::Trigger(id) => track.trigger(id).map(|t| t.place).into_iter().collect(),
+        }))
+    }
+
+    /// How the chosen things have been moved since they were chosen. The middle of their foot is what they turn about.
+    fn moving(&mut self) -> Option<Move> {
+        if self.moving.is_none() {
+            let (low, high) = self.around()?;
+            let about = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, low[2]];
+            self.moving = Some(Moving { base: self.doc.now.clone(), by: Move::about(about) });
+        }
+        self.moving.as_ref().map(|m| m.by)
+    }
+
+    fn move_to(&mut self, by: Move) {
+        let Some(moving) = &mut self.moving else { return };
+        if moving.by == by {
+            return;
+        }
+        let mut state = moving.base.clone();
+        match change::moved(&mut state, &self.chosen, &by) {
+            Ok(()) => {
+                moving.by = by;
+                self.doc.go_on(MOVE, state);
+                self.scene = scene(&self.game, &self.doc);
+                self.canvas = None;
+            }
+            Err(e) => self.note = (e, true),
+        }
+    }
+
+    fn copy(&mut self) {
+        // To the side, as seen from here, so that both are seen.
+        let [right, ..] = self.camera.axes();
+        let Some((low, high)) = self.around() else { return };
+        let wide = (0..2).map(|k| (high[k] - low[k]) * right[k].abs()).sum::<f32>().clamp(20.0, 400.0);
+        let by = Move::by(times(right, wide));
+        let new = self.step("copy", |s, what| {
+            let new = change::copied(s, what)?;
+            change::moved(s, &new, &by)?;
+            Ok(new)
+        });
+        if let Some(new) = new {
+            self.choose(new);
+            self.say("The copy is chosen: drag it to where you want it.");
+        }
+    }
+
+    fn delete(&mut self) {
+        if !self.chosen.is_empty() {
+            self.step("delete", change::deleted);
+        }
+    }
+
+    fn undo(&mut self, back: bool) {
+        if if back { self.doc.undo() } else { self.doc.redo() } {
+            self.changed();
+        }
+    }
+
+    fn save(&mut self) -> bool {
+        match self.doc.save(&mut self.game) {
+            Ok(s) => {
+                self.say(match s {
+                    Saved::Changed => "Saved. The game has the changed track from now on.",
+                    Saved::Original => "Saved. The track is as the game came with it.",
+                });
+                true
+            }
+            Err(e) => {
+                self.note = (e, true);
+                false
+            }
+        }
+    }
+
     fn play(&mut self) {
+        if self.doc.unsaved() && !self.save() {
+            return;
+        }
         let started = std::env::current_exe().and_then(|me| {
-            Command::new(me).arg("--assets").arg(&self.game.assets).arg("--custom").arg(&self.game.custom).arg("--race").arg(self.open.place.to_string()).spawn()
+            Command::new(me).arg("--assets").arg(&self.game.assets).arg("--custom").arg(&self.game.custom).arg("--race").arg(self.doc.place.to_string()).spawn()
         });
         match started {
             Ok(c) => {
                 self.race = Some(c);
-                self.note = ("The race opens in a window of its own in a few seconds. Arrows steer, X goes, C brakes, Escape ends it.".into(), false);
+                self.say("The race opens in a window of its own in a few seconds. Arrows steer, X goes, C brakes, Escape ends it.");
             }
             Err(e) => self.note = (format!("The race didn't start: {e}"), true),
         }
@@ -111,15 +288,36 @@ impl App {
     fn bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let racing = self.race.is_some();
-            if ui.add_enabled(!racing, egui::Button::new(RichText::new("▶ Play").strong()).fill(Color32::from_rgb(30, 110, 60))).on_hover_text("Race on this track").clicked() {
+            if ui.add_enabled(!racing, egui::Button::new(RichText::new("▶ Play").strong()).fill(Color32::from_rgb(30, 110, 60))).on_hover_text("Saves, and races on this track").clicked() {
                 self.play();
+            }
+            ui.separator();
+            if ui.add_enabled(self.doc.unsaved(), egui::Button::new("Save")).on_hover_text("Ctrl+S").clicked() {
+                self.save();
+            }
+            for (back, name, keys, step) in [(true, "Undo", "Ctrl+Z", self.doc.undoable()), (false, "Redo", "Ctrl+Y", self.doc.redoable())].map(|(b, n, k, s)| (b, n, k, s.map(str::to_string))) {
+                let hint = step.as_ref().map_or(keys.to_string(), |s| format!("{s} ({keys})"));
+                if ui.add_enabled(step.is_some(), egui::Button::new(name)).on_hover_text(hint).clicked() {
+                    self.undo(back);
+                }
+            }
+            let other = self.game.places[self.doc.place].own || self.doc.unsaved();
+            if ui.add_enabled(other, egui::Button::new("Back to the original")).on_hover_text("The track as the game came with it. It can be undone.").clicked() {
+                match self.doc.to_original(&self.game) {
+                    Ok(()) => {
+                        self.chosen.clear();
+                        self.changed();
+                        self.say("This is the original again. Save (or Play) to keep it so, or Undo.");
+                    }
+                    Err(e) => self.note = (e, true),
+                }
             }
             ui.separator();
             if ui.button("Go to the start").clicked() {
                 self.to_start();
             }
             if ui.button("From above").clicked() {
-                self.camera = Camera::above(self.open.scene.bounds);
+                self.camera = Camera::above(self.scene.bounds);
             }
             ui.separator();
             ui.label("Speed");
@@ -138,14 +336,20 @@ impl App {
                     ui.add_space(6.0);
                     ui.label(RichText::new(PLANETS.get(planet as usize).copied().unwrap_or("?")).weak());
                 }
-                let name = if p.own { format!("{} (changed)", p.name) } else { p.name.clone() };
-                if ui.selectable_label(k == self.open.place, name).clicked() && k != self.open.place {
+                let open = k == self.doc.place;
+                let mark = if open && self.doc.unsaved() { " *" } else { "" };
+                let name = if p.own { format!("{} (changed){mark}", p.name) } else { format!("{}{mark}", p.name) };
+                if ui.selectable_label(open, name).clicked() && !open {
                     wanted = Some(k);
                 }
             }
         });
         if let Some(k) = wanted {
-            self.change_track(k);
+            if self.doc.unsaved() {
+                self.leaving = Some(Leaving::To(k));
+            } else {
+                self.open(k);
+            }
         }
     }
 
@@ -174,48 +378,373 @@ impl App {
             }
             ui.separator();
             ui.heading("Chosen");
-            let Some(what) = self.chosen else {
-                ui.label("Nothing. Click on something in the view.");
-                return;
-            };
-            ui.label(RichText::new(describe::title(&self.open.track, what)).strong());
-            egui::Grid::new("facts").num_columns(2).striped(true).show(ui, |ui| {
-                for (name, value) in describe::facts(&self.open.track, &self.open.spline, &self.open.scene, what) {
-                    ui.label(RichText::new(name).weak());
-                    ui.add(egui::Label::new(value).wrap());
-                    ui.end_row();
+            match self.chosen[..] {
+                [] => {
+                    ui.label("Nothing. Click on something in the view.");
+                    return;
+                }
+                [one] => drop(ui.label(RichText::new(describe::title(&self.doc.now.track, one)).strong())),
+                _ => drop(ui.label(RichText::new(format!("{} things", self.chosen.len())).strong())),
+            }
+            self.place_fields(ui);
+            self.buttons(ui);
+            if let [What::Trigger(id)] = self.chosen[..] {
+                self.trigger_fields(ui, id);
+            }
+            self.ground_fields(ui);
+            if let [one] = self.chosen[..] {
+                ui.separator();
+                egui::Grid::new("facts").num_columns(2).striped(true).show(ui, |ui| {
+                    for (name, value) in describe::facts(&self.doc.now.track, &self.doc.now.spline, &self.scene, one) {
+                        ui.label(RichText::new(name).weak());
+                        ui.add(egui::Label::new(value).wrap());
+                        ui.end_row();
+                    }
+                });
+            }
+        });
+    }
+
+    fn place_fields(&mut self, ui: &mut egui::Ui) {
+        let Some(was) = self.moving() else { return };
+        let mut by = was;
+        egui::Grid::new("place").num_columns(2).show(ui, |ui| {
+            ui.label("Place").on_hover_text("The middle of its foot: two numbers on the map, and the height. Drag a number or click it and type.");
+            ui.horizontal(|ui| {
+                for k in 0..3 {
+                    let mut v = by.about[k] + by.shift[k];
+                    if ui.add(DragValue::new(&mut v).speed(1.0).max_decimals(1)).changed() {
+                        by.shift[k] = v - by.about[k];
+                    }
                 }
             });
+            ui.end_row();
+            ui.label("Turned by");
+            let mut degrees = by.turn.to_degrees();
+            if ui.add(DragValue::new(&mut degrees).speed(0.5).max_decimals(1).suffix("°")).changed() {
+                by.turn = degrees.to_radians();
+            }
+            ui.end_row();
+            ui.label("Size");
+            let mut size = by.size * 100.0;
+            if ui.add(DragValue::new(&mut size).speed(0.5).max_decimals(1).range(5.0..=2000.0).suffix(" %")).changed() {
+                by.size = size / 100.0;
+            }
+            ui.end_row();
         });
+        self.move_to(by);
+    }
+
+    fn buttons(&mut self, ui: &mut egui::Ui) {
+        let points = self.chosen.iter().any(|w| matches!(w, What::Point(_)));
+        let pieces: Vec<Id> = self.chosen.iter().filter_map(|w| if let What::Piece(id) = *w { Some(id) } else { None }).collect();
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(!points, egui::Button::new("Copy")).on_hover_text("Ctrl+D").clicked() {
+                self.copy();
+            }
+            if ui.add_enabled(!points, egui::Button::new("Delete")).on_hover_text("Delete").clicked() {
+                self.delete();
+            }
+            if ui.button("Put on the ground").on_hover_text("Straight down (or up a little) to the solid ground").clicked() {
+                self.put_down();
+            }
+            if !pieces.is_empty() && ui.button("Texture ...").clicked() {
+                self.open_gallery();
+            }
+        });
+        if pieces.is_empty() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("+ the same thing").on_hover_text("Chooses also the pieces that stand in the same place. What is seen of a thing and what is solid of it are often two pieces: move both.").clicked() {
+                let track = &self.doc.now.track;
+                let more: Vec<What> = pieces.iter().flat_map(|&id| self.scene.same_thing(track, id)).map(What::Piece).collect();
+                self.also(more);
+            }
+            if ui.button("+ its group").on_hover_text("Chooses also the pieces that the game keeps in one group with it. That can be a large part of the track.").clicked() {
+                let group = |id: Id| self.scene.piece(id).and_then(|p| p.way.last()).map(|w| w.0);
+                let groups: Vec<_> = pieces.iter().filter_map(|&id| group(id)).collect();
+                let more = self.scene.pieces.iter().filter(|p| p.way.last().is_some_and(|w| groups.contains(&w.0))).map(|p| What::Piece(p.mesh)).collect();
+                self.also(more);
+            }
+        });
+        // A piece in the zones of another part of the track isn't there when a pod comes by.
+        let track = &self.doc.now.track;
+        let zones = self.foot().and_then(|f| self.scene.zones_at(track, add(f, [0.0, 0.0, 10.0]), &self.chosen));
+        let lost = |z: &[u32; 2]| {
+            pieces.iter().filter_map(|&id| Some((self.scene.piece(id)?, track.mesh(id)?))).any(|(p, m)| {
+                !p.backdrop && (m.seen.is_some() && (!p.seen || p.zones & z[1] == 0) || m.points.is_some() && (!p.solid || p.zones_solid & z[1] == 0))
+            })
+        };
+        if let Some(zones) = zones.filter(lost) {
+            ui.label(RichText::new("It belongs to another part of the track than the ground here, so it won't be there when a pod comes by.").color(WARN));
+            if ui.button("Make it belong here").clicked() {
+                self.step("make it belong here", |s, what| change::belongs(s, what, zones));
+            }
+        }
+    }
+
+    /// Chooses these too.
+    fn also(&mut self, more: Vec<What>) {
+        let mut all = self.chosen.clone();
+        all.extend(more.into_iter().filter(|w| !self.chosen.contains(w)));
+        let n = all.len() - self.chosen.len();
+        self.choose(all);
+        self.say(if n == 0 { "There is nothing more of it.".into() } else { format!("{n} more.") });
+    }
+
+    fn foot(&self) -> Option<V3> {
+        self.around().map(|(low, high)| [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, low[2]])
+    }
+
+    fn ground_below(&self) -> Option<Id> {
+        let foot = self.foot()?;
+        self.scene.under(add(foot, [0.0, 0.0, 30.0]), &self.chosen).map(|u| u.0)
+    }
+
+    fn put_down(&mut self) {
+        let Some(foot) = self.foot() else { return };
+        // (What is a little under the ground comes up.)
+        let Some((_, z)) = self.scene.under(add(foot, [0.0, 0.0, 100.0]), &self.chosen) else {
+            self.note = ("There is no solid ground below it.".into(), true);
+            return;
+        };
+        if let Some(mut by) = self.moving() {
+            by.shift[2] += z - foot[2];
+            self.move_to(by);
+        }
+    }
+
+    fn trigger_fields(&mut self, ui: &mut egui::Ui, id: Id) {
+        let Some(was) = self.doc.now.track.trigger(id).cloned() else { return };
+        let all = change::triggers(&self.doc.now.track);
+        let mut now = was.clone();
+        ui.separator();
+        egui::Grid::new("trigger").num_columns(2).show(ui, |ui| {
+            ui.label("Width");
+            ui.add(DragValue::new(&mut now.width).range(1.0..=10000.0));
+            ui.end_row();
+            ui.label("Height");
+            ui.add(DragValue::new(&mut now.height).range(1.0..=10000.0));
+            ui.end_row();
+            ui.label("Kind").on_hover_text("Only the kinds this track has: others need things of other planets.");
+            let mut kinds: Vec<u16> = all.iter().filter_map(|t| self.doc.now.track.trigger(t.0)).map(|t| t.kind).collect();
+            kinds.sort();
+            kinds.dedup();
+            egui::ComboBox::from_id_salt("kind").selected_text(format!("{}: {}", now.kind, describe::trigger_kind(now.kind))).show_ui(ui, |ui| {
+                for k in kinds {
+                    ui.selectable_value(&mut now.kind, k, format!("{k}: {}", describe::trigger_kind(k)));
+                }
+            });
+            ui.end_row();
+        });
+        for (bit, text) in [(1, "switched off"), (2, "only for a pod faster than 150"), (0x20, "only for the player")] {
+            let mut on = now.flags & bit != 0;
+            if ui.checkbox(&mut on, text).changed() {
+                now.flags ^= bit;
+            }
+        }
+        if now != was {
+            let mut state = self.doc.now.clone();
+            if let Ok(t) = change::trigger_mut(&mut state.track, id) {
+                *t = now;
+            }
+            self.doc.go_on("trigger", state);
+            self.changed();
+        }
+        let home = all.iter().find(|t| t.0 == id).map(|t| t.1);
+        ui.horizontal(|ui| {
+            ui.label("Works while a pod is on");
+            if let Some(home) = home {
+                if ui.button(describe::title(&self.doc.now.track, What::Piece(home))).on_hover_text("Chooses that piece").clicked() {
+                    self.choose(vec![What::Piece(home)]);
+                }
+            }
+        });
+        // (The originals' often stand a little before or behind the ground they work on.)
+        let left = home.and_then(|h| self.scene.bounds_of(&self.doc.now.track, h)).is_none_or(|(low, high)| (0..2).any(|k| was.place[k] < low[k] - 50.0 || was.place[k] > high[k] + 50.0));
+        if let Some(ground) = self.ground_below().filter(|&g| left && Some(g) != home) {
+            ui.label(RichText::new("It has left that piece, so no pod will set it off.").color(WARN));
+            if ui.button("Work on the ground below").clicked() {
+                self.step("trigger to the ground below", |s, _| change::trigger_to(s, id, ground));
+            }
+        }
+    }
+
+    fn ground_fields(&mut self, ui: &mut egui::Ui) {
+        let track = &self.doc.now.track;
+        let solid: Vec<u32> = (self.chosen.iter())
+            .filter_map(|w| if let What::Piece(id) = *w { track.mesh(id) } else { None })
+            .filter(|m| m.points.is_some())
+            .map(|m| m.surface.and_then(|s| track.surface(s)).map_or(0, |s| s.kinds()))
+            .collect();
+        if solid.is_empty() {
+            return;
+        }
+        let mut wanted = None;
+        egui::CollapsingHeader::new("Kind of ground").default_open(true).show(ui, |ui| {
+            if solid.len() < self.chosen.len() {
+                ui.label(RichText::new(format!("({} of them are solid)", solid.len())).weak());
+            }
+            for k in &ground::KINDS {
+                let n = solid.iter().filter(|s| *s >> k.bit & 1 != 0).count();
+                let mut on = n == solid.len();
+                let mixed = n != 0 && !on;
+                if ui.add(egui::Checkbox::new(&mut on, k.what).indeterminate(mixed)).changed() {
+                    wanted = Some((k.bit, on));
+                }
+            }
+        });
+        if let Some((bit, on)) = wanted {
+            self.step("kind of ground", |s, what| change::ground(s, what, bit, on));
+        }
+    }
+
+    fn open_gallery(&mut self) {
+        if self.gallery.is_none() {
+            self.gallery = Some(Gallery { all: false, here: self.game.looks(&[self.doc.place]), everywhere: vec![] });
+        }
+    }
+
+    fn gallery(&mut self, ctx: &egui::Context) {
+        let Some(mut g) = self.gallery.take() else { return };
+        let (mut open, mut wanted) = (true, None);
+        egui::Window::new("Texture").open(&mut open).default_size([560.0, 480.0]).default_pos([260.0, 120.0]).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut g.all, false, "Of this track");
+                ui.selectable_value(&mut g.all, true, "Of all tracks");
+            });
+            if g.all && g.everywhere.is_empty() {
+                g.everywhere = self.game.looks(&(0..self.game.places.len()).collect::<Vec<_>>());
+            }
+            let looks = if g.all { &g.everywhere } else { &g.here };
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for look in looks {
+                        let t = &look.texture;
+                        let (rect, r) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::click());
+                        if !ui.is_rect_visible(rect) {
+                            continue;
+                        }
+                        let key = (t.index, t.format, t.width, t.height);
+                        if !self.small.contains_key(&key) {
+                            let Some(i) = self.game.dots(t.index, t.format, t.width, t.height) else { continue };
+                            let image = egui::ColorImage::from_rgba_unmultiplied([i.width, i.height], &i.rgba);
+                            self.small.insert(key, ctx.load_texture("small", image, TextureOptions::LINEAR));
+                        }
+                        ui.painter().image(self.small[&key].id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                        if r.hovered() {
+                            ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(2.0, WARN), egui::StrokeKind::Inside);
+                        }
+                        if r.on_hover_text(format!("number {}, {} by {}", t.index, t.width, t.height)).clicked() {
+                            wanted = Some(look.clone());
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(look) = wanted {
+            self.step("texture", |s, what| change::texture(s, what, &look));
+        }
+        if open {
+            self.gallery = Some(g);
+        }
     }
 
     fn view(&mut self, ui: &mut egui::Ui) {
         let room = ui.available_size();
         let (rect, r) = ui.allocate_exact_size(room, Sense::click_and_drag());
+        self.seen = Some(rect);
         self.fly(ui, &r);
+        self.drag(ui, &r, rect);
         // (In dots of the screen, but no more than can be drawn in a moment.)
         let dots = ui.ctx().pixels_per_point();
         let less = (1600.0 / (room.x * dots)).min(1.0);
         let (w, h) = (((room.x * dots * less) as usize).max(16), ((room.y * dots * less) as usize).max(16));
-        let same = self.canvas.as_ref().is_some_and(|(c, camera, layers, chosen)| (c.width, c.height, *camera, *layers, *chosen) == (w, h, self.camera, self.layers, self.chosen));
+        let same = self.canvas.as_ref().is_some_and(|(c, camera, layers)| (c.width, c.height, *camera, *layers) == (w, h, self.camera, self.layers));
         if !same {
-            let canvas = draw::scene(&self.open.scene, &self.camera, &self.layers, self.chosen, w, h);
+            let canvas = draw::scene(&self.scene, &self.camera, &self.layers, &self.chosen, w, h);
             let image = egui::ColorImage::from_rgb([w, h], canvas.rgb.as_flattened());
             match &mut self.shown {
                 Some(t) => t.set(image, TextureOptions::LINEAR),
                 None => self.shown = Some(ui.ctx().load_texture("view", image, TextureOptions::LINEAR)),
             }
-            self.canvas = Some((canvas, self.camera, self.layers, self.chosen));
+            self.canvas = Some((canvas, self.camera, self.layers));
         }
         if let Some(t) = &self.shown {
             ui.painter().image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
         if r.clicked() {
-            if let (Some(p), Some((c, ..))) = (r.interact_pointer_pos(), &self.canvas) {
-                let at = (p - rect.min) / rect.size();
-                self.chosen = c.at(&self.open.scene, (at.x * w as f32) as usize, (at.y * h as f32) as usize);
+            let what = r.interact_pointer_pos().and_then(|p| self.at(p, rect)).map(|a| a.0);
+            let more = ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
+            let mut chosen = if more { self.chosen.clone() } else { vec![] };
+            match what {
+                Some(w) if chosen.contains(&w) => chosen.retain(|c| *c != w),
+                Some(w) => chosen.push(w),
+                None => {}
+            }
+            self.choose(chosen);
+        }
+    }
+
+    /// What is at a place of the window, and where that is in the track.
+    fn at(&self, p: egui::Pos2, rect: egui::Rect) -> Option<(What, V3)> {
+        let (c, ..) = self.canvas.as_ref()?;
+        let at = (p - rect.min) / rect.size();
+        let (x, y) = ((at.x * c.width as f32) as usize, (at.y * c.height as f32) as usize);
+        let what = c.at(&self.scene, x, y)?;
+        let place = match what {
+            What::Point(k) => self.scene.points[k],
+            What::Trigger(id) => self.doc.now.track.trigger(id)?.place,
+            What::Piece(_) => {
+                let way = self.way(p, rect);
+                add(self.camera.place, times(way, c.far(x, y)? / dot(way, self.camera.axes()[2])))
+            }
+        };
+        Some((what, place))
+    }
+
+    /// From the camera through a place of the window.
+    fn way(&self, p: egui::Pos2, rect: egui::Rect) -> V3 {
+        let at = (p - rect.min) / rect.size();
+        self.camera.through(at.x, at.y, rect.width() / rect.height())
+    }
+
+    /// What is chosen goes with the mouse: level, or up and down with Shift.
+    fn drag(&mut self, ui: &egui::Ui, r: &egui::Response, rect: egui::Rect) {
+        if r.drag_started_by(PointerButton::Primary) {
+            let from = ui.input(|i| i.pointer.press_origin());
+            let held = from.and_then(|p| self.at(p, rect)).filter(|(w, _)| self.chosen.contains(w));
+            if let (Some((_, at)), Some(by)) = (held, self.moving()) {
+                self.grip = Some(Grip { at, shift: by.shift, upright: false });
+            } else {
+                self.say("Click on a thing first: then it can be dragged.");
             }
         }
+        if !r.dragged_by(PointerButton::Primary) {
+            self.grip = None;
+            return;
+        }
+        let (Some(p), Some(by)) = (r.interact_pointer_pos(), self.moving.as_ref().map(|m| m.by)) else { return };
+        let (way, ahead, from) = (self.way(p, rect), self.camera.axes()[2], self.camera.place);
+        let Some(g) = &mut self.grip else { return };
+        let upright = ui.input(|i| i.modifiers.shift);
+        // Where the mouse is on the plane through the place held: the level one, or the upright one that faces the camera.
+        let on = |at: V3, upright: bool| {
+            let n = if upright { [ahead[0], ahead[1], 0.0] } else { [0.0, 0.0, 1.0] };
+            let t = dot(sub(at, from), n) / dot(way, n);
+            (t.is_finite() && t > 0.0 && t < 30000.0).then(|| add(from, times(way, t)))
+        };
+        if g.upright != upright {
+            // From here on the other way.
+            let Some(at) = on(add(g.at, sub(by.shift, g.shift)), upright) else { return };
+            *g = Grip { at, shift: by.shift, upright };
+        }
+        let Some(now) = on(g.at, upright) else { return };
+        let gone = sub(now, g.at);
+        let gone = if upright { [0.0, 0.0, gone[2]] } else { [gone[0], gone[1], 0.0] };
+        let shift = add(g.shift, gone);
+        self.move_to(Move { shift, ..by });
     }
 
     fn fly(&mut self, ui: &egui::Ui, r: &egui::Response) {
@@ -248,10 +777,78 @@ impl App {
             ui.ctx().request_repaint();
         }
     }
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() || self.leaving.is_some() {
+            return;
+        }
+        let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
+            self.undo(false);
+        } else if pressed(Modifiers::COMMAND, Key::Z) {
+            self.undo(true);
+        } else if pressed(Modifiers::COMMAND, Key::S) {
+            self.save();
+        } else if pressed(Modifiers::COMMAND, Key::D) {
+            if !self.chosen.is_empty() {
+                self.copy();
+            }
+        } else if pressed(Modifiers::NONE, Key::Delete) {
+            self.delete();
+        } else if pressed(Modifiers::NONE, Key::Escape) {
+            self.choose(vec![]);
+        }
+    }
+
+    /// What isn't saved: keep it?
+    fn ask(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.doc.unsaved() && !self.leave {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.leaving = Some(Leaving::Close);
+        }
+        let Some(to) = self.leaving else { return };
+        let mut go = false;
+        egui::Modal::new("leaving".into()).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(&self.game.places[self.doc.place].name);
+            ui.label("There are changes that aren't saved.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save them").clicked() {
+                    go = self.save();
+                    self.leaving = None;
+                }
+                if ui.button("Throw them away").clicked() {
+                    go = true;
+                }
+                if ui.button("Go on here").clicked() {
+                    self.leaving = None;
+                }
+            });
+        });
+        if go {
+            self.leaving = None;
+            match to {
+                Leaving::To(k) => self.open(k),
+                Leaving::Close => {
+                    self.leave = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
 }
+
+const WARN: Color32 = Color32::from_rgb(255, 190, 90);
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.whole(ui);
+    }
+}
+
+impl App {
+    fn whole(&mut self, ui: &mut egui::Ui) {
         if let Some(race) = &mut self.race {
             match race.try_wait() {
                 Ok(None) => ui.ctx().request_repaint_after(Duration::from_millis(300)),
@@ -265,6 +862,14 @@ impl eframe::App for App {
                 }
             }
         }
+        let ctx = ui.ctx().clone();
+        // (A window just opened may still get its size.)
+        if self.young > 0 {
+            self.young -= 1;
+            ctx.request_repaint();
+        }
+        self.keys(&ctx);
+        self.ask(&ctx);
         egui::Panel::top("bar").show_inside(ui, |ui| {
             ui.add_space(4.0);
             self.bar(ui);
@@ -272,10 +877,199 @@ impl eframe::App for App {
         });
         egui::Panel::bottom("note").show_inside(ui, |ui| {
             let (text, bad) = &self.note;
+            let text = if text.is_empty() { HOW } else { text };
             ui.label(RichText::new(text).color(if *bad { Color32::from_rgb(255, 120, 100) } else { ui.visuals().text_color() }));
         });
         egui::Panel::left("tracks").default_size(230.0).show_inside(ui, |ui| self.tracks(ui));
-        egui::Panel::right("side").default_size(300.0).show_inside(ui, |ui| self.side(ui));
+        egui::Panel::right("side").default_size(320.0).show_inside(ui, |ui| self.side(ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| self.view(ui));
+        self.gallery(&ctx);
+        // A thing let go, a number typed to its end: one step is over.
+        if !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() {
+            self.doc.settle();
+        }
+    }
+}
+
+/// The window without a window: made-up mouse and keys. Skipped, loudly, without the folder `assets/`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{vec2, Event, Pos2, RawInput, Rect};
+    use std::path::Path;
+
+    struct Desk {
+        app: App,
+        ctx: egui::Context,
+        time: f64,
+        held: Modifiers,
+    }
+
+    impl Desk {
+        fn new(name: &str) -> Option<Desk> {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            if !assets::folder::is_there(&root.join("assets")).unwrap_or(false) {
+                eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
+                return None;
+            }
+            let custom = root.join("target/test-editor").join(name);
+            let _ = std::fs::remove_dir_all(&custom);
+            std::fs::create_dir_all(&custom).unwrap();
+            let game = Game::open(&root.join("assets"), &custom).unwrap();
+            let doc = Document::open(&game, 0).unwrap();
+            let mut desk = Desk { app: App::new(game, doc), ctx: egui::Context::default(), time: 0.0, held: Modifiers::NONE };
+            (0..3).for_each(|_| desk.picture(vec![]));
+            Some(desk)
+        }
+
+        fn picture(&mut self, events: Vec<Event>) {
+            self.time += 1.0 / 60.0;
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1500.0, 900.0))), time: Some(self.time), modifiers: self.held, events, ..Default::default() };
+            let app = &mut self.app;
+            let _ = self.ctx.run_ui(input, |ui| app.whole(ui));
+        }
+
+        fn button(&mut self, at: Pos2, pressed: bool) {
+            let modifiers = self.held;
+            self.picture(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers }]);
+        }
+
+        fn click(&mut self, at: Pos2) {
+            self.button(at, true);
+            self.button(at, false);
+            self.picture(vec![]);
+            // (Or the next click would be a double one.)
+            self.time += 1.0;
+        }
+
+        fn drag(&mut self, from: Pos2, by: Vec2) {
+            self.button(from, true);
+            for k in 1..=10 {
+                self.picture(vec![Event::PointerMoved(from + by * (k as f32 / 10.0))]);
+            }
+            self.button(from + by, false);
+            self.time += 1.0;
+        }
+
+        fn key(&mut self, key: Key, modifiers: Modifiers) {
+            for pressed in [true, false] {
+                self.held = modifiers;
+                self.picture(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+            }
+            self.held = Modifiers::NONE;
+            self.picture(vec![]);
+        }
+
+        /// A place of the window where this thing is seen.
+        fn find(&self, wanted: impl Fn(What) -> bool) -> (Pos2, What) {
+            let rect = self.view();
+            for y in (10..rect.height() as usize - 10).step_by(3) {
+                for x in (10..rect.width() as usize - 10).step_by(3) {
+                    let p = rect.min + vec2(x as f32, y as f32);
+                    let there = |d: Vec2| self.app.at(p + d, rect).map(|a| a.0);
+                    if let Some(w) = there(Vec2::ZERO).filter(|&w| wanted(w)) {
+                        if [vec2(4.0, 0.0), vec2(-4.0, 0.0), vec2(0.0, 4.0), vec2(0.0, -4.0)].iter().all(|&d| there(d) == Some(w)) {
+                            return (p, w);
+                        }
+                    }
+                }
+            }
+            panic!("nothing like that is in view");
+        }
+
+        fn view(&self) -> Rect {
+            self.app.seen.expect("the view")
+        }
+    }
+
+    #[test]
+    fn by_hand() {
+        let Some(mut desk) = Desk::new("window") else { return };
+        // Something small, that stands on the ground.
+        let small = {
+            let (s, t) = (&desk.app.scene, &desk.app.doc.now.track);
+            let ids: Vec<Id> = s.pieces.iter().filter(|p| !p.backdrop && s.bounds_of(t, p.mesh).is_some_and(|(l, h)| h[0] - l[0] < 300.0 && h[1] - l[1] < 300.0)).map(|p| p.mesh).collect();
+            ids
+        };
+        let (at, what) = desk.find(|w| matches!(w, What::Piece(id) if small.contains(&id)));
+        let view = desk.view();
+        desk.click(at);
+        assert_eq!(desk.app.chosen, [what]);
+        assert_eq!(desk.view(), view, "the view jumps when something is chosen");
+        let first = desk.app.around().unwrap().0;
+
+        // Dragged level: it goes along the ground, and stays under the mouse.
+        desk.drag(at, vec2(60.0, 0.0));
+        let moved = sub(desk.app.around().unwrap().0, first);
+        assert!(moved[0].hypot(moved[1]) > 3.0 && moved[2].abs() < 0.01, "{moved:?}");
+        // (To a whole unit, as the files have it: that is five dots here.)
+        let close = |p: Pos2| (-7..=7).any(|x| (-7..=7).any(|y| desk.app.at(p + vec2(x as f32, y as f32), desk.view()).map(|a| a.0) == Some(what)));
+        assert!(close(at + vec2(60.0, 0.0)) && !close(at - vec2(20.0, 0.0)));
+        assert_eq!(desk.app.doc.undoable(), Some(MOVE));
+
+        // With Shift: up.
+        let (at, _) = desk.find(|w| w == what);
+        desk.held = Modifiers::SHIFT;
+        desk.drag(at, vec2(0.0, -50.0));
+        desk.held = Modifiers::NONE;
+        let up = sub(sub(desk.app.around().unwrap().0, first), moved);
+        assert!(up[2] > 3.0 && up[0].hypot(up[1]) < 1.01, "{up:?}");
+
+        // Each drag was one step.
+        desk.key(Key::Z, Modifiers::COMMAND);
+        let now = sub(desk.app.around().unwrap().0, first);
+        assert!((0..3).all(|k| (now[k] - moved[k]).abs() < 0.01), "{now:?}");
+        desk.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(desk.app.around().unwrap().0, first);
+        assert!(!desk.app.doc.unsaved());
+        desk.key(Key::Y, Modifiers::COMMAND);
+        assert!(desk.app.doc.unsaved());
+
+        // A copy is what is chosen then; gone again.
+        let pieces = desk.app.scene.pieces.len();
+        desk.key(Key::D, Modifiers::COMMAND);
+        assert_eq!(desk.app.scene.pieces.len(), pieces + 1);
+        assert!(desk.app.chosen.len() == 1 && desk.app.chosen != [what]);
+        desk.key(Key::Delete, Modifiers::NONE);
+        assert_eq!((desk.app.scene.pieces.len(), desk.app.chosen.len()), (pieces, 0));
+
+        // Another track isn't opened over it without asking; saved, it is.
+        desk.key(Key::S, Modifiers::COMMAND);
+        assert!(!desk.app.doc.unsaved() && desk.app.game.places[0].own, "{:?}", desk.app.note);
+
+        // More than one thing, by Ctrl.
+        let (a, one) = desk.find(|w| matches!(w, What::Piece(_)));
+        let (b, two) = desk.find(|w| matches!(w, What::Piece(_)) && w != one);
+        desk.click(a);
+        desk.held = Modifiers::COMMAND | Modifiers::CTRL;
+        desk.click(b);
+        desk.held = Modifiers::NONE;
+        assert_eq!(desk.app.chosen, [one, two]);
+        desk.key(Key::Escape, Modifiers::NONE);
+        assert!(desk.app.chosen.is_empty());
+    }
+
+    /// Everything the panel shows can be shown, for each sort of thing, and a track with changes asks before it goes.
+    #[test]
+    fn panels() {
+        let Some(mut desk) = Desk::new("panels") else { return };
+        desk.app.layers = Layers { solid: true, triggers: true, zones: true, hidden: true, ..Layers::default() };
+        let track = &desk.app.doc.now.track;
+        let trigger = What::Trigger(change::triggers(track)[0].0);
+        let solid = desk.app.scene.pieces.iter().filter(|p| track.mesh(p.mesh).unwrap().points.is_some()).map(|p| What::Piece(p.mesh)).take(3).collect::<Vec<_>>();
+        for what in [vec![trigger], vec![What::Point(0)], solid.clone(), vec![solid[0], trigger, What::Point(1)]] {
+            desk.app.choose(what);
+            desk.app.open_gallery();
+            (0..3).for_each(|_| desk.picture(vec![]));
+        }
+        assert!(!desk.app.doc.unsaved(), "only looking has changed {:?}", desk.app.doc.undoable());
+        desk.app.choose(solid);
+        desk.app.gallery.as_mut().unwrap().all = true;
+        desk.picture(vec![]);
+        assert!(desk.app.gallery.as_ref().unwrap().everywhere.len() > 300);
+        desk.app.delete();
+        desk.app.leaving = Some(Leaving::To(3));
+        desk.picture(vec![]);
+        assert!(desk.app.doc.place == 0 && desk.app.leaving.is_some() && desk.app.doc.unsaved());
     }
 }

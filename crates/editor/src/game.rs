@@ -1,12 +1,14 @@
 //! The game's data as the game itself gets it: a cartridge made of the folder `assets`, with the files of `custom` over it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use assets::track::Track;
 use assets::{Blocks, Format, Spline};
 use serde_json::Value;
+
+use crate::change::Look;
 
 /// A picture, four bytes a dot.
 pub struct Image {
@@ -81,13 +83,48 @@ impl Game {
         Blocks::read(&self.cartridge).map_err(text)
     }
 
-    /// The model and the race's path of the track in the place `n`.
+    /// The model and the race's path of the track in the place `n`, as changed so far.
     pub fn track(&self, n: usize) -> Outcome<(Track, Spline)> {
+        self.read_track(n, &[&self.custom, &self.assets])
+    }
+
+    /// The same as the game came with them.
+    pub fn original(&self, n: usize) -> Outcome<(Track, Spline)> {
+        self.read_track(n, &[&self.assets])
+    }
+
+    fn read_track(&self, n: usize, from: &[&PathBuf]) -> Outcome<(Track, Spline)> {
         let place = self.places.get(n).ok_or_else(|| format!("there is no track {n}"))?;
-        let b = self.blocks()?;
-        let m = b.model(place.model).map_err(text)?;
-        let track = Track::read(&m.data, m.mask).map_err(|e| format!("the model of {}: {e}", place.name))?;
-        Ok((track, b.spline(place.spline).map_err(text)?))
+        let read = |name: &str| {
+            let file = from.iter().map(|d| d.join(name)).find(|f| f.is_file()).ok_or_else(|| format!("{name} is missing"))?;
+            std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))
+        };
+        let (model, mask, path) = (read(&model_name(place.model, "bin"))?, read(&model_name(place.model, "mask"))?, read(&spline_name(place.spline))?);
+        let track = Track::read(&model, &mask).map_err(|e| format!("the model of {}: {e}", place.name))?;
+        let path = assets::folder::spline_of(&String::from_utf8_lossy(&path)).map_err(|e| format!("the path of {}: {e}", place.name))?;
+        Ok((track, path))
+    }
+
+    /// Looks again which tracks have files of one's own.
+    pub fn look_again(&mut self) {
+        for p in &mut self.places {
+            p.own = self.custom.join(model_name(p.model, "bin")).is_file() || self.custom.join(spline_name(p.spline)).is_file();
+        }
+    }
+
+    /// One use of each texture in the game's tracks (or in one of them), by number.
+    pub fn looks(&self, tracks: &[usize]) -> Vec<Look> {
+        let mut all: BTreeMap<u32, HashMap<Look, usize>> = BTreeMap::new();
+        for &n in tracks {
+            let Ok((track, _)) = self.track(n) else { continue };
+            for id in track.reached() {
+                if let Some(look) = Look::of(&track, id).filter(|l| self.dots(l.texture.index, l.texture.format, l.texture.width, l.texture.height).is_some()) {
+                    *all.entry(look.texture.index).or_default().entry(look).or_default() += 1;
+                }
+            }
+        }
+        // (The most usual one; of two as usual, always the same.)
+        all.into_values().filter_map(|uses| uses.into_iter().max_by_key(|(l, n)| (*n, std::cmp::Reverse((l.texture.words, l.words, l.drawing)))).map(|u| u.0)).collect()
     }
 
     pub fn textures(&self) -> usize {
@@ -96,18 +133,22 @@ impl Game {
 
     /// The picture a texture of a model names, as large and in the form the model says.
     pub fn picture(&self, t: &assets::track::Texture) -> Option<Arc<Image>> {
-        let key = (t.index, t.format, t.width, t.height);
+        self.dots(t.index, t.format, t.width, t.height)
+    }
+
+    pub fn dots(&self, index: u32, format: u16, width: u16, height: u16) -> Option<Arc<Image>> {
+        let key = (index, format, width, height);
         if let Some(there) = self.pictures.lock().unwrap().get(&key) {
             return there.clone();
         }
         let made = || {
             let b = self.blocks().ok()?;
-            let format = Format::from_code(t.format)?;
-            let (width, height) = (t.width as usize, t.height as usize);
-            if t.index as usize >= b.textures.count || width == 0 || height == 0 {
+            let format = Format::from_code(format)?;
+            let (width, height) = (width as usize, height as usize);
+            if index as usize >= b.textures.count || width == 0 || height == 0 {
                 return None;
             }
-            let rgba = assets::decode(format, width, height, b.texture(t.index as usize)).ok()?;
+            let rgba = assets::decode(format, width, height, b.texture(index as usize)).ok()?;
             Some(Arc::new(Image { width, height, rgba }))
         };
         let made = made();

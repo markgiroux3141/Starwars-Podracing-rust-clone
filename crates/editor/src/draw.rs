@@ -119,13 +119,15 @@ pub fn zone_colour(zones: u32) -> [f32; 3] {
 }
 
 /// Draws the scene as `camera` sees it.
-pub fn scene(s: &Scene, camera: &Camera, layers: &Layers, chosen: Option<What>, width: usize, height: usize) -> Canvas {
+pub fn scene(s: &Scene, camera: &Camera, layers: &Layers, chosen: &[What], width: usize, height: usize) -> Canvas {
     let [right, up, ahead] = camera.axes();
     let focus = width as f32 / 2.0 / camera.wide;
     let look = |p: V3, far: bool| {
         let d = if far { p } else { sub(p, camera.place) };
         [dot(d, right), dot(d, up), dot(d, ahead)]
     };
+    let mut marked = vec![false; s.pieces.len()];
+    chosen.iter().filter_map(|w| if let What::Piece(id) = w { s.number(*id) } else { None }).for_each(|k| marked[k] = true);
     let shown = |p: &Piece| layers.hidden || p.seen;
     let mut order: Vec<Flat> = vec![];
     let mut clear: Vec<(f32, Flat)> = vec![];
@@ -167,7 +169,7 @@ pub fn scene(s: &Scene, camera: &Camera, layers: &Layers, chosen: Option<What>, 
                 colour: std::array::from_fn(|k| c[k].colour.map(|v| v * w[k])),
                 paint,
                 what: t.piece,
-                marked: chosen == Some(What::Piece(t.piece as usize)),
+                marked: marked[t.piece as usize],
                 tint: (layers.zones && !solid && !piece.backdrop).then(|| zone_colour(piece.zones)),
                 mix: (solid && layers.seen).then_some(0.55),
                 far: piece.backdrop,
@@ -219,12 +221,12 @@ pub fn scene(s: &Scene, camera: &Camera, layers: &Layers, chosen: Option<What>, 
         lines.extend(s.triggers.iter().zip(TRIGGERS..));
     }
     for (l, what) in lines {
-        let marked = l.what.is_some() && l.what == chosen;
+        let marked = l.what.is_some_and(|w| chosen.contains(&w));
         c.line(l.places.map(|p| look(p, false)), focus, if marked { MARK } else { l.colour }, if marked { 3 } else { 2 }, what);
     }
     if layers.path {
         for (k, &p) in s.points.iter().enumerate() {
-            let marked = chosen == Some(What::Point(k));
+            let marked = chosen.contains(&What::Point(k));
             let colour = if marked { MARK } else if k == 0 { [255, 60, 60] } else { [255, 245, 200] };
             c.dot(look(p, false), focus, colour, if marked { 7 } else if k == 0 { 6 } else { 4 }, POINTS + k as u32);
         }
@@ -319,7 +321,7 @@ impl Canvas {
             NOTHING => None,
             n if n >= TRIGGERS => s.triggers.get((n - TRIGGERS) as usize).and_then(|l| l.what),
             n if n >= POINTS => Some(What::Point((n - POINTS) as usize)),
-            n => Some(What::Piece(n as usize)),
+            n => s.pieces.get(n as usize).map(|p| What::Piece(p.mesh)),
         }
     }
 

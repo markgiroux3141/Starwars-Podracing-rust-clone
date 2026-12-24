@@ -83,7 +83,7 @@ fn picture(game: &Game, w: &Wanted, file: &std::path::Path) -> Result<(), String
         }
     };
     let made = started.elapsed();
-    let canvas = draw::scene(&scene, &camera, &layers, None, w.size.0, w.size.1);
+    let canvas = draw::scene(&scene, &camera, &layers, &[], w.size.0, w.size.1);
     println!(
         "{}: {} pieces, {} triangles seen, {} solid; made in {:.0} ms, drawn in {:.0} ms ({} of them in view)",
         game.places[w.track].name,

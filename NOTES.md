@@ -659,8 +659,17 @@ Read with a throwaway reader over the 25 tracks: 93 to 99.9% of each file's byte
 ### A race without the menus (session 19; `racer::race`, `racer --race TRACK`)
 `racer` is a library too. `race::to_the_line` taps A through the menus (6 pictures of 16) and writes the track's number into the menu's record while the game stands still: `[[0x800A2068] + 0x5D]`, which `func_8004F358` hands to the race; also no tournament, 12 racers, 3 laps. So locked tracks work too. The race's judge is at `[0x800A2090]`: state `+8 & 0xF` (4, 5 the views before, 0 the countdown, 1 the race, 2 over), time `+0xC`. The countdown is there after some 1130 pictures, 2 s of ours if nothing is drawn. The EEPROM is a fresh one and is never written. All 25 tracks: `cargo test --release -p racer --test race` (unoptimised it takes minutes).
 
-### The track editor (design; stages 1 to 3 built)
+### The track editor (design; stages 1 to 4 built)
 **As built:** crate `editor`. `scene.rs` takes a track apart, `draw.rs` draws it on the processor (so the window and `editor --png FILE --track N --view start|above --layers seen,solid,path,...` show the same), `describe.rs` says what a thing is, `app.rs` is the window (eframe 0.34, the last for Rust 1.92). It reads through `folder::cartridge`, as the game does, so `custom/` counts. "Play" starts the program itself with `--race N`.
+
+**Changing an original (stage 4):** `change.rs` has the changes (move, turn, size, copy, delete, texture, kind of ground, triggers, points of the path), each a function on the model's and the path's structs; `document.rs` the steps back and forward (whole states, cheap by the model's `Arc`s) and the files: only what differs from the original is written into `custom/models`, `custom/splines`; what is as the original loses its file there; a file that goes or is written over is kept in `custom/before/<time>/` (the first and the last twenty times). Facts it stands on, found over the 25 tracks:
+- No node, mesh or surface is used in two places, no model or path by two tracks: things can be changed where they are. Points are kept in the space of the nodes above (`Placed`, `Pivoted`), in whole units: a move is always counted from how things were when they were chosen, or rounding adds up.
+- A group's box is the box around its meshes' (4909 of 4909), a mesh's the one around its points and vertices (all but one of 11885, whose box is empty in the file).
+- **What is seen and what is solid are mostly different pieces in different groups** (for looking `..FF`, for hitting `..F9` in the low bytes of the first kind, `..FB`/`..FF` of the second). A thing moved into another part of the track needs that part's zones for both: it gets a group of its own under the first node, with all low bits and the zones of the place (`change::belongs`). Put into the ground's own group it is solid and can't be seen.
+- **Many pieces are sheets**, with nothing behind them, seen and solid from the front only.
+- **A surface of zeros is like none** (`func_80040CE8`, `func_80066A80`, the light's flags `h[+0xA]`): 2380 solid meshes have none, and get such a one when a kind of ground is wanted.
+- **A trigger only works while a pod is on the ground whose surface has it** (`func_800665A4` gets `[surface + 0x3C]`); the game has room for 30 at once (the pool `"Trig"`; up to 33 are in a track, made as they are needed).
+- Walls: the pod is a ball kept out of the whole track's solid faces (`func_800678A8`, the tree `[pod + 0x13C]` is the first node), and its way of each step mustn't go through one.
 
 The design:
 
@@ -1225,3 +1234,24 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 1. **The track editor** (Facts: "Track models", "The track editor"): first `assets::track`, the reader and writer of the models.
 2. The sound: the mixer of the audio microcode, a device; then an encoder for WAVs of one's own.
 3. `data.bin` split up: the pods' numbers, the texts.
+
+### 2026-12-24 — Session 19
+
+**Done** (the track editor, stages 1 to 4 of 6)
+- **`assets::track`**: the tracks' models as structs and back; the 25 byte for byte, and laid out in another order they give the same pictures in a race.
+- **`racer --race TRACK`**: through the menus unseen, all 25.
+- **The crate `editor`**: the viewer, then changing an original (Facts: "The track editor"), with undo, saving into `custom/` and back to the original. `cargo run --release -p editor`.
+- **Tests**: `editor` 20 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 23; all pass. The ported code wasn't touched, so the rest wasn't run.
+
+**Surprises**
+- Seen and solid pieces are apart, even for one and the same rock: the editor has a button that chooses both.
+- A race that loads for a few ticks longer slowly becomes another race.
+
+**In progress / not done**
+- The user tries stage 4. A changed texture doesn't keep a movement the old one had (its animation belongs to the old material). Points of the path can be moved, not added.
+- Most kinds of triggers aren't understood.
+- main is ahead of origin/main; push only when the user says so.
+
+**Suggested next step**
+1. Stage 5, a new track from a path. First find out: what the path's `ids` and first word do, how the other racers choose at a fork, how many triangles a picture can have.
+2. Stage 6: scenery, glTF, forks.

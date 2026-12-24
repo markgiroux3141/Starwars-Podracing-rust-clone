@@ -15,9 +15,22 @@ fn place(p: [f32; 3]) -> String {
 }
 
 /// What a kind of trigger is known to do (`func_8007D3CC`, `func_8007CD50`): not much yet.
+pub fn trigger_kind(kind: u16) -> &'static str {
+    match kind {
+        101 => "turns a thing round",
+        103 => "makes a thing vanish",
+        104 => "chooses one of two by chance",
+        105 | 312 => "breaks a thing; the picture shakes",
+        213 | 306 => "makes the picture shake",
+        304 => "sets a thing going",
+        307 => "shows a thing every three seconds",
+        _ => "not known yet",
+    }
+}
+
 pub fn title(track: &Track, what: What) -> String {
     match what {
-        What::Piece(k) => format!("Piece {k}"),
+        What::Piece(id) => format!("Piece {}", id.0),
         What::Point(k) => format!("Path point {k}"),
         What::Trigger(id) => track.trigger(id).map_or("Trigger".into(), |t| format!("Trigger, kind {}", t.kind)),
     }
@@ -26,8 +39,8 @@ pub fn title(track: &Track, what: What) -> String {
 pub fn facts(track: &Track, spline: &Spline, scene: &Scene, what: What) -> Facts {
     let mut f: Facts = vec![];
     match what {
-        What::Piece(k) => {
-            let Some((piece, mesh)) = scene.pieces.get(k).and_then(|p| Some((p, track.mesh(p.mesh)?))) else { return f };
+        What::Piece(id) => {
+            let Some((piece, mesh)) = scene.piece(id).and_then(|p| Some((p, track.mesh(id)?))) else { return f };
             let (mut corners, mut triangles) = (vec![], 0);
             seen_triangles(track, mesh, |p, _, _| {
                 corners.extend(p.map(|p| placed(&piece.pose, p)));
@@ -36,7 +49,6 @@ pub fn facts(track: &Track, spline: &Spline, scene: &Scene, what: What) -> Facts
             let solid = solid_triangles(mesh);
             corners.extend(solid.iter().flatten().map(|&p| placed(&piece.pose, p)));
             if let Some((low, high)) = bounds(corners) {
-                f.push(("Middle", place(std::array::from_fn(|k| (low[k] + high[k]) / 2.0))));
                 f.push(("Size", place(sub(high, low))));
             }
             f.push(("Is", match (mesh.seen.is_some(), mesh.points.is_some()) {
@@ -76,9 +88,8 @@ pub fn facts(track: &Track, spline: &Spline, scene: &Scene, what: What) -> Facts
         }
         What::Point(k) => {
             let Some(p) = spline.points.get(k) else { return f };
-            f.push(("Place", place(p.position)));
             if k == 0 {
-                f.push(("Is", "the start line; the grid stands behind it".into()));
+                f.push(("Is", "the start line; the grid stands behind it and moves with it".into()));
             }
             for &n in &p.next {
                 let to = spline.points[n as usize].position;
@@ -90,10 +101,8 @@ pub fn facts(track: &Track, spline: &Spline, scene: &Scene, what: What) -> Facts
         }
         What::Trigger(id) => {
             let Some(t) = track.trigger(id) else { return f };
-            f.push(("Place", place(t.place)));
-            f.push(("Width, height", format!("{:.0}, {:.0}", t.width, t.height)));
+            f.push(("Does", trigger_kind(t.kind).into()));
             f.push(("Works on", if t.node.is_some() { "a part of the track".into() } else { "nothing in the track".into() }));
-            f.push(("Flags", format!("{:04X}", t.flags)));
         }
     }
     f

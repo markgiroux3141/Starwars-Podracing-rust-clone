@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 use crate::picture::Picture;
 use crate::sound::{Bank, Sound, Wave};
-use crate::{be32, err, fit, lzss, Blocks, Error, Fit, Format, Result, Sprite, MODEL_BLOCK, SPLINE_BLOCK, SPLINE_POINT_SIZE, SPRITE_BLOCK, TEXTURE_BLOCK};
+use crate::{Blocks, Error, Fit, Format, Result, Spline, Sprite, be32, err, fit, lzss, MODEL_BLOCK, SPLINE_BLOCK, SPLINE_POINT_SIZE, SPRITE_BLOCK, TEXTURE_BLOCK};
 
 /// Goes up when the files change in a way that older folders don't have.
 const VERSION: u64 = 1;
@@ -509,67 +509,81 @@ fn splines(blocks: &Blocks, out: &Writer) -> Result<()> {
     for i in 0..blocks.splines.count {
         let s = blocks.spline(i)?;
         let raw = blocks.splines.entry(i)[0].unwrap();
-        // (`{:?}` is the shortest number that is this f32.)
-        let mut t = format!("{{\n  \"unknown\": {},\n  \"segments\": {},\n  \"points\": [\n", s.unknown, s.segments);
         let mut left = raw[12..16].to_vec();
         for (k, p) in s.points.iter().enumerate() {
-            let end = if k + 1 < s.points.len() { "," } else { "" };
-            writeln!(
-                t,
-                "    {{\"next\": {:?}, \"prev\": {:?}, \"position\": {:?}, \"normal\": {:?}, \"handles\": {:?}, \"ids\": {:?}}}{end}",
-                p.next, p.prev, p.position, p.normal, p.handles, p.ids
-            )
-            .unwrap();
             let links = &raw[16 + SPLINE_POINT_SIZE * k + 4..][..12];
             left.extend(&links[2 * p.next.len()..4]);
             left.extend(&links[4 + 2 * p.prev.len()..]);
         }
-        let left: String = left.iter().map(|b| format!("{b:02x}")).collect();
-        write!(t, "  ],\n  \"leftovers\": \"{left}\"\n}}\n").unwrap();
-        out.text(&spline_name(i), &t)?;
+        out.text(&spline_name(i), &spline_text(&s, &left))?;
     }
     Ok(())
 }
 
+/// A path as the text of its file. `left`: the original's bytes where nothing is used; none for one's own.
+pub fn spline_text(s: &Spline, left: &[u8]) -> String {
+    // (`{:?}` is the shortest number that is this f32.)
+    let mut t = format!("{{\n  \"unknown\": {},\n  \"segments\": {},\n  \"points\": [\n", s.unknown, s.segments);
+    for (k, p) in s.points.iter().enumerate() {
+        let end = if k + 1 < s.points.len() { "," } else { "" };
+        writeln!(
+            t,
+            "    {{\"next\": {:?}, \"prev\": {:?}, \"position\": {:?}, \"normal\": {:?}, \"handles\": {:?}, \"ids\": {:?}}}{end}",
+            p.next, p.prev, p.position, p.normal, p.handles, p.ids
+        )
+        .unwrap();
+    }
+    let left: String = left.iter().map(|b| format!("{b:02x}")).collect();
+    write!(t, "  ]{}\n}}\n", if left.is_empty() { String::new() } else { format!(",\n  \"leftovers\": \"{left}\"") }).unwrap();
+    t
+}
+
+/// The path in the text of its file.
+pub fn spline_of(text: &str) -> Result<Spline> {
+    let v: Value = serde_json::from_str(text).map_err(|e| Error(e.to_string()))?;
+    Spline::parse(&spline_bytes(&v)?)
+}
+
 /// (`leftovers`: what the original has where nothing is used, so that it can be made again as it was. Not needed.)
+fn spline_bytes(v: &Value) -> Result<Vec<u8>> {
+    let text = v["leftovers"].as_str().unwrap_or("");
+    let mut left = (0..text.len() / 2).map(|k| text.get(2 * k..2 * k + 2).and_then(|t| u8::from_str_radix(t, 16).ok()).unwrap_or(0));
+    let mut unused = |out: &mut Vec<u8>, n: usize| out.extend((0..n).map(|_| left.next().unwrap_or(0)));
+    let whole = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Error(format!("no number: {v}")));
+    let points = v["points"].as_array().ok_or_else(|| Error("no points".into()))?;
+    let mut out = vec![];
+    for n in [whole(&v["unknown"])?, points.len() as u32, whole(&v["segments"])?] {
+        out.extend(n.to_be_bytes());
+    }
+    unused(&mut out, 4);
+    for p in points {
+        let (next, prev, ids): (Vec<u16>, Vec<u16>, Vec<i16>) = (numbers(&p["next"])?, numbers(&p["prev"])?, numbers(&p["ids"])?);
+        if next.len() > 2 || prev.len() > 4 || ids.len() != 10 || next.iter().chain(&prev).any(|&k| usize::from(k) >= points.len()) {
+            return err(format!("the links of a point: {next:?} {prev:?} {ids:?}"));
+        }
+        [next.len(), prev.len()].iter().for_each(|&n| out.extend((n as u16).to_be_bytes()));
+        for (l, room) in [(&next, 2), (&prev, 4)] {
+            l.iter().for_each(|n| out.extend(n.to_be_bytes()));
+            unused(&mut out, 2 * (room - l.len()));
+        }
+        for three in [&p["position"], &p["normal"], &p["handles"][0], &p["handles"][1]] {
+            for k in 0..3 {
+                let n = three[k].as_f64().ok_or_else(|| Error(format!("no three numbers: {three}")))?;
+                out.extend((n as f32).to_be_bytes());
+            }
+        }
+        ids.iter().for_each(|n| out.extend(n.to_be_bytes()));
+    }
+    Ok(out)
+}
+
 fn read_splines(from: &Reader) -> Result<Vec<Vec<u8>>> {
-    let one = |v: &Value| {
-        let text = v["leftovers"].as_str().unwrap_or("");
-        let mut left = (0..text.len() / 2).map(|k| text.get(2 * k..2 * k + 2).and_then(|t| u8::from_str_radix(t, 16).ok()).unwrap_or(0));
-        let mut unused = |out: &mut Vec<u8>, n: usize| out.extend((0..n).map(|_| left.next().unwrap_or(0)));
-        let whole = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Error(format!("no number: {v}")));
-        let points = v["points"].as_array().ok_or_else(|| Error("no points".into()))?;
-        let mut out = vec![];
-        for n in [whole(&v["unknown"])?, points.len() as u32, whole(&v["segments"])?] {
-            out.extend(n.to_be_bytes());
-        }
-        unused(&mut out, 4);
-        for p in points {
-            let (next, prev, ids): (Vec<u16>, Vec<u16>, Vec<i16>) = (numbers(&p["next"])?, numbers(&p["prev"])?, numbers(&p["ids"])?);
-            if next.len() > 2 || prev.len() > 4 || ids.len() != 10 || next.iter().chain(&prev).any(|&k| usize::from(k) >= points.len()) {
-                return err(format!("the links of a point: {next:?} {prev:?} {ids:?}"));
-            }
-            [next.len(), prev.len()].iter().for_each(|&n| out.extend((n as u16).to_be_bytes()));
-            for (l, room) in [(&next, 2), (&prev, 4)] {
-                l.iter().for_each(|n| out.extend(n.to_be_bytes()));
-                unused(&mut out, 2 * (room - l.len()));
-            }
-            for three in [&p["position"], &p["normal"], &p["handles"][0], &p["handles"][1]] {
-                for k in 0..3 {
-                    let n = three[k].as_f64().ok_or_else(|| Error(format!("no three numbers: {three}")))?;
-                    out.extend((n as f32).to_be_bytes());
-                }
-            }
-            ids.iter().for_each(|n| out.extend(n.to_be_bytes()));
-        }
-        Ok(out)
-    };
     numbered(|i| {
         let name = spline_name(i);
         if from.find(&name)?.is_none() {
             return Ok(None);
         }
-        one(&from.json(&name)?).map(Some).map_err(|e| Error(format!("{name}: {e}")))
+        spline_bytes(&from.json(&name)?).map(Some).map_err(|e| Error(format!("{name}: {e}")))
     })
 }
 

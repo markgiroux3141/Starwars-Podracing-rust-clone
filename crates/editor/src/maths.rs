@@ -51,6 +51,26 @@ pub fn within(outer: &Pose, inner: &Pose) -> Pose {
     out
 }
 
+/// The pose that takes back what this one does; None if it makes things flat.
+pub fn undone(m: &Pose) -> Option<Pose> {
+    let row = |k: usize| [m[3 * k], m[3 * k + 1], m[3 * k + 2]];
+    let (a, b, c) = (row(0), row(1), row(2));
+    let whole = dot(a, cross(b, c));
+    if whole.abs() < 1e-9 || !whole.is_finite() {
+        return None;
+    }
+    let columns = [cross(b, c), cross(c, a), cross(a, b)];
+    let mut out = [0.0; 12];
+    for k in 0..3 {
+        for j in 0..3 {
+            out[3 * j + k] = columns[k][j] / whole;
+        }
+    }
+    let back = placed(&out, [-m[9], -m[10], -m[11]]);
+    out[9..].copy_from_slice(&back);
+    Some(out)
+}
+
 /// The least and greatest corner of a box around points.
 pub fn bounds(points: impl IntoIterator<Item = V3>) -> Option<(V3, V3)> {
     points.into_iter().fold(None, |b, p| {

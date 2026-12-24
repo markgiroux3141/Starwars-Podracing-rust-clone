@@ -14,8 +14,8 @@ use crate::maths::{add, bounds, cross, placed, sub, times, unit, within, Pose, H
 /// Something that can be clicked on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum What {
-    /// A mesh where it stands, by its number in [`Scene::pieces`].
-    Piece(usize),
+    /// A mesh where it stands (no mesh of the game's tracks stands in two places).
+    Piece(Id),
     /// A point of the race's path.
     Point(usize),
     /// A trigger.
@@ -34,8 +34,9 @@ pub struct Piece {
     pub solid: bool,
     /// Part of what is far away and goes with the camera.
     pub backdrop: bool,
-    /// The bits above the low 8 of all the nodes above: the zones it is there in.
+    /// The bits above the low 8 of all the nodes above: the zones it is there in, to look at and to hit.
     pub zones: u32,
+    pub zones_solid: u32,
     /// The bits of the courses it is there for ([`course_bit`]), to look at and to hit.
     pub courses: u32,
     pub courses_solid: u32,
@@ -90,6 +91,7 @@ pub struct Scene {
     pub points: Vec<V3>,
     pub triggers: Vec<Line>,
     pub bounds: (V3, V3),
+    numbers: HashMap<Id, usize>,
 }
 
 /// Up to four courses share a planet's models: which bit a part of this one has (`func_8005EF08`).
@@ -110,7 +112,8 @@ pub const SOLID: u32 = 2;
 impl Scene {
     pub fn new(track: &Track, spline: &Spline, course: u8, game: &Game) -> Scene {
         let pieces = pieces(track, course);
-        let mut s = Scene { pieces, paints: vec![], seen: vec![], solid: vec![], path: vec![], points: vec![], triggers: vec![], bounds: ([0.0; 3], [0.0; 3]) };
+        let mut s = Scene { pieces, paints: vec![], seen: vec![], solid: vec![], path: vec![], points: vec![], triggers: vec![], bounds: ([0.0; 3], [0.0; 3]), numbers: HashMap::new() };
+        s.numbers = s.pieces.iter().enumerate().map(|(k, p)| (p.mesh, k)).collect();
         let mut paints: HashMap<(Option<Id>, bool), u32> = HashMap::new();
         for (k, piece) in s.pieces.iter().enumerate() {
             let Some(mesh) = track.mesh(piece.mesh) else { continue };
@@ -138,6 +141,69 @@ impl Scene {
         let of_track = |t: &&Triangle| !s.pieces[t.piece as usize].backdrop;
         s.bounds = bounds(s.solid.iter().chain(&s.seen).filter(of_track).flat_map(|t| t.places)).unwrap_or_default();
         s
+    }
+
+    /// The number of a mesh in [`Scene::pieces`].
+    pub fn number(&self, mesh: Id) -> Option<usize> {
+        self.numbers.get(&mesh).copied()
+    }
+
+    pub fn piece(&self, mesh: Id) -> Option<&Piece> {
+        self.number(mesh).map(|k| &self.pieces[k])
+    }
+
+    /// The box around a piece where it stands.
+    pub fn bounds_of(&self, track: &Track, mesh: Id) -> Option<(V3, V3)> {
+        let (piece, m) = (self.piece(mesh)?, track.mesh(mesh)?);
+        let places = m.points.iter().flatten().copied().chain(m.seen.iter().flat_map(|s| s.vertices.iter().map(|v| v.place)));
+        bounds(places.map(|p| placed(&piece.pose, p.map(f32::from))))
+    }
+
+    /// The other pieces that seem to be of the same thing: most of the smaller one's box is in the other's, and they are about as
+    /// large. What is seen and what is solid of a rock are often two pieces.
+    pub fn same_thing(&self, track: &Track, mesh: Id) -> Vec<Id> {
+        let grown = |(low, high): (V3, V3)| (sub(low, [4.0; 3]), add(high, [4.0; 3]));
+        let room = |(low, high): (V3, V3)| (0..3).map(|k| (high[k] - low[k]).max(0.0)).product::<f32>();
+        let Some(own) = self.bounds_of(track, mesh).map(grown) else { return vec![] };
+        let of = |p: &&Piece| {
+            let Some(other) = self.bounds_of(track, p.mesh).map(grown) else { return false };
+            let both = (std::array::from_fn(|k| own.0[k].max(other.0[k])), std::array::from_fn(|k| own.1[k].min(other.1[k])));
+            let near = (0..3).all(|k| (0.25..=4.0).contains(&((own.1[k] - own.0[k]) / (other.1[k] - other.0[k]))));
+            p.mesh != mesh && !p.backdrop && near && room(both) > 0.6 * room(own).min(room(other))
+        };
+        self.pieces.iter().filter(of).map(|p| p.mesh).collect()
+    }
+
+    /// The solid ground straight below a place (or a little above it), and its height.
+    pub fn under(&self, p: V3, but: &[What]) -> Option<(Id, f32)> {
+        let mut best: Option<(Id, f32)> = None;
+        for t in &self.solid {
+            let [a, b, c] = t.places;
+            let part = |a: V3, b: V3| (a[0] - p[0]) * (b[1] - p[1]) - (b[0] - p[0]) * (a[1] - p[1]);
+            let (u, v, w) = (part(b, c), part(c, a), part(a, b));
+            let whole = u + v + w;
+            if whole.abs() < 1e-3 || !(u >= 0.0 && v >= 0.0 && w >= 0.0 || u <= 0.0 && v <= 0.0 && w <= 0.0) {
+                continue;
+            }
+            let z = (u * a[2] + v * b[2] + w * c[2]) / whole;
+            let piece = &self.pieces[t.piece as usize];
+            if z <= p[2] + 20.0 && piece.solid && best.is_none_or(|b| z > b.1) && !but.contains(&What::Piece(piece.mesh)) {
+                best = Some((piece.mesh, z));
+            }
+        }
+        best
+    }
+
+    /// The zones that a place is in, for what is seen and what is solid there: those of the ground below it, and for the eye also
+    /// those of what is seen around it.
+    pub fn zones_at(&self, track: &Track, p: V3, but: &[What]) -> Option<[u32; 2]> {
+        let (ground, _) = self.under(p, but)?;
+        let solid = self.piece(ground)?.zones_solid;
+        let around = |q: &&Piece| {
+            let inside = self.bounds_of(track, q.mesh).is_some_and(|(low, high)| (0..3).all(|k| low[k] - 20.0 <= p[k] && p[k] <= high[k] + 20.0));
+            q.seen && !q.backdrop && track.mesh(q.mesh).is_some_and(|m| m.seen.is_some()) && !but.contains(&What::Piece(q.mesh)) && inside
+        };
+        Some([self.pieces.iter().filter(around).fold(solid, |z, q| z | q.zones), solid])
     }
 
     /// Where a camera stands behind the start, and what it looks at.
@@ -187,7 +253,7 @@ fn down(track: &Track, id: Id, pose: Pose, flags: [u32; 2], backdrop: bool, way:
         let Some(child) = *child else { continue };
         way.push((id, k));
         if group {
-            out.push(Piece { mesh: child, way: way.clone(), pose, seen: flags[0] & SEEN == SEEN, solid: flags[1] & SOLID == SOLID, backdrop, zones: flags[0] & 0xFFFF_FF00, courses: flags[0] & 0x70, courses_solid: flags[1] & 0x70 });
+            out.push(Piece { mesh: child, way: way.clone(), pose, seen: flags[0] & SEEN == SEEN, solid: flags[1] & SOLID == SOLID, backdrop, zones: flags[0] & 0xFFFF_FF00, zones_solid: flags[1] & 0xFFFF_FF00, courses: flags[0] & 0x70, courses_solid: flags[1] & 0x70 });
         } else {
             down(track, child, pose, flags, backdrop, way, out);
         }

@@ -32,14 +32,14 @@ fn all_tracks() {
         }
         let (from, at) = s.start(&spline);
         let layers = Layers { path: false, ..Layers::default() };
-        let c = draw::scene(&s, &Camera::towards(from, at), &layers, None, 320, 200);
+        let c = draw::scene(&s, &Camera::towards(from, at), &layers, &[], 320, 200);
         let there = (0..320 * 200).filter(|i| c.at(&s, i % 320, i / 320).is_some()).count();
         assert!(there > 320 * 200 / 3, "{}: only {there} dots of the track", place.name);
 
         // Straight down on the start: something solid within a pod's reach.
         let start = spline.points[0].position;
         let down = Camera { place: [start[0], start[1], start[2] + 60.0], turn: 0.0, tilt: -std::f32::consts::FRAC_PI_2, wide: 0.8 };
-        let c = draw::scene(&s, &down, &Layers { seen: false, solid: true, path: false, backdrop: false, ..layers }, None, 65, 65);
+        let c = draw::scene(&s, &down, &Layers { seen: false, solid: true, path: false, backdrop: false, ..layers }, &[], 65, 65);
         let far = c.far(32, 32).unwrap_or_else(|| panic!("{}: no ground at the start", place.name));
         assert!(far < 120.0, "{}: the ground is {far} below", place.name);
     }
@@ -55,7 +55,7 @@ fn clicked() {
     for k in [0, 7, 20] {
         let p = spline.points[k].position;
         let camera = Camera::towards([p[0] + 30.0, p[1], p[2] + 90.0], p);
-        let c = draw::scene(&s, &camera, &all, None, 401, 301);
+        let c = draw::scene(&s, &camera, &all, &[], 401, 301);
         let what = c.at(&s, 200, 150);
         // (The path can lie under the ground a little.)
         let near = (195..206).flat_map(|x| (145..156).map(move |y| (x, y))).any(|(x, y)| c.at(&s, x, y) == Some(What::Point(k)));
@@ -63,7 +63,7 @@ fn clicked() {
         let there = what.unwrap();
         assert!(!describe::facts(&track, &spline, &s, there).is_empty());
         // Chosen, it is marked.
-        let marked = draw::scene(&s, &camera, &all, Some(there), 401, 301);
+        let marked = draw::scene(&s, &camera, &all, &[there], 401, 301);
         assert!(marked.rgb != c.rgb);
     }
     for what in s.triggers.iter().filter_map(|l| l.what) {
@@ -80,7 +80,7 @@ fn layers() {
     let (from, at) = s.start(&spline);
     let camera = Camera::towards(from, at);
     let none = Layers { seen: false, solid: false, path: false, triggers: false, zones: false, backdrop: false, hidden: false };
-    let drawn = |l: Layers| draw::scene(&s, &camera, &l, None, 200, 150).rgb;
+    let drawn = |l: Layers| draw::scene(&s, &camera, &l, &[], 200, 150).rgb;
     let empty = drawn(none);
     for l in [Layers { seen: true, ..none }, Layers { solid: true, ..none }, Layers { path: true, ..none }, Layers { triggers: true, ..none }, Layers { zones: true, ..none }] {
         assert!(drawn(l) != empty, "{l:?}");

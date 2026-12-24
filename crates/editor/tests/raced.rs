@@ -1,0 +1,219 @@
+//! Changed tracks in races: what is changed is seen, and a pod runs into it. Skipped, loudly, without the folder `assets/`. What they
+//! write goes to `target/` and, to look at, to `dumps/editor/`. Best with `--release`.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use assets::track::Id;
+use editor::change::{self, Move, State};
+use editor::document::{Document, Saved};
+use editor::game::Game;
+use editor::maths::{add, cross, dot, length, placed, sub, times, unit, V3};
+use editor::scene::{solid_triangles, Scene, What};
+use runtime::{Machine, Pad};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The track in this place, changed and saved to a folder of its own.
+fn saved(name: &str, place: usize, change: impl FnOnce(&Game, &Scene, &mut State)) -> Option<PathBuf> {
+    let assets = root().join("assets");
+    if !assets::folder::is_there(&assets).unwrap_or(false) {
+        eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
+        return None;
+    }
+    let custom = root().join("target/test-editor").join(name);
+    let _ = std::fs::remove_dir_all(&custom);
+    std::fs::create_dir_all(&custom).unwrap();
+    let mut game = Game::open(&assets, &custom).unwrap();
+    let mut d = Document::open(&game, place).unwrap();
+    let scene = Scene::new(&d.now.track, &d.now.spline, game.places[place].course, &game);
+    d.change("change", |s| {
+        change(&game, &scene, s);
+        Ok(())
+    })
+    .unwrap();
+    d.save(&mut game).unwrap();
+    Some(custom)
+}
+
+/// What became of the player's pod, looked at every tenth of a second.
+struct Drive {
+    places: Vec<V3>,
+    ground: Vec<u32>,
+    picture: Vec<u8>,
+}
+
+/// From the line on, straight ahead with all there is, for so many seconds of the console's.
+fn drive(custom: &Path, place: usize, name: &str, seconds: u32) -> Drive {
+    let machine: Arc<Machine> = racer::machine(assets::folder::cartridge(&root().join("assets"), Some(custom)).unwrap().into(), None);
+    racer::race::to_the_line(&machine, place).unwrap();
+    machine.look(|_, d| d.pif.pads[0] = Some(Pad { buttons: 0x8000, across: 0, up: 0 }));
+    let painter = Arc::new(Mutex::new(gfx::Painter::default()));
+    racer::draw(&machine, Some(&painter));
+    machine.run(8).unwrap();
+    let picture = racer::screen(&machine, &painter).expect("a picture");
+    let file = root().join("dumps/editor").join(format!("{name}.png"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, gfx::png::encode(picture.width, picture.height, &picture.rgb)).unwrap();
+    racer::draw(&machine, None);
+    let mut out = Drive { places: vec![], ground: vec![], picture: picture.rgb };
+    for _ in 0..seconds * 10 {
+        machine.run(6).unwrap();
+        machine.look(|r, _| {
+            let m = r.mem();
+            let first = m.read_u32(0x800A_1FF0);
+            // (The pod with the bit that says a player steers it.)
+            let pod = (0..12).map(|k| first + 0x1EE8 * k).find(|&p| m.read_u32(p + 0x60) & 0x20 != 0).expect("the player's pod");
+            out.places.push([0x50, 0x54, 0x58].map(|at| m.read_f32(pod + at)));
+            out.ground.push(m.read_u32(pod + 0x64));
+        });
+    }
+    out
+}
+
+/// How far from `p` along `way` a line meets the front of a face.
+fn meets(p: V3, way: V3, [a, b, c]: &[V3; 3]) -> Option<f32> {
+    let n = cross(sub(*b, *a), sub(*c, *a));
+    let t = dot(sub(*a, p), n) / dot(way, n);
+    let at = add(p, times(way, t));
+    let within = |a: &V3, b: &V3| dot(cross(sub(*b, *a), sub(at, *a)), n) >= 0.0;
+    (dot(way, n) < 0.0 && t > 0.0 && within(a, b) && within(b, c) && within(c, a)).then_some(t)
+}
+
+/// A copy of a thing, put across the way the pod took on the unchanged track: it is there in the picture, and the pod runs into it: it
+/// slides along its front, but is never behind that.
+#[test]
+fn a_rock_in_the_way() {
+    let Some(custom) = saved("plain", 0, |_, _, _| {}) else { return };
+    let plain = drive(&custom, 0, "plain", 8);
+    let start = plain.places[0];
+    let gone = |p: V3| length(sub(p, start));
+    // (Before it comes to the first bend.)
+    const FAR: f32 = 300.0;
+    let to = *plain.places.iter().find(|&&p| gone(p) > FAR).expect("the pod drives");
+    let way = unit(sub(to, start));
+    let farthest = |d: &Drive| d.places.iter().map(|&p| dot(sub(p, start), way)).fold(f32::MIN, f32::max);
+
+    let side = [-way[1], way[0], 0.0];
+    let mut thing: Vec<[V3; 3]> = vec![];
+    let custom = saved("rock", 0, |_, scene, s| {
+        // A thing that is seen and solid, 160 wide, its foot in the ground there: the first that has no gap where the pod comes, so
+        // that lines beside each other and at different heights all meet a face of it that looks at them. (Many pieces are only
+        // sheets, or stand on legs.)
+        let (_, z) = scene.under([to[0], to[1], to[2] + 50.0], &[]).expect("ground on the straight");
+        let put = |id: Id| {
+            let (low, high) = scene.bounds_of(&s.track, id)?;
+            let (foot, size) = ([(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, low[2]], 160.0 / (high[0] - low[0]).min(high[1] - low[1]));
+            let by = Move { about: foot, shift: sub([to[0], to[1], z - 5.0], foot), turn: 0.0, size };
+            let pose = scene.piece(id)?.pose;
+            let faces: Vec<[V3; 3]> = solid_triangles(s.track.mesh(id)?).iter().map(|f| f.map(|p| by.place(placed(&pose, p)))).collect();
+            let closed = [-15.0, -8.0, 0.0, 8.0, 15.0].iter().all(|&a| [2.0, 6.0, 12.0, 20.0].iter().all(|&up| {
+                let from = add([start[0], start[1], z + up], times(side, a));
+                faces.iter().any(|f| meets(from, way, f).is_some())
+            }));
+            (closed && (high[2] - low[2]) * size > 60.0 && size.is_finite()).then_some(by)
+        };
+        let both = |p: &&editor::scene::Piece| p.solid && !p.backdrop && s.track.mesh(p.mesh).is_some_and(|m| m.points.is_some() && m.seen.is_some());
+        let (rock, by) = scene.pieces.iter().filter(both).find_map(|p| Some((p.mesh, put(p.mesh)?))).expect("a thing without gaps");
+        let new = change::copied(s, &[What::Piece(rock)]).unwrap();
+        change::moved(s, &new, &by).unwrap();
+        change::belongs(s, &new, scene.zones_at(&s.track, add(to, [0.0, 0.0, 10.0]), &[]).unwrap()).unwrap();
+        let What::Piece(id) = new[0] else { unreachable!() };
+        thing = solid_triangles(s.track.mesh(id).unwrap());
+        println!("the thing: {rock:?}, {} times as large, at {to:?}", by.size);
+    })
+    .unwrap();
+    let rock = drive(&custom, 0, "rock", 8);
+    let differ = rock.picture.iter().zip(&plain.picture).filter(|(a, b)| a != b).count();
+    println!("with the thing the pod comes {:.0} far, without {:.0}; {differ} of {} bytes of the picture differ", farthest(&rock), farthest(&plain), plain.picture.len());
+    assert!(differ > plain.picture.len() / 50, "{differ}");
+    // How far the pod still has to the front of the thing at each moment (less than 0: behind it); None beside it.
+    let left = |d: &Drive| -> Vec<f32> {
+        let one = |&p: &V3| {
+            let gone = dot(sub(p, start), way);
+            let front = thing.iter().filter_map(|f| meets(sub(p, times(way, gone)), way, f)).reduce(f32::min)?;
+            Some(front - gone)
+        };
+        d.places.iter().filter_map(one).collect()
+    };
+    let least = |d: &Drive| left(d).into_iter().fold(f32::MAX, f32::min);
+    println!("the least from its front: {:.1}, on the unchanged track {:.1}", least(&rock), least(&plain));
+    assert!((0.0..15.0).contains(&least(&rock)), "{:?}", left(&rock));
+    assert!(least(&plain) < -100.0, "without it the pod doesn't come there");
+    assert!(farthest(&rock) < farthest(&plain) - 200.0);
+}
+
+/// Ground made into lava, and back to the original: the pod notices the first and not the second.
+#[test]
+fn lava() {
+    const LAVA: u32 = 1 << 18;
+    let Some(custom) = saved("lava", 0, |_, scene, s| {
+        let near: Vec<What> = (scene.pieces.iter().filter(|p| p.solid && !p.backdrop && s.track.mesh(p.mesh).is_some_and(|m| m.points.is_some())))
+            .map(|p| What::Piece(p.mesh))
+            .collect();
+        change::ground(s, &near, 13, true).unwrap();
+    }) else { return };
+    let burns = drive(&custom, 0, "lava", 6);
+    assert!(burns.ground.iter().filter(|g| *g & LAVA != 0).count() > 20, "{:x?}", burns.ground);
+
+    let mut game = Game::open(&root().join("assets"), &custom).unwrap();
+    let mut d = Document::open(&game, 0).unwrap();
+    d.to_original(&game).unwrap();
+    assert_eq!(d.save(&mut game).unwrap(), Saved::Original);
+    let (own, none) = (assets::folder::cartridge(&game.assets, Some(&custom)).unwrap(), assets::folder::cartridge(&game.assets, None).unwrap());
+    assert!(own == none, "the game gets something else than the original");
+    let cold = drive(&custom, 0, "back", 6);
+    assert!(cold.ground.iter().all(|g| g & LAVA == 0));
+}
+
+/// All sorts of changes at once: the game goes on, and all twelve pods race.
+fn all_sorts(place: usize) {
+    let name = format!("sorts{place}");
+    let Some(custom) = saved(&name, place, |game, scene, s| {
+        // (Every tenth of the pieces each, none of them twice.)
+        let part = |k: usize| scene.pieces.iter().filter(|p| !p.backdrop).skip(k).step_by(10).map(|p| What::Piece(p.mesh)).collect::<Vec<_>>();
+        let looks = game.looks(&[(place + 3) % 25]);
+        for (k, w) in part(0).chunks(4).enumerate() {
+            // (Pieces that are only solid have none.)
+            let _ = change::texture(s, w, &looks[k % looks.len()]);
+        }
+        let new = change::copied(s, &part(1)).unwrap();
+        change::moved(s, &new, &Move { size: 0.8, turn: 1.0, ..Move::by([10.0, 20.0, 5.0]) }).unwrap();
+        let small: Vec<What> = part(2).into_iter().filter(|w| matches!(w, What::Piece(id) if s.track.mesh(*id).unwrap().points.is_none())).collect();
+        change::deleted(s, &small).unwrap();
+        for w in part(3) {
+            let What::Piece(id) = w else { unreachable!() };
+            let at = scene.bounds_of(&s.track, id).unwrap().1;
+            change::belongs(s, &[w], scene.zones_at(&s.track, at, &[]).unwrap_or([!0xFF; 2])).unwrap();
+        }
+        let _ = change::ground(s, &part(4), 5, true);
+        for (t, _) in change::triggers(&s.track).into_iter().take(5) {
+            if let Ok(new) = change::copied(s, &[What::Trigger(t)]) {
+                change::moved(s, &new, &Move::by([0.0, 0.0, 10.0])).unwrap();
+            }
+        }
+        let far = s.spline.points.len() / 2;
+        change::moved(s, &[What::Point(far)], &Move::by([15.0, 0.0, 0.0])).unwrap();
+    }) else { return };
+    let d = drive(&custom, place, &name, 25);
+    let gone = d.places.iter().map(|&p| length(sub(p, d.places[0]))).fold(0.0, f32::max);
+    println!("{name}: the pod came {gone:.0} away from its place");
+    assert!(gone > 200.0);
+}
+
+#[test]
+fn all_sorts_boonta() {
+    all_sorts(0);
+}
+
+#[test]
+fn all_sorts_aquilaris() {
+    all_sorts(6);
+}
+
+#[test]
+fn all_sorts_mines() {
+    all_sorts(17);
+}
