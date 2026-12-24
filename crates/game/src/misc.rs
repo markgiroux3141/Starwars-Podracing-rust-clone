@@ -67331,11 +67331,13 @@ unsafe fn judge_begins(m: &mut Mem, ctx: &mut RecompContext, race: u64, message:
     sw(m, race, 8, g[T0]);
     g[T1] = lw(m, message, 0x38);
     sw(m, li(0x800A_533C), 0, g[T1]);
+    g[AT] = li(0x800A_0000);
     f[16].set_fl(0.0);
     let limit = held_float(m, f, 18, race, 0x1CC);
     if !(0.0 < limit) {
         g[T4] = lw(m, race, 8);
-        g[T5] = g[T4] & !0x20;
+        g[AT] = !0x20;
+        g[T5] = g[T4] & g[AT];
         sw(m, race, 8, g[T5]);
     } else {
         g[T2] = lw(m, race, 8);
@@ -67349,7 +67351,8 @@ unsafe fn judge_begins(m: &mut Mem, ctx: &mut RecompContext, race: u64, message:
     g[S0] = 1;
     let flags = lw(m, race, 8);
     if g[T6] != 0 {
-        (g[T9], g[T0]) = (flags, flags & !0x40);
+        g[AT] = !0x40;
+        (g[T9], g[T0]) = (flags, flags & g[AT]);
         sw(m, race, 8, g[T0]);
     } else {
         (g[T7], g[T8]) = (flags, flags | 0x40);

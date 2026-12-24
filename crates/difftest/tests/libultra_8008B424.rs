@@ -1130,7 +1130,7 @@ proptest! {
             let to = match kind {
                 0 => (c.banks as u16 + bank % 4) << 8 | (x & 0x7F).max(1),
                 1 => (1 + bank % 4) % c.banks as u16 * 0x100,
-                2 => (bank % c.banks as u16) << 8 | 0x80 | x & 0x7F,
+                2 => (bank % c.banks as u16) << 8 | 0x80 | if x & 0x80 != 0 { 0 } else { x & 0x7F },
                 3 => x % first as u16,
                 4 => 1,
                 _ => x,

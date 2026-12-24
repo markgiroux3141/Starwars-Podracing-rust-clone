@@ -16,3 +16,4 @@ assets = { path = "crates/assets" }
 translate = { path = "crates/translate" }
 sha1 = "0.10"
 proptest = "1"
+flate2 = "1"

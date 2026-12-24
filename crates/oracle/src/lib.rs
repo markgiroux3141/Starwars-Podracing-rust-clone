@@ -99,6 +99,54 @@ pub mod recomp {
     }
 }
 
+/// The entries of the compiled-in functions. Whoever calls one, C or port, comes through its entry, and a thread can
+/// put a hook there: to see the calls of a run, or to have ports run in the C's place.
+pub mod entries {
+    use game::recomp::{RecompContext, RecompFn};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    type Hook = Rc<dyn Fn(usize, *mut u8, *mut RecompContext)>;
+
+    extern "C" {
+        fn oracle_set_hook(hook: Option<extern "C" fn(u32, *mut u8, *mut RecompContext)>);
+    }
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    extern "C" fn entered(which: u32, rdram: *mut u8, ctx: *mut RecompContext) {
+        let hook = HOOK.with_borrow(Clone::clone).expect("a hook");
+        hook(which as usize, rdram, ctx);
+    }
+
+    fn set(hook: Option<Hook>) {
+        // SAFETY: sets the thread's own pointer.
+        unsafe { oracle_set_hook(hook.is_some().then_some(entered as extern "C" fn(u32, *mut u8, *mut RecompContext))) };
+        HOOK.set(hook);
+    }
+
+    /// Runs `run` with `hook` in place of every compiled-in function: it is given the function's index in
+    /// [`FUNCTIONS`](super::recomp::FUNCTIONS) and its arguments, and has to run it (its [`original`], or a port).
+    pub fn with_hook<T>(hook: impl Fn(usize, *mut u8, *mut RecompContext) + 'static, run: impl FnOnce() -> T) -> T {
+        struct Back(Option<Hook>);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                set(self.0.take());
+            }
+        }
+        let _back = Back(HOOK.with_borrow(Clone::clone));
+        set(Some(Rc::new(hook)));
+        run()
+    }
+
+    /// The function's C. What it calls comes through the entries again.
+    pub fn original(which: usize) -> RecompFn {
+        super::recomp::ORIGINALS[which]
+    }
+}
+
 /// The generated C of the contract doubles (doubles.txt) that have some,
 /// compiled a second time under another symbol (`probe_func_X`), so a test
 /// can check a double against N64Recomp's code. Such functions touch device

@@ -139,27 +139,6 @@ const ELMO: u32 = 0x456C_6D6F;
 
 const FIGURE: u32 = 0x8014_5000;
 
-#[derive(Clone, Debug)]
-struct Figure {
-    kind: u32,
-    /// `+0xC`; the mood before, the clip before, the last choice.
-    none: bool,
-    before: u32,
-    clip: u32,
-    last: u32,
-    speed: f32,
-    /// Where it is, where it goes, what is there; its angle and the last one's.
-    at: [f32; 3],
-    to: [f32; 3],
-    place: Option<[f32; 2]>,
-    angles: [f32; 2],
-    animations: u32,
-    other: u32,
-    menu: u32,
-    pilot: u8,
-    flags: u32,
-}
-
 /// The clips each kind has: those from one frame to a later one. (For another the
 /// game reads past the kind's table, and stops for good if the range is none.)
 fn has_clip(kind: u32, clip: u32) -> bool {
@@ -179,7 +158,7 @@ fn has_clip(kind: u32, clip: u32) -> bool {
 }
 
 /// The clips a mood can have; none: as it was.
-fn clips(c: &Figure, mood: u32, there: bool) -> Vec<u32> {
+fn clips(clip: u32, mood: u32, there: bool) -> Vec<u32> {
     let one = |x: u32| vec![x];
     match mood {
         1 => vec![0x1B, 0x1C, 0xF, 0x19, 0x1A],
@@ -203,7 +182,7 @@ fn clips(c: &Figure, mood: u32, there: bool) -> Vec<u32> {
         32 => one(0xC),
         39 | 45 | 49 | 53 | 58 | 63 => one(2),
         16 | 29 | 30 | 34 | 43 | 47 | 51 | 56 | 61 => one(0),
-        _ => one(c.clip),
+        _ => one(clip),
     }
 }
 
@@ -326,13 +305,7 @@ fn put_figures(seed: u64, cursor: u32, c: &Figures) -> State {
 
 /// The clips a mood may play, for a figure that plays `clip`.
 fn mood_clips(mood: u32, clip: u32) -> Vec<u32> {
-    let c = Figure { kind: 1, none: false, before: 0, clip, last: 0, speed: 1.0, at: [0.0; 3], to: [0.0; 3], place: None, angles: [0.0; 2], animations: 1, other: 0, menu: 0, pilot: 0, flags: 0 };
-    [false, true].iter().flat_map(|&there| clips(&c, mood, there)).collect()
-}
-
-/// Whether the figure `k` is there, and has a mood.
-fn there(c: &Figures, k: u32) -> bool {
-    k < c.many && c.none >> k & 1 == 0
+    [false, true].iter().flat_map(|&there| clips(clip, mood, there)).collect()
 }
 
 const FADE: u32 = 0x8011_A240;
@@ -467,28 +440,6 @@ const WAY: u32 = 0x800A_4BC0;
 
 fn wh(s: &mut State, a: u32, v: u16) {
     s.rdram.mem().write_u16(a, v);
-}
-
-/// One of the C's functions on a copy, with room above for its caller's frame.
-fn go(w: &mut State, f: RecompFn, args: &[u32]) -> u32 {
-    w.ctx.gpr[SP] = sext(SP_AT - 0x128);
-    for (k, &v) in args.iter().enumerate() {
-        if k < 4 {
-            w.ctx.gpr[A0 + k] = sext(v);
-        } else {
-            wr(w, SP_AT - 0x128 + 4 * k as u32, v);
-        }
-    }
-    w.run(f);
-    w.ctx.gpr[V0] as u32
-}
-
-/// What the camera looks at, or where it is: how far it has to go, and which way.
-type Way = ([f32; 3], f32, [f32; 3], f32);
-
-fn way() -> BoxedStrategy<Way> {
-    let v = || prop::array::uniform3(-400.0f32..400.0);
-    (v(), prop_oneof![2 => Just(0.0f32), 2 => 0.0f32..0.004, 2 => 0.0f32..0.1, 2 => 0.0f32..2.0], v(), prop_oneof![1 => Just(0.0f32), 2 => 0.0f32..900.0]).boxed()
 }
 
 const WALK_STATE: u32 = 0x800D_6CD0;
@@ -938,7 +889,8 @@ proptest! {
     /// A player's initials.
     #[test]
     fn func_8001D05C(mut c in choice(), from in prop_oneof![3 => Just(9u32), 2 => Just(5u32), 1 => prop::sample::select(vec![1u32, 12, 13])], on in prop::bool::weighted(0.8), (typed, letters) in (prop_oneof![2 => Just(-1i32), 3 => 0i32..2, 3 => Just(2i32)], prop::array::uniform3(b'A'..=b'Z')), at in prop_oneof![1 => Just(26u32), 1 => Just(53u32), 4 => 0u32..54],
-                     (who, pressed) in (0u8..4, keys(&[1, 1, 2, 3])), (bits, debug, secret, far) in (any::<u32>(), prop::option::weighted(0.4, any::<bool>()), prop::option::weighted(0.8, any::<prop::sample::Index>()), 0u32..40), (keeps, spins, rich, kept) in (prop::bool::weighted(0.3), prop::bool::weighted(0.4), any::<bool>(), prop::option::weighted(0.6, 0u8..4))) {
+                     (who, pressed) in (0u8..4, keys(&[1, 1, 2, 3])), (bits, debug, secret, far) in (any::<u32>(), prop::option::weighted(0.4, any::<bool>()), prop::option::weighted(0.8, any::<prop::sample::Index>()), 0u32..40), (keeps, spins, rich, kept) in (prop::bool::weighted(0.3), prop::bool::weighted(0.4), any::<bool>(), prop::option::weighted(0.6, 0u8..4)),
+                     deaf in prop::bool::weighted(0.2)) {
         let _d = doubles(c.seed);
         c.texts %= 50;
         let mut s = put_choice(&c, (2, from, 3, 0, on));
@@ -969,7 +921,9 @@ proptest! {
             }
         }
         wr(&mut s, 0x800D_76F0, if debug.is_some() { bits | 0x100 } else { bits & !0x100 });
-        wr(&mut s, 0x800D_7700, if debug.is_some() { bits | 0x40 } else { bits });
+        // (The button for the letters isn't pressed, whatever else is.)
+        let debug = debug.filter(|_| !deaf);
+        wr(&mut s, 0x800D_7700, if debug.is_some() { bits | 0x40 } else if deaf { bits & !0x40 | 5 } else { bits });
         for k in 0..3 {
             let there = k <= typed;
             wb(&mut s, TYPED + k as u32, if there { letters[k as usize] } else { 0 });
@@ -1014,6 +968,79 @@ proptest! {
             prop_assert_eq!((last, page_now(&after)), (-1, if on { from } else { 2 }));
             let record = NAME + RECORD * u32::from(who);
             prop_assert!((0..3).all(|k| byte(&after, record + k) == byte(&s, TYPED + k)));
+        }
+    }
+
+    /// What the initials' page is seldom or never in: a secret word whole, a player that is negative and letters past
+    /// 0x7F, a letter chosen outside of the row, no row, less typed than nothing, a pod about to have turned once.
+    #[test]
+    fn func_8001D05C_odd(mut c in choice(), (kind, x) in (prop_oneof![3 => Just(0u8), 5 => 1u8..6], any::<u32>()), typed in -1i32..3, letters: [u8; 3], at in 0u32..54, (who, pressed) in (0u8..4, keys(&[1, 1, 2, 3])), (keeps, turn, still) in (any::<bool>(), prop_oneof![1 => Just(-360.0f32), 1 => -360.0f32..-359.0, 1 => -400.0f32..0.0], any::<bool>())) {
+        let _d = doubles(c.seed);
+        c.texts %= 50;
+        let mut s = put_choice(&c, (2, 9, 3, 0, true));
+        put_hangar(&mut s, c.seed);
+        put_stack(&mut s, c.seed);
+        for k in 0..16 {
+            let x = f32::from(c.seed.rotate_left(7 * k + 1) as i16) / 32768.0;
+            wf(&mut s, 0x8011_8D20 + 4 * k, if k < 12 { x } else { 300.0 * x });
+        }
+        put_saving(&mut s, true);
+        // (Not one whose record would be a saved player's.)
+        let who = if kind == 1 { 0x80 | x as u8 % 80 } else { who };
+        let [record, at_keys] = [RECORD, 4].map(|size| (size as i32 * i32::from(who as i8)) as u32);
+        wb(&mut s, WHO, who);
+        (wr(&mut s, PRESSED.wrapping_add(at_keys), pressed), wr(&mut s, HELD.wrapping_add(at_keys), 0));
+        for (a, v) in [(MENU + 0xC, 9), (TYPED_LAST, typed as u32), (0x8011_A26C, 54), (0x8011_A270, at), (SECRETS_SO_FAR, x >> 8 & 31), (KEEPS, if keeps || kind == 1 { u32::MAX } else { 0 }), (0x8009_B7D0, 1), (0x800A_4BBC, 0)] {
+            wr(&mut s, a, v);
+        }
+        let listens = kind == 0 || kind == 4;
+        (wr(&mut s, 0x800D_76F0, if listens { 0x100 } else { 0 }), wr(&mut s, 0x800D_7700, 0x40));
+        for (k, &b) in (0..).zip(&letters) {
+            (wb(&mut s, TYPED + k, b), wb(&mut s, NAME.wrapping_add(record) + k, b.rotate_left(3)));
+        }
+        (wb(&mut s, NAME.wrapping_add(record) + 4, 0), wb(&mut s, NAME.wrapping_add(record) + 5, 4));
+        match kind {
+            0 => {
+                // The end of the row says that the word is whole; any of those in the table, or none.
+                let word = u32::from(byte(&s, SECRET_TABLE + 3 * (x >> 8) % 0x138 / 3 * 3 + 2));
+                let word = [word, 0x50, 0x68, x >> 16 & 0x7F][[0, 0, 0, 0, 0, 1, 2, 3][x as usize & 7]];
+                (wr(&mut s, 0x8011_A270, 26 + 27 * (x >> 3 & 1)), wr(&mut s, SECRET, word), wr(&mut s, CHEATS, if x & 0x30 == 0 { u32::MAX } else { x & x >> 7 }));
+            }
+            1 => {
+                wb(&mut s, MENU + 0x70, if x & 0x100 != 0 { 0x80 | x as u8 } else { 2 });
+                // (The file it goes to; the initials that are a secret themselves.)
+                wb(&mut s, NAME.wrapping_add(record) + 4, (x >> 9) as u8 & 1);
+                wb(&mut s, NAME.wrapping_add(record) + 5, (x >> 10) as u8 & 3);
+                if x >> 12 & 3 == 0 {
+                    wr(&mut s, TYPED_LAST, 2);
+                    for (k, b) in (0..).zip(*b"QAQ") {
+                        wb(&mut s, TYPED + k, b);
+                    }
+                }
+            }
+            2 => wr(&mut s, 0x8011_A270, (x % 0xC0).wrapping_sub(0x40)),
+            3 => wr(&mut s, 0x8011_A26C, [0, 1, u32::MAX][x as usize % 3]),
+            4 => (wr(&mut s, TYPED_LAST, -2i32 as u32 - (x & 1)), wr(&mut s, SECRETS_SO_FAR, -1i32 as u32 - (x >> 1 & 7))).0,
+            _ => {
+                wf(&mut s, 0x800A_2518, turn);
+                if still {
+                    wf(&mut s, TIME + 8, 0.0);
+                }
+            }
+        }
+        if kind != 5 {
+            wr(&mut s, SPINS, 0);
+        }
+        put_saved(&mut s);
+        let before = word(&s, CHEATS);
+        let after = run("func_8001D05C", misc::func_8001D05C, &s)?;
+        if kind == 0 && word(&after, CHEATS) != before {
+            prop_assert_eq!([word(&after, SECRET), word(&after, SECRETS_SO_FAR)], [0; 2]);
+        }
+        if kind == 5 {
+            let by = turn - (30.0 * f64::from(rf(&s, TIME + 8))) as f32;
+            let now = rf(&after, 0x800A_2518);
+            prop_assert!((now - by).abs() < 1e-3 && now >= -360.0 || (now - by - 360.0).abs() < 1e-3, "{} {} {}", turn, by, now);
         }
     }
 
@@ -1126,7 +1153,7 @@ proptest! {
     /// The title.
     #[test]
     fn func_8001A408(mut c in choice(), (lines, line, tongue) in (prop::collection::vec(prop_oneof![6 => 0u8..5, 1 => 5u8..9], 1..6), any::<prop::sample::Index>(), prop_oneof![6 => 0u32..3, 1 => Just(3u32)]), (way, idle, keeps) in (prop::array::uniform3(prop_oneof![1 => Just(0.0f32), 1 => 0.0f32..0.05, 2 => 0.0f32..2.0]), prop_oneof![1 => 0.0f32..0.05, 1 => 0.0f32..30.0], prop_oneof![4 => Just(0u32), 1 => Just(1u32), 1 => Just(u32::MAX)]),
-                     (pressed, plugged) in ([keys(&[1, 0x200, 0x4000, 0x8000, 0x1_0000, 0x2_0000, 0x20, 0x201]), keys(&[1, 0x200, 0x4000, 0x8000, 0x1_0000, 0x2_0000, 0x20])], any::<u8>()), (wide, hidden, bits, known, ticks) in (prop::bool::weighted(0.2), prop::bool::weighted(0.1), any::<u32>(), any::<bool>(), 27u32..32), first in prop::bool::weighted(0.05)) {
+                     (pressed, plugged) in ([keys(&[1, 0x200, 0x4000, 0x8000, 0x1_0000, 0x2_0000, 0x20, 0x201]), keys(&[1, 0x200, 0x4000, 0x8000, 0x1_0000, 0x2_0000, 0x20])], any::<u8>()), (wide, hidden, bits, known, ticks) in (prop::bool::weighted(0.2), prop::bool::weighted(0.1), any::<u32>(), any::<bool>(), 27u32..32), (first, second, odd) in (prop::bool::weighted(0.05), prop::bool::weighted(0.6), prop::option::weighted(0.25, (0u8..8, any::<u8>())))) {
         let _d = doubles(c.seed);
         c.texts %= 40;
         // (Its scene is made only once; who is in it is another test's.)
@@ -1134,22 +1161,58 @@ proptest! {
         let mut s = put_choice(&c, (1, 1, 3, 0, true));
         put_saving(&mut s, true);
         (wr(&mut s, PRESSED, pressed[0]), wr(&mut s, PRESSED + 4, pressed[1]));
+        let (mut lines, mut line) = (lines, line.index(12));
+        if let Some((6, _)) = odd {
+            (lines[0], line) = (4, 0);
+        }
         let many = lines.len();
         for k in 0..12 {
             wb(&mut s, TITLE_LINES + k, lines.get(k as usize).copied().unwrap_or(0xFF));
         }
-        let line = line.index(many) as u8;
+        let line = (line % many) as u8;
         (wb(&mut s, TITLE_MANY, many as u8), wb(&mut s, TITLE_LINE, line), wb(&mut s, MENU + 0x51, u8::from(wide)), wb(&mut s, PLUGGED, plugged));
         for (k, x) in (0..).zip(way) {
             wf(&mut s, TITLE_WAY + 4 * k, x);
         }
+        // Seldom or never so: a count of frames below nothing; no lines, or more than there is room for (none is drawn
+        // then) and any line chosen; the last frame it waits; half shown; times that are hundredths; a language that is
+        // none; pods there.
+        let (mut ticks, mut tongue, mut idle, mut keeps, mut hidden, mut line) = (ticks, tongue, idle, keeps, hidden, line);
+        let time = rf(&s, TIME + 8);
+        let (kind, x) = odd.unwrap_or((u8::MAX, 0));
+        match kind {
+            0 => ticks = -1i32 as u32 - u32::from(x),
+            1 | 2 => {
+                line = x;
+                hidden |= kind == 1;
+                (wb(&mut s, TITLE_LINE, line), wb(&mut s, TITLE_MANY, if kind == 1 { 0x80 | x.rotate_left(3) } else { 0 }));
+            }
+            3 => (idle, keeps) = (time, 0),
+            4 => (wf(&mut s, TITLE_WAY, 1.5), wf(&mut s, TITLE_WAY + 4, 0.5)).0,
+            5 => {
+                wf(&mut s, TIME + 8, 0.0);
+                for (k, by) in [(0, 100.0), (8, 320.0)] {
+                    wf(&mut s, TITLE_WAY + k, f32::from(x) / by);
+                }
+            }
+            6 => tongue = -2i32 as u32 - u32::from(x & 3),
+            7 => {
+                let list = word(&s, POOLS);
+                let test = (0..).map(|k| word(&s, list + 4 * k)).take_while(|&p| p != 0).find(|&p| word(&s, p) == TEST);
+                wr(&mut s, test.unwrap() + 8, 1);
+            }
+            _ => {}
+        }
+        wr(&mut s, 0x800D_749C, u32::from(second));
         for (a, v) in [(0x800A_2388, u32::from(!first)), (0x800A_2394, ticks), (KEEPS, keeps), (LANGUAGE, tongue), (TITLE_IDLE, idle.to_bits()), (0x800D_697C, bits & !0x1000 | u32::from(hidden) << 12), (0x800A_25F4, u32::from(known)), (CHEATS, bits), (PAGE_NEXT, u32::MAX)] {
             wr(&mut s, a, v);
         }
-        let second = go(&mut s.clone(), game::imports::func_8002E8D4, &[1]) != 0;
         put_saved(&mut s);
         let after = run("func_8001A408", misc::func_8001A408, &s)?;
-        prop_assert_eq!([word(&after, 0x800A_2394), word(&after, 0x800A_2388)], [if ticks < 30 { ticks + 1 } else { 0 }, 1]);
+        prop_assert_eq!([word(&after, 0x800A_2394), word(&after, 0x800A_2388)], [if (ticks as i32) < 30 { ticks.wrapping_add(1) } else { 0 }, 1]);
+        if kind == 1 || kind == 2 {
+            return Ok(());
+        }
         let lines: Vec<u8> = if c.begins { (0..3 + u8::from(second)).collect() } else { lines };
         prop_assert_eq!(usize::from(byte(&after, TITLE_MANY)), lines.len());
         prop_assert!((0..).zip(&lines).all(|(k, &l)| byte(&after, TITLE_LINES + k) == l));

@@ -199,7 +199,6 @@ struct Roster {
     seeded: bool,
     state0: u32,
     force: Option<(u32, u32)>,
-    count0: u32,
     perturb: bool,
 }
 
@@ -222,7 +221,7 @@ fn roster_strategy() -> BoxedStrategy<Roster> {
         ),
         (0u8..3, any::<u8>(), prop::bool::weighted(0.8), any::<u32>(), prop::option::weighted(0.2, (0u32..3, edge())), any::<u32>(), any::<bool>()),
     )
-        .prop_map(|((seed, go, p, n), (mode, picks, b5d), (key, key_byte, seeded, state0, force, count0, perturb))| Roster {
+        .prop_map(|((seed, go, p, n), (mode, picks, b5d), (key, key_byte, seeded, state0, force, _, perturb))| Roster {
             seed,
             go,
             p,
@@ -235,7 +234,6 @@ fn roster_strategy() -> BoxedStrategy<Roster> {
             seeded,
             state0,
             force,
-            count0,
             perturb,
         })
         .boxed()
@@ -595,31 +593,6 @@ fn begins_check(s: &State, after: &State, c: &Race, sp: u32) -> Result<(), TestC
         prop_assert_eq!(word(after, e + 0x18), if word(after, e + 4) & 0x100 == 0 { message } else { word(s, e + 0x18) });
     }
     Ok(())
-}
-
-#[derive(Clone, Debug)]
-struct Scene {
-    state: u32,
-    before: u32,
-    /// `+0x38`, `+0x3C`, `+0x6C`, `+0x70`.
-    which: [u32; 2],
-    one: u8,
-    players: i8,
-    /// The players' byte, `[0x800A21B0]`, one of the two names or none.
-    seats: u8,
-    side: u32,
-    name: Option<u32>,
-    named: bool,
-}
-
-fn scene() -> BoxedStrategy<Scene> {
-    (
-        (prop_oneof![4 => prop::sample::select(vec![4u32, 7, 7, 18]), 4 => prop::sample::select(vec![8u32, 9, 12, 13, 15, 16, 17]), 1 => 0u32..20, 1 => any::<u32>()], prop_oneof![2 => Just(4u32), 1 => Just(12u32), 1 => Just(13u32), 1 => 0u32..19]),
-        ([prop_oneof![2 => Just(3u32), 1 => 0u32..5], prop_oneof![1 => Just(3u32), 2 => 0u32..5]], prop_oneof![1 => Just(0u8), 1 => any::<u8>()], prop_oneof![5 => 0i8..5, 1 => any::<i8>().prop_map(|x| x.min(0))]),
-        (prop_oneof![5 => 0u8..6, 1 => any::<u8>()], 0u32..4, prop::option::weighted(0.7, 0u32..2), prop::bool::weighted(0.8)),
-    )
-        .prop_map(|((state, before), (which, one, players), (seats, side, name, named))| Scene { state, before, which, one, players, seats, side, name, named })
-        .boxed()
 }
 
 const PAGE_NEXT: u32 = 0x800A_2198;

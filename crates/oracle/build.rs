@@ -62,6 +62,8 @@ fn main() {
     }
 
     let mut sources = Vec::new();
+    let wrappers = out.join("oracle_c");
+    fs::create_dir_all(&wrappers).unwrap();
     for name in &selected {
         let path = generated.join(format!("{name}.c"));
         if !path.exists() || !all.contains(name) {
@@ -72,7 +74,14 @@ fn main() {
             )
         }
         println!("cargo:rerun-if-changed={}", path.display());
-        sources.push(path);
+        // The C under the name `c_func_X`: `func_X` is an entry of ours that leads there, unless the thread has a
+        // hook (`oracle::entries`).
+        let wrapper = wrappers.join(format!("{name}.c"));
+        let text = format!("#define {name} c_{name}\n#include \"{}\"\n", path.canonicalize().unwrap().display().to_string().trim_start_matches(r"\\?\").replace('\\', "/"));
+        if fs::read_to_string(&wrapper).ok().as_deref() != Some(&text) {
+            fs::write(&wrapper, text).unwrap();
+        }
+        sources.push(wrapper);
     }
 
     // Every other recompiled function gets a stub, so any symbol that a
@@ -102,8 +111,16 @@ fn main() {
         })
         .collect();
     table.sort_unstable();
-    for c in &selected {
-        writeln!(stubs, "RECOMP_FUNC void {c}(uint8_t* rdram, recomp_context* ctx);").unwrap();
+    // The entries of the functions with C: that C, or the thread's hook.
+    stubs.push_str(
+        "#ifdef _MSC_VER\n#define PER_THREAD __declspec(thread)\n#else\n#define PER_THREAD _Thread_local\n#endif\n\
+         typedef void (*oracle_hook)(uint32_t which, uint8_t* rdram, recomp_context* ctx);\n\
+         static PER_THREAD oracle_hook hook;\n\
+         void oracle_set_hook(oracle_hook h) { hook = h; }\n",
+    );
+    for (k, c) in selected.iter().enumerate() {
+        writeln!(stubs, "RECOMP_FUNC void c_{c}(uint8_t* rdram, recomp_context* ctx);").unwrap();
+        writeln!(stubs, "RECOMP_FUNC void {c}(uint8_t* rdram, recomp_context* ctx) {{ if (hook) hook({k}, rdram, ctx); else c_{c}(rdram, ctx); }}").unwrap();
     }
     writeln!(stubs, "const struct oracle_function {{ uint32_t vram; recomp_func_t* func; }} oracle_functions[] = {{").unwrap();
     for (vram, c) in &table {
@@ -166,10 +183,15 @@ pub const LISTED: &[(&str, Kind)] = &[
     let mut rs = String::from("extern \"C\" {\n");
     for name in &selected {
         writeln!(rs, "    pub fn {name}(rdram: *mut u8, ctx: *mut game::recomp::RecompContext);").unwrap();
+        writeln!(rs, "    fn c_{name}(rdram: *mut u8, ctx: *mut game::recomp::RecompContext);").unwrap();
     }
     rs.push_str("}\n\n/// Every function compiled into the oracle, by name.\npub const FUNCTIONS: &[(&str, game::recomp::RecompFn)] = &[\n");
     for name in &selected {
         writeln!(rs, "    (\"{name}\", {name}),").unwrap();
+    }
+    rs.push_str("];\n\n/// Their C itself, past the hook, in the same order.\npub const ORIGINALS: &[game::recomp::RecompFn] = &[\n");
+    for name in &selected {
+        writeln!(rs, "    c_{name},").unwrap();
     }
     rs.push_str("];\n");
     fs::write(out.join("oracle_funcs.rs"), rs).unwrap();

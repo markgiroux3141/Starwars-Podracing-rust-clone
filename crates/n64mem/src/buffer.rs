@@ -19,13 +19,17 @@ mod imp {
         fn GetWriteWatch(flags: u32, base: *mut c_void, size: usize, addresses: *mut *mut c_void, count: *mut usize, granularity: *mut u32) -> u32;
         fn ResetWriteWatch(base: *mut c_void, size: usize) -> u32;
     }
-    const RESERVE_COMMIT_WATCH: u32 = 0x2000 | 0x1000 | 0x20_0000;
+    const RESERVE_WATCH: u32 = 0x2000 | 0x20_0000;
+    const COMMIT: u32 = 0x1000;
     const READ_WRITE: u32 = 4;
     const RELEASE: u32 = 0x8000;
 
     const WORDS: usize = RDRAM_SIZE / 4;
     const PAGE: usize = 4096;
     const PAGE_WORDS: usize = PAGE / 4;
+    /// Before and after a region: addresses without memory, so what reads past RDRAM faults, and doesn't find the next
+    /// region there one time and nothing another.
+    const GUARD: usize = 0x1_0000;
     /// Regions a thread keeps for its next copies.
     const KEPT: usize = 8;
 
@@ -38,7 +42,10 @@ mod imp {
     impl Region {
         fn new() -> Self {
             // SAFETY: a new allocation; the result is checked.
-            let p = unsafe { VirtualAlloc(null_mut(), RDRAM_SIZE, RESERVE_COMMIT_WATCH, READ_WRITE) };
+            let p = unsafe { VirtualAlloc(null_mut(), RDRAM_SIZE + 2 * GUARD, RESERVE_WATCH, READ_WRITE) };
+            assert!(!p.is_null(), "no addresses for RDRAM");
+            // SAFETY: inside what was just reserved.
+            let p = unsafe { VirtualAlloc(p.cast::<u8>().add(GUARD).cast(), RDRAM_SIZE, COMMIT, READ_WRITE) };
             assert!(!p.is_null(), "no memory for RDRAM");
             Self(p.cast())
         }
@@ -68,7 +75,7 @@ mod imp {
     impl Drop for Region {
         fn drop(&mut self) {
             // SAFETY: allocated by `new`, freed once.
-            unsafe { VirtualFree(self.0.cast(), 0, RELEASE) };
+            unsafe { VirtualFree(self.0.cast::<u8>().sub(GUARD).cast(), 0, RELEASE) };
         }
     }
 

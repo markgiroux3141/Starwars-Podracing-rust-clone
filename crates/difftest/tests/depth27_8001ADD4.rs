@@ -138,27 +138,6 @@ const ELMO: u32 = 0x456C_6D6F;
 
 const FIGURE: u32 = 0x8014_5000;
 
-#[derive(Clone, Debug)]
-struct Figure {
-    kind: u32,
-    /// `+0xC`; the mood before, the clip before, the last choice.
-    none: bool,
-    before: u32,
-    clip: u32,
-    last: u32,
-    speed: f32,
-    /// Where it is, where it goes, what is there; its angle and the last one's.
-    at: [f32; 3],
-    to: [f32; 3],
-    place: Option<[f32; 2]>,
-    angles: [f32; 2],
-    animations: u32,
-    other: u32,
-    menu: u32,
-    pilot: u8,
-    flags: u32,
-}
-
 /// The clips each kind has: those from one frame to a later one. (For another the
 /// game reads past the kind's table, and stops for good if the range is none.)
 fn has_clip(kind: u32, clip: u32) -> bool {
@@ -178,7 +157,7 @@ fn has_clip(kind: u32, clip: u32) -> bool {
 }
 
 /// The clips a mood can have; none: as it was.
-fn clips(c: &Figure, mood: u32, there: bool) -> Vec<u32> {
+fn clips(clip: u32, mood: u32, there: bool) -> Vec<u32> {
     let one = |x: u32| vec![x];
     match mood {
         1 => vec![0x1B, 0x1C, 0xF, 0x19, 0x1A],
@@ -202,7 +181,7 @@ fn clips(c: &Figure, mood: u32, there: bool) -> Vec<u32> {
         32 => one(0xC),
         39 | 45 | 49 | 53 | 58 | 63 => one(2),
         16 | 29 | 30 | 34 | 43 | 47 | 51 | 56 | 61 => one(0),
-        _ => one(c.clip),
+        _ => one(clip),
     }
 }
 
@@ -325,13 +304,7 @@ fn put_figures(seed: u64, cursor: u32, c: &Figures) -> State {
 
 /// The clips a mood may play, for a figure that plays `clip`.
 fn mood_clips(mood: u32, clip: u32) -> Vec<u32> {
-    let c = Figure { kind: 1, none: false, before: 0, clip, last: 0, speed: 1.0, at: [0.0; 3], to: [0.0; 3], place: None, angles: [0.0; 2], animations: 1, other: 0, menu: 0, pilot: 0, flags: 0 };
-    [false, true].iter().flat_map(|&there| clips(&c, mood, there)).collect()
-}
-
-/// Whether the figure `k` is there, and has a mood.
-fn there(c: &Figures, k: u32) -> bool {
-    k < c.many && c.none >> k & 1 == 0
+    [false, true].iter().flat_map(|&there| clips(clip, mood, there)).collect()
 }
 
 const FADE: u32 = 0x8011_A240;
@@ -466,13 +439,6 @@ const WAY: u32 = 0x800A_4BC0;
 
 fn wh(s: &mut State, a: u32, v: u16) {
     s.rdram.mem().write_u16(a, v);
-}
-
-/// The same memory but for the stack.
-fn same(after: &State, want: &State) -> Result<(), TestCaseError> {
-    let differs = after.first_difference(want, SP_AT - 0x1000..SP_AT + 0x10);
-    prop_assert_eq!(differs.map(|a| (a, word(after, a), word(want, a))), None);
-    Ok(())
 }
 
 const WALK_STATE: u32 = 0x800D_6CD0;
@@ -874,6 +840,8 @@ struct Pick {
     keeps: u32,
     pressed: u32,
     numbers: bool,
+    /// What is seldom or never so (`put_odd`), and a number for it.
+    odd: Option<(u8, u8)>,
 }
 
 fn pick() -> BoxedStrategy<Pick> {
@@ -884,12 +852,129 @@ fn pick() -> BoxedStrategy<Pick> {
         (prop_oneof![1 => 0.0f32..540.0, 1 => 540.0f32..900.0, 1 => 900.0f32..1440.0, 1 => 1440.0f32..1800.0, 1 => 1790.0f32..1800.0], prop_oneof![3 => Just(0.0f32), 5 => Just(1.0f32), 1 => 0.0f32..0.01, 2 => 0.0f32..1.0], prop_oneof![1 => Just(1.0f32), 1 => 0.9f32..1.0, 1 => 0.0f32..0.1, 1 => 0.0f32..1.0]),
         (prop_oneof![1 => Just(6u32), 3 => 1u32..24], [any::<u32>(), any::<u32>()], 0u8..4, prop_oneof![1 => Just(1u8), 1 => 1u8..5]),
         (prop::sample::select(vec![1u32, 2, 3, 9, 0xC, 0x12, 5]), prop::sample::select(vec![1u32, 2, 3, 9, 0xC]), prop_oneof![2 => Just(0u32), 1 => Just(1u32), 1 => Just(u32::MAX)]),
-        (prop_oneof![1 => Just(0u32), 6 => prop::sample::select(vec![1u32, 1, 1, 2, 3, 4, 4, 8, 0x4000, 0x8000]), 1 => any::<u32>()], any::<bool>()),
+        (prop_oneof![1 => Just(0u32), 6 => prop::sample::select(vec![1u32, 1, 1, 2, 3, 4, 4, 8, 0x4000, 0x8000]), 1 => any::<u32>()], any::<bool>(), prop::option::weighted(0.4, (0u8..9, any::<u8>()))),
     )
-        .prop_map(|((kind, goes, begun), (saved, file, same, pod), (angle, slide, row), (many, at, who, players), (from, next, keeps), (pressed, numbers))| Pick {
-            kind, goes, begun, saved, file, same, pod, angle, slide, row, many, at: at.map(|k| k % many), who: who % players, players, from, next, keeps, pressed, numbers,
+        .prop_map(|((kind, goes, begun), (saved, file, same, pod), (angle, slide, row), (many, at, who, players), (from, next, keeps), (pressed, numbers, odd))| Pick {
+            kind, goes, begun, saved, file, same, pod, angle, slide, row, many, at: at.map(|k| k % many), who: who % players, players, from, next, keeps, pressed, numbers, odd,
         })
+        .prop_map(narrowed)
         .boxed()
+}
+
+/// What each odd case needs of the rest.
+fn narrowed(mut p: Pick) -> Pick {
+    let Some((kind, x)) = p.odd else { return p };
+    let i = usize::from(x);
+    match kind {
+        // (A negative player chooses, begins anew or comes to the page.)
+        0 => match x % 4 {
+            0 => (p.kind, p.goes, p.slide, p.pressed, p.same) = (1, 0, 1.0, 1, true),
+            1 => (p.kind, p.goes, p.file, p.pressed) = (0, 0, 4, 1),
+            2 => p.from = [2, 0xC, 9, 2][i >> 4 & 3],
+            _ => {}
+        },
+        // The pilot is chosen, or another, or none.
+        1 => {
+            (p.kind, p.goes, p.slide, p.pressed, p.same) = (1, 0, 1.0, [1, 1, 2, 8, 9, 0x20, 1, 2][i & 7], true);
+            if p.pressed == 2 && x & 8 != 0 {
+                p.from = 3;
+            }
+        }
+        // Is a saved game to be deleted?
+        2 => {
+            (p.kind, p.goes, p.players, p.who, p.pressed) = (0, 0, 1, 0, [4, 1, 5, 4][i & 3]);
+            (p.saved, p.file) = (if x & 4 != 0 { [None; 4] } else { p.saved }, if x & 8 != 0 { 4 } else { p.file });
+            (p.slide, p.same) = (if x & 16 != 0 { 1.0 } else { p.slide }, true);
+        }
+        // It is.
+        3 => (p.kind, p.goes, p.pressed) = (3, 0, 1),
+        // A frame of no time, at an angle where the pod turns another way.
+        4 => (p.kind, p.goes, p.slide, p.angle, p.pod, p.same) = (0, 0, 1.0, [540.0, 900.0, 1440.0, 1800.0, 900.5][i % 5], true, true),
+        // It has just begun to turn.
+        5 => (p.goes, p.slide, p.angle, p.pod, p.same) = (0, 1.0, f32::from(x) / 85.0, true, true),
+        6 => {
+            (p.kind, p.goes, p.pressed) = (0, if x & 3 == 0 { 3 } else { 0 }, 1);
+            if x & 0x10 != 0 {
+                p.from = [1, 0x12][i >> 6 & 1];
+            }
+        }
+        7 if x & 2 != 0 => (p.goes, p.slide, p.pod, p.same) = (0, 1.0, true, true),
+        _ => {}
+    }
+    p
+}
+
+/// The odd cases, of the page's own words.
+fn put_odd(s: &mut State, p: &Pick, seed: u64) {
+    let Some((kind, x)) = p.odd else { return };
+    let of = |s: &State, k: u32| word(s, PILOTS + 8 * k);
+    let file = SAVED + 0x14 + RECORD * p.file.min(3);
+    match kind {
+        // A player that is negative: his record and buttons are before the others'; for an odd one, how many there are too.
+        0 => {
+            // (Not one whose record would be a saved player's.)
+            let who = 0x80 | x % 80;
+            let [record, buttons] = [RECORD, 4].map(|size| (size as i32 * i32::from(who as i8)) as u32);
+            let player = NAME.wrapping_add(record);
+            s.randomise_memory(seed ^ 0xADD6, player, RECORD);
+            for (off, v) in [(0, x >> 1 & 1), (4, x >> 2 & 1), (5, x >> 3), (7, if x & 0x30 == 0 { NOBODY } else { of(s, seed as u32 % p.many) as u8 })] {
+                wb(s, player + off, v);
+            }
+            (wb(s, WHO, who), wr(s, PRESSED.wrapping_add(buttons), p.pressed));
+            if x & 8 != 0 {
+                wb(s, MENU + 0x70, 0x80 | x >> 1);
+            }
+            if x % 4 == 2 {
+                wr(s, BEGINS, 1);
+            }
+            wb(s, MENU + 0x50, x.rotate_left(3));
+        }
+        // The first initial there or not, whatever the second; the row on its way to the next or not.
+        1 => {
+            // (Or what is where a file after the last or before the first would be.)
+            let at = if x % 3 == 0 { u32::MAX } else { p.file };
+            wb(s, MENU + 0x50, x);
+            wr(s, FILE, at);
+            let file = (SAVED + 0x14).wrapping_add(RECORD.wrapping_mul(at));
+            (wb(s, file, if x & 8 != 0 { 0 } else { b'K' }), wb(s, file + 1, if x & 16 != 0 { 0 } else { b'L' }));
+            (wr(s, FADE + 0x34, p.at[0]), wr(s, HELD + 4 * u32::from(p.who), if x & 0xC0 == 0xC0 { 0x3_0000 } else { 0 }));
+            // (A number that is neither 0 nor 1.)
+            if x & 0x20 != 0 {
+                wr(s, NUMBERS, u32::MAX);
+            }
+        }
+        3 => (wr(s, 0x800A_23BC, u32::from(x & 7 != 0)), wb(s, 0x800A_23C0, 1)).0,
+        4 => wf(s, TIME + 8, 0.0),
+        // One pilot or none at all while the row is elsewhere; initials past 0x7F; nobody's file; a row further in than it goes.
+        6 => {
+            (wr(s, FADE + 0x2C, u32::from(x >> 2 & 1)), wr(s, FADE + 0x30, p.at[1]));
+            wr(s, LAST, 9);
+            wb(s, NAME + 7, of(s, 0) as u8);
+            (wb(s, NAME + RECORD * u32::from(p.who) + 5, NOBODY), wr(s, BEGINS, u32::from(x & 0x10 != 0)));
+            for k in 0..3 {
+                wb(s, file + k, 0x80 | x.rotate_left(k));
+            }
+            // (The first of the pilots there are, or there would be.)
+            if x & 0x20 != 0 {
+                wb(s, file + 7, of(s, 0) as u8);
+            }
+            wf(s, FADE + 0xC, 1.1);
+        }
+        // The pod has no figure of its own; what is emptied for another pod isn't.
+        7 => {
+            let pod = word(s, SPINS);
+            if pod != 0 && x & 1 == 0 {
+                wr(s, pod + 0xEC, 0);
+            }
+            wr(s, 0x800A_21AC, 1);
+            for a in (0x800A_F4C0..0x800A_F970u32).step_by(4).chain([0x8009_A2A0]) {
+                wr(s, a, 0x8014_2000 + (a & 0xFF0));
+            }
+        }
+        // A file before the first.
+        8 => (wr(s, FILE, u32::MAX), wb(s, SAVED - RECORD + 0x1B, if x & 1 == 0 { NOBODY } else { x % 23 })).0,
+        _ => {}
+    }
 }
 
 /// The page 9 as it was, a pod with its parts there.
@@ -958,6 +1043,7 @@ fn put_pick(c: &Choice, p: &Pick, on: bool) -> State {
         wb(&mut s, MENU + off, v);
     }
     wr(&mut s, PRESSED + 4 * u32::from(p.who), p.pressed);
+    put_odd(&mut s, p, seed);
     // What the numbers show.
     for k in 0..28 {
         wf(&mut s, 0x8011_9838 + 4 * k, f32::from(seed.rotate_left(3 * k) as u16) / 65536.0);
@@ -977,7 +1063,7 @@ proptest! {
         let _d = doubles(c.seed);
         let s = put_pick(&c, &p, on);
         let after = run("func_8001ADD4", misc::func_8001ADD4, &s)?;
-        if half(&s, WAY) != 0 || c.begins {
+        if half(&s, WAY) != 0 || c.begins || matches!(p.odd, Some((0 | 6 | 7 | 8, _))) {
             return Ok(());
         }
         // The pilot shown.
@@ -1028,7 +1114,7 @@ proptest! {
                 prop_assert!(p.from != 3 || word(&after, PAGE_NEXT) == 3);
             }
             if p.pressed & 0xB == 8 {
-                prop_assert_eq!(word(&after, NUMBERS), u32::from(!p.numbers));
+                prop_assert_eq!(word(&after, NUMBERS), u32::from(word(&s, NUMBERS) == 0));
             }
         }
         if p.goes == 1 && p.kind == 1 && p.slide != 0.0 {

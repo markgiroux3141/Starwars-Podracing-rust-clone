@@ -1905,6 +1905,13 @@ proptest! {
             wh(&mut s, MENU + 0x8A + 8 + 2 * k, (c.seed.rotate_left(3 * k) as u16) % 20000);
         }
         (wb(&mut s, MENU + 0x8E, 1 + (c.seed >> 12) as u8 % 5), wb(&mut s, MENU + 0x8F, 1 + (c.seed >> 15) as u8 % 3), wb(&mut s, MENU + 0x90, 1 + (c.seed >> 17) as u8 % 3));
+        // (The number at `+0x68`, one more or less than there are now and then.)
+        match c.seed >> 44 & 15 {
+            0 => wr(&mut s, MENU + 0x68, (-2i32) as u32),
+            1 => wr(&mut s, MENU + 0x68, 0x15),
+            2 => wr(&mut s, MENU + 0x68, 0x14),
+            _ => {}
+        }
         if !whole {
             wr(&mut s, TRACKS + 12 * u32::from(c.track) + 4 * (c.seed as u32 & 1), u32::MAX);
         }
@@ -2156,7 +2163,7 @@ fn sale() -> BoxedStrategy<Sale> {
         (prop_oneof![4 => Just(7u32), 2 => 1u32..25], any::<u32>(), prop::bool::weighted(0.8), any::<bool>(), 0u16..2, prop_oneof![5 => Just(0u16), 1 => Just(1u16), 1 => Just(0xFFFFu16)]),
         (prop_oneof![2 => Just(20.0f32), 2 => Just(-300.0f32), 1 => -300.0f32..20.0], prop_oneof![6 => Just(None), 1 => any::<bool>().prop_map(Some)], prop_oneof![3 => Just(0u16), 2 => Just(5u16), 1 => 0u16..6]),
         (prop_oneof![1 => 0u32..1000, 1 => 990u32..1010, 3 => 1000u32..100_000], 0u8..5, prop_oneof![1 => Just(None), 4 => (0u32..5).prop_map(Some)], any::<bool>(), 0u32..4),
-        (prop::bool::weighted(0.3), prop::bool::weighted(0.2), prop::bool::weighted(0.2), [prop_oneof![1 => Just(0.0f32), 2 => 0.0f32..1.5], prop_oneof![1 => Just(0.0f32), 2 => -1.0f32..1.0]]),
+        (prop::bool::weighted(0.3), prop::bool::weighted(0.2), prop::bool::weighted(0.2), (prop_oneof![1 => Just(0.0f32), 2 => 0.0f32..1.5, 1 => Just(1.5f32)], prop_oneof![1 => Just(0.0f32), 2 => -1.0f32..1.0, 1 => prop::sample::select(vec![1.0f32, -1.0])]).prop_map(|(up, side)| [up, side])),
     )
         .prop_map(|((many, at, known, asks, choice, slides), (slide, next, way), (money, droids, left, droid_asks, from), (near, moves, back, speeds))| Sale {
             many, at: at % many, known, asks, choice, slides, slide, next, way, money, droids, left: left.unwrap_or(4 - u32::from(droids)), droid_asks, from, near, moves, back, speeds,

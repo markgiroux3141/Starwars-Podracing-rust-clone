@@ -19,6 +19,7 @@
 pub mod hw;
 pub mod mq;
 pub mod rom;
+pub mod snapshot;
 pub mod world;
 
 use game::recomp::{RecompContext, RecompFn};
@@ -98,6 +99,25 @@ impl State {
         s
     }
 
+    /// The memory and context a running function was given, from inside the run (`oracle::entries`); `like` is a state
+    /// most of whose memory is the same, which makes the copies cheap.
+    ///
+    /// # Safety
+    /// `rdram` is a whole [`Rdram`]'s pointer and nothing writes there meanwhile.
+    pub unsafe fn copied(like: &Self, rdram: *const u8, ctx: &RecompContext) -> Self {
+        const PAGE: usize = 1024;
+        // SAFETY: the caller's.
+        let now = unsafe { std::slice::from_raw_parts(rdram.cast::<u32>(), n64mem::RDRAM_SIZE / 4) };
+        let mut s = Self { rdram: like.rdram.clone(), ctx: Box::new(*ctx), calls: Vec::new() };
+        let changed: Vec<usize> = s.rdram.as_words().chunks(PAGE).zip(now.chunks(PAGE)).enumerate().filter(|(_, (a, b))| a != b).map(|(k, _)| k * PAGE).collect();
+        let words = s.rdram.as_words_mut();
+        for at in changed {
+            words[at..at + PAGE].copy_from_slice(&now[at..at + PAGE]);
+        }
+        s.ctx.fix_f_odd();
+        s
+    }
+
     /// The first address whose word isn't the other's, those within `but` left out. (Page by page: a
     /// test's own loop over all 2M words takes a quarter of a second.)
     pub fn first_difference(&self, other: &Self, but: std::ops::Range<u32>) -> Option<u32> {
@@ -138,12 +158,32 @@ impl State {
     /// Run a recompiled-function-shaped entry point on this state, recording
     /// its calls to test doubles in [`State::calls`].
     pub fn run(&mut self, f: RecompFn) {
+        say_who_aborts();
         self.ctx.fix_f_odd();
         doubles::start_trace();
         // SAFETY: rdram is a full-size N64Recomp buffer and ctx is exclusive.
         unsafe { f(self.rdram.as_mut_ptr(), &mut *self.ctx) }
         self.calls = doubles::take_trace();
     }
+}
+
+/// A NaN in the generated C ends the process by `abort`, and the harness has not said then which of the tests
+/// running side by side it was: have the thread's name (the test's) and the calls printed first.
+fn say_who_aborts() {
+    const SIGABRT: i32 = if cfg!(windows) { 22 } else { 6 };
+    extern "C" {
+        fn signal(signal: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    extern "C" fn aborted(_: i32) {
+        let thread = std::thread::current();
+        eprintln!("aborted in {}:\n{}", thread.name().unwrap_or("?"), std::backtrace::Backtrace::force_capture());
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: the C library's own `signal`; the process ends after the handler, so what that does needn't be more than
+    // work here (the abort comes from an `assert`, not from inside the allocator).
+    ONCE.call_once(|| unsafe {
+        signal(SIGABRT, aborted);
+    });
 }
 
 /// One observable difference between the C and Rust runs.

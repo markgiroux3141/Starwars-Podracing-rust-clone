@@ -11,6 +11,8 @@ n64mem.workspace = true
 game.workspace = true
 oracle.workspace = true
 assets.workspace = true
+# (The snapshots are zips.)
+flate2.workspace = true
 
 [features]
 # Run the difftests against the translate crate's drafts instead of the ports

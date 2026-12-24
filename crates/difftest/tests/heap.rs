@@ -165,7 +165,10 @@ fn levels_outside_the_array() {
     // them (func_8002FA00 checks < 9), but the functions just index.
     for level in [-3, 10, 11, 0x40] {
         let mut s = setup(7, level, &[0x8014_D7E0, 0x8016_0000], 0x8040_0000, 0x8040_0000);
-        s.rdram.mem().write_u32(TEX_CACHE, 0);
+        // (The check goes on to the first 0: past the slots it writes at 10 and 11.)
+        for k in 0..4 {
+            s.rdram.mem().write_u32(TEX_CACHE + 4 * k, 0);
+        }
         run("func_8002FAFC", heap::func_8002FAFC, &s);
         run("func_8002FC58", heap::func_8002FC58, &s);
         run("func_8002FAC4", heap::func_8002FAC4, &s);

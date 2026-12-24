@@ -34,7 +34,7 @@ fn c(name: &str) -> RecompFn {
 }
 
 fn refuse(what: &str) -> ! {
-    eprintln!("message-queue double: {what} (another thread would have to run: refused)");
+    eprintln!("message-queue double, in {}: {what} (another thread would have to run: refused)\n{}", std::thread::current().name().unwrap_or("?"), std::backtrace::Backtrace::force_capture());
     std::process::abort();
 }
 

@@ -97,6 +97,7 @@ name = "difftest"
 version = "0.1.0"
 dependencies = [
  "assets",
+ "flate2",
  "game",
  "n64mem",
  "oracle",

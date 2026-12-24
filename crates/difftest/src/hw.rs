@@ -213,6 +213,18 @@ impl Devices {
         self.writes.push((a, v as u32));
     }
 
+    /// Each transfer from the PIF brings a controller's buttons and stick (two bytes, across, up) on the first channel, and
+    /// that there is none on the others: as the answer to `osContStartReadData`, whatever was asked.
+    pub fn pad_says(&mut self, [high, low, across, up]: [u8; 4]) {
+        let mut answer = [0; 64];
+        answer[..8].copy_from_slice(&[0xFF, 1, 4, 1, high, low, across, up]);
+        for channel in answer[8..32].chunks_mut(8) {
+            channel.copy_from_slice(&[0xFF, 1, 0x84, 1, 0xFF, 0xFF, 0xFF, 0xFF]);
+        }
+        answer[32] = 0xFE;
+        self.answers = vec![answer];
+    }
+
     /// The PIF has this pack: see [`Pack`].
     pub fn has_pack(&mut self, pack: Pack) {
         self.first_pack = Some(pack);

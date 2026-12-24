@@ -142,6 +142,8 @@ struct World {
     /// The clock, and how far it goes on with each look.
     count: u32,
     step: u32,
+    /// How often the counter has gone round.
+    round: u32,
     time: i32,
     next: Option<i32>,
     task_flags: [u32; 2],
@@ -180,7 +182,7 @@ fn world() -> BoxedStrategy<World> {
         (any::<bool>(), any::<bool>(), prop::bool::weighted(0.1)),
     )
         .prop_map(|((seed, flags, messages, says), (status, ai_status, ai_length), (count, step, time, next), (task_flags, turn, list), (wants, least, most, client), (pads, pads_read, paused))| {
-            let mut w = World { seed, flags, messages, says, status, ai_status, ai_length, count, step, time, next, task_flags: task_flags.map(|f| f & !4), turn, list, wants, least, most, client, pads, pads_read, paused };
+            let mut w = World { seed, flags, messages, says, status, ai_status, ai_length, count, step, round: 0, time, next, task_flags: task_flags.map(|f| f & !4), turn, list, wants, least, most, client, pads, pads_read, paused };
             // (There is one list; the words after it are the buffers', so a second one, 1, is
             // the first buffer's record, which can't be used any more: func_800073A4's test.)
             w.list = 0;
@@ -192,8 +194,8 @@ fn world() -> BoxedStrategy<World> {
 }
 
 /// The clock's units of 64/3000 counts.
-fn units(count: u32) -> u64 {
-    u64::from(count) * 64 / 3000
+fn units(w: &World) -> u64 {
+    (u64::from(w.round) << 32 | u64::from(w.count)) * 64 / 3000
 }
 
 fn put(w: &World) -> State {
@@ -201,6 +203,7 @@ fn put(w: &World) -> State {
     for (a, &on) in FLAGS.into_iter().zip(&w.flags) {
         wr(&mut s, a, u32::from(on));
     }
+    wr(&mut s, STARTED, (w.seed >> 3) as u32 & 1);
     put_queue(&mut s, RSP_QUEUE, RSP_OF, &w.messages, 0x8030_0000);
     put_queue(&mut s, PAD_QUEUE, PAD_OF, &[7; 60], 0x8030_1000);
     put_queue(&mut s, ACCESS, 1, &[0], 0x8014_C3B0);
@@ -245,10 +248,10 @@ fn put(w: &World) -> State {
     }
     wd(&mut s, FRAME_TIME, 1.0 / 60.0);
     // The clock.
-    let now = units(w.count) as i64;
+    let now = units(w) as i64;
     s.rdram.mem().write_u64(TIME, (now + i64::from(w.time)).max(0) as u64);
     s.rdram.mem().write_u64(NEXT, w.next.map_or(0, |d| (now + i64::from(d)).max(1) as u64));
-    (wr(&mut s, 0x800A_675C, 0), wr(&mut s, 0x800A_6760, w.count));
+    (wr(&mut s, 0x800A_675C, w.round), wr(&mut s, 0x800A_6760, w.count));
     // The controllers.
     wb(&mut s, 0x800A_26D0, w.seed as u8 & 0xFE | u8::from(w.pads));
     wr(&mut s, PADS_READ, u32::from(w.pads_read));
@@ -458,10 +461,15 @@ proptest! {
     }
 
     #[test]
-    fn func_8002E124(w in world()) {
+    fn func_8002E124(w in world(), long in prop_oneof![2 => Just(None), 1 => (1u32..100_000, 0u32..0x4000_0000).prop_map(Some), 2 => (prop::sample::select(vec![(93u32, 0xC000_0000u32), (375, 0)]), -1_500_000i32..1_500_000).prop_map(|((round, count), by)| Some((round, count.saturating_add_signed(by))))]) {
+        let mut w = w;
+        // (The game has run for hours; or its time is about to need, or has just needed, another high word: 0xC000_0000 counts after 93 rounds are 2 * 2^32 units.)
+        if let Some((round, count)) = long {
+            (w.round, w.count) = (round, count);
+        }
         let s = put(&w);
         let (after, written) = run("func_8002E124", misc::func_8002E124, &w, &s)?;
-        let (now, was, next) = (units(w.count), double(&s, TIME), double(&s, NEXT));
+        let (now, was, next) = (units(&w), double(&s, TIME), double(&s, NEXT));
         prop_assert_eq!(double(&after, 0x800A_26A8), was);
         let now = now.max(was);
         prop_assert_eq!(double(&after, TIME), now);
@@ -601,7 +609,7 @@ proptest! {
             wr(&mut s, cursors - 4 + 4 * k, x);
         }
         wr(&mut s, game::heap::LEVEL, level);
-        wr(&mut s, 0x800A_68A0, u32::from(waited));
+        (wr(&mut s, 0x800A_68A0, u32::from(waited)), wr(&mut s, 0x800A_2864, w.seed as u32));
         s.ctx.gpr[A0] = sext(to);
         let (after, _) = run("func_8002FA00", misc::func_8002FA00, &w, &s)?;
         let from = ends[to as usize];
@@ -1185,7 +1193,7 @@ proptest! {
 
     /// The picture's size, by number or again.
     #[test]
-    fn func_80039EC0(w in world(), (mode, was) in (prop_oneof![5 => 0i32..16, 1 => -5i32..0, 1 => Just(-1i32)], 0u32..16), television in prop_oneof![1 => Just(0u32), 3 => Just(1u32), 2 => Just(2u32)], size in prop::sample::select(SIZES.to_vec()), settings: u32, (of, held) in prop_oneof![Just((1u32, 4u32)), Just((2, 4)), Just((8, 2)), Just((8, 8)), Just((8, 5))], hang: bool, features in prop::option::of(any::<u32>())) {
+    fn func_80039EC0(w in world(), (mode, was) in (prop_oneof![5 => 0i32..16, 2 => Just(0i32), 1 => -5i32..0, 1 => Just(-1i32)], 0u32..16), television in prop_oneof![1 => Just(0u32), 3 => Just(1u32), 2 => Just(2u32)], size in prop::sample::select(SIZES.to_vec()), settings: u32, (of, held) in prop_oneof![Just((1u32, 4u32)), Just((2, 4)), Just((8, 2)), Just((8, 8)), Just((8, 5))], hang: bool, features in prop::option::of(any::<u32>())) {
         let mut s = put(&w);
         s.randomise_memory(w.seed ^ 0x9EC0, SCREEN, 0xC0);
         // (Which of libultra's modes: one there is.)
@@ -1343,7 +1351,7 @@ proptest! {
         if jumped != 0 {
             let (now, length) = (seconds(&s, (w.count + w.step).into()), f64::from_bits(double(&s, 0x800A_DC90)));
             prop_assert_eq!(times, [length, now, now]);
-            prop_assert_eq!([TIME, TIME + 8, NEXT].map(|a| double(&after, a)), [units(w.count); 3]);
+            prop_assert_eq!([TIME, TIME + 8, NEXT].map(|a| double(&after, a)), [units(&w); 3]);
         } else if given > 0.0 {
             prop_assert_eq!(times, [given, here - ago, here - ago + given]);
         } else {
