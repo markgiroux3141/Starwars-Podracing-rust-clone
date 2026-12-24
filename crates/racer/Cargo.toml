@@ -1,13 +1,15 @@
 [package]
 name = "racer"
 version = "0.1.0"
-description = "The game as a program of its own: the ports on the runtime, from baserom.z64, without any recompiled C"
+description = "The game as a program of its own: the ports on the runtime, without any recompiled C; its data from a folder made of the user's ROM"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
 n64mem.workspace = true
+assets.workspace = true
+racer-rom.workspace = true
 game.workspace = true
 runtime.workspace = true
 gfx.workspace = true

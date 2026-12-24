@@ -204,6 +204,11 @@ impl Rdp {
         (self.state.to.at, self.state.to.width)
     }
 
+    /// Its own two bits for each halfword of RDRAM: the rest of how much is covered, for the screen ([`crate::vi`]).
+    pub fn hidden(&self) -> &[u8] {
+        &self.hidden
+    }
+
     /// Draws all of it. The lines are shared out among the workers; each goes through all commands. The result doesn't
     /// depend on how many there are.
     pub fn draw(&mut self, words: &mut [u32], commands: &[Command]) {

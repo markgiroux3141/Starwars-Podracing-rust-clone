@@ -2,15 +2,17 @@
 //! console's, the cartridge's EEPROM in a file. No sound yet.
 //!
 //! Keys: the arrows are the stick, X is A, C is B, Z is Z, Return is Start, A and S are L and R, I J K L the yellow
-//! buttons, T F G H the cross, F11 the whole screen, Escape ends.
+//! buttons, T F G H the cross, F10 the picture as
+//! the console shows it or its bare pixels, F11 the whole screen, Escape ends.
 
 use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use gfx::vi::Look;
 use gilrs::{Axis, Button, Gilrs};
 use runtime::Pad;
 use runtime::Machine;
@@ -91,6 +93,8 @@ struct Game {
     pads: Option<Gilrs>,
     held: HashSet<KeyCode>,
     next: Instant,
+    painter: Arc<Mutex<gfx::Painter>>,
+    look: Look,
     shown: Option<gfx::vi::Picture>,
     /// Pictures run and the game's own drawn, since when: for the title.
     count: (u32, u64, Instant),
@@ -98,16 +102,11 @@ struct Game {
 
 /// Runs until the window is closed.
 pub fn run(machine: Arc<Machine>, save: PathBuf) -> ! {
-    let mut painter = gfx::Painter::default();
-    let saved = machine.look(|_, d| {
-        d.painter = Some(Box::new(move |words, list| {
-            painter.draw(words, list);
-        }));
-        d.pif.eeprom.clone()
-    });
+    let painter = crate::drawn(&machine);
+    let saved = machine.look(|_, d| d.pif.eeprom.clone());
     let pads = Gilrs::new().map_err(|e| eprintln!("no controllers: {e}")).ok();
     let now = Instant::now();
-    let mut game = Game { machine, save, saved, window: None, pads, held: HashSet::new(), next: now, shown: None, count: (0, 0, now) };
+    let mut game = Game { machine, save, saved, window: None, pads, held: HashSet::new(), next: now, painter, look: Look::Console, shown: None, count: (0, 0, now) };
     let events = EventLoop::new().expect("a window system");
     events.run_app(&mut game).expect("the window's events");
     game.keep();
@@ -168,7 +167,9 @@ impl Game {
         let pad = self.pad();
         self.machine.look(|_, d| d.pif.pads[0] = Some(pad));
         self.machine.run(1)?;
-        let (shown, drawn) = self.machine.look(|r, d| (gfx::vi::picture(r.as_words(), &d.vi), d.tasks.drawings));
+        let (painter, look) = (self.painter.lock().unwrap(), self.look);
+        let (shown, drawn) = self.machine.look(|r, d| (gfx::vi::picture(r.as_words(), painter.rdp.hidden(), &d.vi, look), d.tasks.drawings));
+        drop(painter);
         self.shown = shown;
         self.count.0 += 1;
         let since = self.count.2.elapsed();
@@ -197,13 +198,7 @@ impl Game {
             let (w, h) = (size.width as usize, size.height as usize);
             let (across, down) = if w * 3 > h * 4 { (h * 4 / 3, h) } else { (w, w * 3 / 4) };
             let (left, top) = ((w - across) / 2, (h - down) / 2);
-            let columns: Vec<usize> = (0..across).map(|x| x * p.width / across.max(1) * 3).collect();
-            for y in 0..down {
-                let row = &p.rgb[y * p.height / down * p.width * 3..][..p.width * 3];
-                for (to, &k) in to[(top + y) * w + left..][..across].iter_mut().zip(&columns) {
-                    *to = u32::from(row[k]) << 16 | u32::from(row[k + 1]) << 8 | u32::from(row[k + 2]);
-                }
-            }
+            p.scaled(across, down, self.look == Look::Console, &mut to[top * w + left..], w);
         }
         window.pre_present_notify();
         if let Err(e) = to.present() {
@@ -234,6 +229,7 @@ impl ApplicationHandler for Game {
                 let PhysicalKey::Code(k) = event.physical_key else { return };
                 match (k, event.state) {
                     (KeyCode::Escape, ElementState::Pressed) => events.exit(),
+                    (KeyCode::F10, ElementState::Pressed) if !event.repeat => self.look = if self.look == Look::Raw { Look::Console } else { Look::Raw },
                     (KeyCode::F11, ElementState::Pressed) if !event.repeat => {
                         if let Some((w, _)) = &self.window {
                             w.set_fullscreen(if w.fullscreen().is_none() { Some(Fullscreen::Borderless(None)) } else { None });

@@ -94,6 +94,8 @@ pub struct Devices {
     /// What a drawing that gave way still needs.
     left: u64,
     pub tasks: Tasks,
+    /// The transfers from the cartridge (where, how many bytes), if somebody wants them.
+    pub cartridge_reads: Option<Vec<(u32, u32)>>,
     ai: [u32; 6],
     /// The buffers that play: until when, how long, how many bytes.
     playing: Vec<(u64, u64, u32)>,
@@ -133,6 +135,7 @@ impl Devices {
             drawing: false,
             left: 0,
             tasks: Tasks::default(),
+            cartridge_reads: None,
             ai: [0; 6],
             playing: vec![],
             pi,
@@ -207,6 +210,9 @@ impl Devices {
             Event::Cartridge => {
                 let t = self.pi_transfer.take().expect("a transfer is on");
                 if t.to_ram {
+                    if let Some(all) = &mut self.cartridge_reads {
+                        all.push((t.other.wrapping_sub(0x1000_0000), t.bytes));
+                    }
                     for k in 0..t.bytes {
                         m.write_u8(0x8000_0000 | t.ram.wrapping_add(k), self.rom_byte(t.other.wrapping_add(k)));
                     }

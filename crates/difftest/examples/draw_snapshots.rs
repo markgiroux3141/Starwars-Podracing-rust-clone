@@ -34,7 +34,7 @@ fn main() {
         (vi[0], vi[1], vi[2], vi[9], vi[10], vi[12], vi[13]) = (m.read_u32(shown + 0xC), at + word(10), word(2), word(7), word(12), word(8), word(11));
         let sum = s.rdram.as_words().iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &w| (h ^ u64::from(w)).wrapping_mul(0x100_0000_01B3));
         println!("{name}: {counts:?}, memory {sum:016x}, {:.1} ms", times[times.len() / 2].as_secs_f64() * 1e3);
-        if let Some(p) = gfx::vi::picture(s.rdram.as_words(), &vi) {
+        if let Some(p) = gfx::vi::picture(s.rdram.as_words(), painter.rdp.hidden(), &vi, gfx::vi::Look::Console) {
             std::fs::write(format!("{dir}/{name}.png"), gfx::png::encode(p.width, p.height, &p.rgb)).expect("write");
         }
     }
