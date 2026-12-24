@@ -982,7 +982,8 @@ proptest! {
     #[test]
     fn func_8004CA50(seed: u64, cursor in heap(), c in figures(), e in scene()) {
         let _rom = install_rom_doubles();
-        let s = put_scene(seed, cursor, &c, &e);
+        let mut s = put_scene(seed, cursor, &c, &e);
+        wh(&mut s, WAY, seed as u16);
         scene_check(&s, &c, &e)?;
     }
 }
@@ -1797,6 +1798,7 @@ proptest! {
                 wr(&mut s, TRACKS + 12 * k + 4 * (c.seed as u32 >> k & 1), u32::MAX);
             }
         }
+        wr(&mut s, FADE + 0x30, c.seed as u32);
         let after = run("func_80024954", misc::func_80024954, &s)?;
         let may = c.begins || !ends;
         let page = match c.pressed[0] & 3 {
@@ -2077,8 +2079,8 @@ proptest! {
                     wr(&mut s, POD_LIST + off, 0);
                 }
             }
-            // (Which part it is: kept from when the page began.)
-            wr(&mut s, 0x800A_2190 + off - 4, if there { off / 4 } else { 5 });
+            // (Which part it is: kept from when the page began, anything before.)
+            wr(&mut s, 0x800A_2190 + off - 4, if begins { c.seed.rotate_left(off) as u32 % 7 } else if there { off / 4 } else { 5 });
         }
         wb(&mut s, MENU + 0x60, u8::from(!first));
         wb(&mut s, PLAYERS, droids);
@@ -2321,6 +2323,17 @@ proptest! {
         if x.known {
             let at = u32::from(byte(&s, VIEW_PARTS + 3 * view));
             wr(&mut s, PART_AT, at);
+        }
+        if c.begins {
+            wh(&mut s, WAY, c.seed as u16);
+            if c.seed >> 35 & 1 != 0 {
+                // The camera is where the view has it already.
+                let at = 0x800A_4C00 + 0x20 * view;
+                for (to, from) in [(0x8011_8E50, at + 0xC), (0x8011_8ED0, at + 0xC), (0x8011_8E10, at)] {
+                    let there = v3(&s, from);
+                    put3(&mut s, to, there);
+                }
+            }
         }
         let after = run("func_80024070", misc::func_80024070, &s)?;
         let page = page_now(&after);

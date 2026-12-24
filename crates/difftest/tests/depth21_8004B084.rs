@@ -700,6 +700,7 @@ proptest! {
         s.randomise_memory(seed ^ 0xEF08, TRACK, 0x200);
         s.randomise_memory(seed ^ 0xEF09, 0x800D_6960, 0x24);
         s.randomise_memory(seed ^ 0xEF0A, SP_AT - 0x600, 0x600);
+        s.randomise_memory(seed ^ 0xEF0B, 0x8011_AC60, 0x100);
         put_pools(&mut s, seed, &[(0x546F_7373, 0, size), (0x536D_6F6B, 0, size), (TRIG, 0, size)]);
         // (A pool without a callback gives no element, and without a trigger's the C crashes: func_8005F31C,
         // a verified callback, counts in `[elem + 0x14]`.)
