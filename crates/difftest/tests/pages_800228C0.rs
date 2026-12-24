@@ -739,6 +739,8 @@ enum Aim {
     SameTime(u8),
     SameLap(u8),
     BothLaps,
+    /// Alone, and with a record: at once to the page of the initials.
+    Leaves,
 }
 
 /// The first lap, or a shorter one after it (up to one that isn't above 0).
@@ -763,14 +765,15 @@ fn results() -> BoxedStrategy<Results> {
         (places, first, races, prop::collection::vec(prop_oneof![3 => 0u32..23, 1 => 0u32..3], 12), [prop_oneof![3 => 100.0f32..350.0, 1 => Just(MOST)], prop_oneof![3 => 20.0f32..110.0, 1 => Just(MOST)]]),
         (prop_oneof![3 => Just(0u16), 4 => 0u16..16, 1 => any::<u16>()], prop::array::uniform2(prop_oneof![1 => Just(0u8), 2 => Just(1u8)]), 0u8..4, prop_oneof![2 => 0u8..7, 1 => Just(6u8)], prop::bool::weighted(0.05)),
         ((kept(), kept(), kept(), last), prop::array::uniform4(open()), prop::collection::vec(prop_oneof![4 => 0i16..5000, 1 => any::<i16>()], 16), any::<i32>(), prop_oneof![1 => Just(0u8), 1 => 7u8..20], any::<u32>()),
-        (prop_oneof![2 => Just(0.0f32), 3 => -210.0f32..0.0, 1 => 0.0f32..50.0, 1 => (0u8..12).prop_map(|k| -31.9375 - 30.0 * f32::from(k))], prop_oneof![1 => Just(0.0f32), 1 => -1.0f32..0.0, 2 => 0.0f32..0.05, 1 => 0.05f32..2.0, 1 => Just(TURN)], prop_oneof![1 => Just(0i32), 1 => Just(1i32), 1 => 1i32..9000, 1 => any::<i32>()], [(1i8..13).boxed(), prop_oneof![1 => Just(-1i8), 1 => 1i8..13].boxed()], any::<u32>()),
+        (prop_oneof![2 => Just(0.0f32), 3 => -210.0f32..0.0, 1 => 0.0f32..50.0, 1 => (0u8..12).prop_map(|k| -31.8125 - 30.0 * f32::from(k))], prop_oneof![1 => Just(0.0f32), 1 => -1.0f32..0.0, 2 => 0.0f32..0.05, 1 => 0.05f32..2.0, 1 => Just(TURN)], prop_oneof![1 => Just(0i32), 1 => Just(1i32), 1 => 1i32..9000, 1 => any::<i32>()], [(1i8..13).boxed(), prop_oneof![1 => Just(-1i8), 1 => 1i8..13].boxed()], any::<u32>()),
         prop_oneof![
             8 => Just(Aim::Nothing),
             2 => prop::sample::select(vec![0u8, 1, 16, 24]).prop_map(Aim::Driver),
             2 => any::<bool>().prop_map(Aim::AllFirst),
             1 => (0u8..2).prop_map(Aim::SameTime),
             1 => (0u8..2).prop_map(Aim::SameLap),
-            1 => Just(Aim::BothLaps)
+            1 => Just(Aim::BothLaps),
+            1 => Just(Aim::Leaves)
         ],
     )
         .prop_map(|((racers, players, laps, cup), (mut places, first, mut times, drivers, mut records), (done, named, circuit, race, elsewhere), ((a, b, c, d), open, prizes, money, droids, owns), (moved, wait, won, place, bits), aim)| {
@@ -786,7 +789,12 @@ fn results() -> BoxedStrategy<Results> {
                         kept[usize::from(circuit)] &= !(3 << (2 * (race % if circuit == 3 { 4 } else { 7 })));
                         (done, elsewhere) = (done | 8, false);
                     } else {
-                        (done, elsewhere) = (done & !8, true);
+                        (done, elsewhere) = (done & !0xC, true);
+                        // (A time that is a record or not, now and then with no lap that counts.)
+                        records[0] = if bits >> 13 & 1 != 0 { MOST } else { records[0] };
+                        if bits >> 14 & 3 == 0 {
+                            times[0] = [0.5 * MOST, MOST, MOST, MOST, MOST, MOST];
+                        }
                     }
                 }
                 Aim::SameTime(k) | Aim::SameLap(k) => {
@@ -794,6 +802,11 @@ fn results() -> BoxedStrategy<Results> {
                     let t = times[usize::from(k)];
                     records = [MOST, 0.0];
                     if aim == Aim::SameTime(k) { records[0] = taken(t[0]) } else { records = [0.0, best(&t[1..4])] }
+                }
+                Aim::Leaves => {
+                    (racers, players, cup, named[0], done) = (1, 1, false, 0, done & !1);
+                    times[0] = [100.0, 30.0, 31.0, 32.0, 33.0, 34.0];
+                    records = [MOST; 2];
                 }
                 Aim::BothLaps => {
                     (players, laps, named, done) = (2, 3, [done as u8 & 1, 0], done & !3);

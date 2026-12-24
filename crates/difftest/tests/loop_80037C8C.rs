@@ -289,6 +289,7 @@ proptest! {
         wr(&mut s, CAMERA + 0x168, if none { 0 } else { at(0) });
         wr(&mut s, 0x800D_697C, settings);
         s.randomise_memory(c.seed ^ 0x87F8, 0x8011_2C50, 0x48);
+        wr(&mut s, 0x800A_3D28, c.seed as u32);
         (s.ctx.gpr[A0], s.ctx.gpr[A1]) = (sext(cell), sext(CAMERA));
         let _q = mq::install();
         let (_d, _) = hw::install_devices(&[(hw::SP_STATUS, vec![c.status])]);

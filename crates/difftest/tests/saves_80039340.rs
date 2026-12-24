@@ -326,7 +326,7 @@ proptest! {
 
     /// The profile goes to its place first, if it has one.
     #[test]
-    fn func_800399F0(c in save(), odd in prop::option::weighted(0.15, (any::<u8>(), any::<u8>()))) {
+    fn func_800399F0(c in save(), odd in prop::option::weighted(0.15, (prop_oneof![1 => any::<u8>(), 2 => Just(1u8)], any::<u8>()))) {
         let mut s = c.state();
         // (No place, or one that isn't there: wherever that is.)
         if let Some((has, place)) = odd {
