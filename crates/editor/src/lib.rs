@@ -1,0 +1,9 @@
+//! The track editor without its window: what a window shows and does is here as functions, so that it can be tested, and drawn into a
+//! file (`editor --png`). NOTES.md, "The track editor".
+
+pub mod describe;
+pub mod draw;
+pub mod game;
+pub mod ground;
+pub mod maths;
+pub mod scene;

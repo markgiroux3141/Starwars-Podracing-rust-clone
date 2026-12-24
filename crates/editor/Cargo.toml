@@ -1,0 +1,14 @@
+[package]
+name = "editor"
+version = "0.1.0"
+description = "The track editor: opens the game's tracks from the folders made of the user's ROM, shows and changes them, and starts a race on them"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+assets.workspace = true
+gfx.workspace = true
+racer = { path = "../racer" }
+serde_json = "1"
+eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow"] }

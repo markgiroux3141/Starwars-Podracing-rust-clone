@@ -1,0 +1,125 @@
+//! The game's data as the game itself gets it: a cartridge made of the folder `assets`, with the files of `custom` over it.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use assets::track::Track;
+use assets::{Blocks, Format, Spline};
+use serde_json::Value;
+
+/// A picture, four bytes a dot.
+pub struct Image {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+/// One of the game's 25 places for a track.
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub name: String,
+    pub model: usize,
+    pub spline: usize,
+    pub planet: u8,
+    pub course: u8,
+    /// There is a model or a path of one's own in `custom` for it.
+    pub own: bool,
+}
+
+pub const PLANETS: [&str; 8] = ["Tatooine", "Ando Prime", "Aquilaris", "Ord Ibanna", "Baroonda", "Mon Gazza", "Oovo IV", "Malastare"];
+
+type Pictures = Mutex<HashMap<(u32, u16, u16, u16), Option<Arc<Image>>>>;
+
+pub struct Game {
+    pub assets: PathBuf,
+    pub custom: PathBuf,
+    pub places: Vec<Place>,
+    cartridge: Vec<u8>,
+    pictures: Pictures,
+}
+
+type Outcome<T> = Result<T, String>;
+
+fn text(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+impl Game {
+    pub fn open(assets: &Path, custom: &Path) -> Outcome<Game> {
+        if !assets::folder::is_there(assets).map_err(text)? {
+            return Err(format!("The game's data isn't in {} yet. Start racer once with your own ROM: it makes the folder.", assets.display()));
+        }
+        let cartridge = assets::folder::cartridge(assets, custom.is_dir().then_some(custom)).map_err(text)?;
+        let mut game = Game { assets: assets.into(), custom: custom.into(), places: vec![], cartridge, pictures: Pictures::default() };
+        game.places = game.read_places()?;
+        Ok(game)
+    }
+
+    fn read_places(&self) -> Outcome<Vec<Place>> {
+        let file = [&self.custom, &self.assets].map(|d| d.join("tracks.json")).into_iter().find(|f| f.is_file()).ok_or("there is no tracks.json")?;
+        let list: Value = std::fs::read_to_string(&file).map_err(text).and_then(|t| serde_json::from_str(&t).map_err(text)).map_err(|e| format!("{}: {e}", file.display()))?;
+        let number = |v: &Value, name: &str| v[name].as_u64().ok_or_else(|| format!("{}: a track without \"{name}\"", file.display()));
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| {
+                let (model, spline) = (number(t, "model")? as usize, number(t, "spline")? as usize);
+                Ok(Place {
+                    name: t["name"].as_str().unwrap_or("?").trim_start_matches('~').to_string(),
+                    model,
+                    spline,
+                    planet: number(t, "planet")? as u8,
+                    course: number(t, "of_planet")? as u8,
+                    own: self.custom.join(model_name(model, "bin")).is_file() || self.custom.join(spline_name(spline)).is_file(),
+                })
+            })
+            .collect()
+    }
+
+    fn blocks(&self) -> Outcome<Blocks<'_>> {
+        Blocks::read(&self.cartridge).map_err(text)
+    }
+
+    /// The model and the race's path of the track in the place `n`.
+    pub fn track(&self, n: usize) -> Outcome<(Track, Spline)> {
+        let place = self.places.get(n).ok_or_else(|| format!("there is no track {n}"))?;
+        let b = self.blocks()?;
+        let m = b.model(place.model).map_err(text)?;
+        let track = Track::read(&m.data, m.mask).map_err(|e| format!("the model of {}: {e}", place.name))?;
+        Ok((track, b.spline(place.spline).map_err(text)?))
+    }
+
+    pub fn textures(&self) -> usize {
+        self.blocks().map_or(0, |b| b.textures.count)
+    }
+
+    /// The picture a texture of a model names, as large and in the form the model says.
+    pub fn picture(&self, t: &assets::track::Texture) -> Option<Arc<Image>> {
+        let key = (t.index, t.format, t.width, t.height);
+        if let Some(there) = self.pictures.lock().unwrap().get(&key) {
+            return there.clone();
+        }
+        let made = || {
+            let b = self.blocks().ok()?;
+            let format = Format::from_code(t.format)?;
+            let (width, height) = (t.width as usize, t.height as usize);
+            if t.index as usize >= b.textures.count || width == 0 || height == 0 {
+                return None;
+            }
+            let rgba = assets::decode(format, width, height, b.texture(t.index as usize)).ok()?;
+            Some(Arc::new(Image { width, height, rgba }))
+        };
+        let made = made();
+        self.pictures.lock().unwrap().insert(key, made.clone());
+        made
+    }
+}
+
+pub fn model_name(i: usize, kind: &str) -> String {
+    format!("models/{i:03}.{kind}")
+}
+
+pub fn spline_name(i: usize) -> String {
+    format!("splines/{i:02}.json")
+}
