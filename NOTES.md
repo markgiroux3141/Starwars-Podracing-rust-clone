@@ -570,6 +570,25 @@ If a family's boundary functions were satisfied, how many of the 363 would have 
 - Seen in the race's saves (**guess**): the pool `Test` has its 12 elements at `0x8024748C`, `0x1EE8` each, the racers; bit `0x20` of `+0x60` is the player's, `0x800000` the boost's; `+0x1A0` is the speed (546 with boost, 231 in the middle of the race, 0 on the grid and crashed).
 - RDRAM buffers have 64 KB of address space without memory before and after them (`n64mem::buffer`): a read outside RDRAM always faults. Before, it could read the neighbouring test state and pass or fail by chance (`heap.rs` did). `difftest` prints the test's name and the stack when generated C aborts.
 
+### The runtime: how the game runs by itself (design, session 17; crates `runtime` and `racer`)
+**The idea.** Everything of the game and of libultra that has code runs as it is, on its own records in RDRAM. The runtime only plays the parts that aren't code: the machine's devices, the interrupts, and the switch from one thread to another. So thread lists, message queues and timers are the original's own, and memory can be compared with the original's.
+- **Linking.** `game` calls everything by its C symbol. In the tests the oracle defines the symbols; in the program the crate `racer` does (its build.rs writes one `func_X` for each port). `runtime` defines none, so it links with either: with the oracle for the comparison of C and ports, with `racer` for the program.
+- **Functions on device registers** (`game::os`). They were step-by-step doubles in `difftest::hw` and `mq`, each checked against its C. They move to `game::os` as ports that read and write registers through two new hooks, `runtime::io_read`/`io_write`. In the tests the hooks lead to the words a test injects (the same doubles as before), in the runtime to its devices. One copy of the code, checked against the C by the same tests.
+- **Threads.** Each thread of the game gets a thread of the computer's (for its own stack), and only the one holding the baton runs. `__osDispatchThread` (`8008D284`, no C) is the only place it changes hands: it takes the first thread of the run queue in RDRAM as the original does, loads its registers from its record, and hands over. A thread that never ran starts at its record's PC. Nothing runs at the same time as anything else, so a run can be repeated exactly.
+- **Interrupts** come only at known points: when Status is written with interrupts allowed (every libultra call ends in `__osRestoreInt`), when the counter is read, and in the idle loop. Then `__osException` (`8008CB10`, no C; written from its disassembly) does what the original does: registers saved in the thread's record, the events' messages sent by the table at `0x80149D00`, a higher thread switched to.
+- **Time** is counted, not measured: every such point and every register access takes a fixed number of the counter's ticks, and the idle loop jumps to the next event. So the same start gives the same run. (A program with a window will tie it to the clock on the wall later.)
+- **Devices.** VI: an interrupt per picture (59.94 a second; PAL 50), the line from the time. PI: cartridge reads done after the time the bus takes, then its interrupt. SI: the PIF's 64 bytes with their commands: controllers, a 4 Kbit EEPROM, no controller pack. SP and DP: a task is taken and said to be done after a fixed time (a picture's by both, a sound's by the SP). AI: two buffers that play for as long as they are at the rate set.
+- **Start.** What the cartridge's start-up leaves: 1 MB of the ROM from `0x1000` at `0x80000400`, the words at `0x80000300` as the snapshots have them (NTSC, ROM at `0xB0000000`, 8 MB), the rest 0; then `func_80000400`.
+- **What a run is compared on:** the C and the ports, on this same runtime, all of RDRAM after every picture.
+
+**Which of the 53 are reached** (by calls and by pointers in the tables, from `80000400`, the four threads and the exception handler):
+
+| | |
+|---|---|
+| Ports (their C can be compared) | the boot `80000400` `80000450` `8002F550` `8002F750`; the ROM readers `80011CDC` `80011D60`; the queues `80087E80` `8008C7B0` `8008C930`; the managers `8008BC30` `800947F0`; `8008B580` with `80093C20` `80093C30` `80093C80` `80097950`; `800944E0` (the PI manager's, by pointer); the 20 on devices and caches of "Device registers" and "Hardware doubles" |
+| The runtime's own (no C) | `8008C550` count, `80097980` compare, `8008CB10` exceptions, `8008D284` dispatch, `80093CD0` instruction cache, `80093D50` TLB |
+| Not reached: refused with a message | `8008C560` `8008C57C` `8008D400` have no caller; `8008D450` only for addresses outside KSEG0/1; `800945C0` `800952A0` `80095820` `800979F0` `80097B80` belong to the 64DD or to `osEPiStartDma`, which the game doesn't use; `800827C0` (model_error) only on a damaged model |
+
 ## Upstream projects (checked 2026-09-28)
 
 | Project | Licence | State / how we use it |
