@@ -22,10 +22,11 @@ fn word(s: &State, a: u32) -> u32 {
     s.rdram.as_words()[((a - 0x8000_0000) / 4) as usize]
 }
 
-/// The data segment as the ROM has it, random registers.
+/// The data segment as the ROM has it, random registers and stack.
 fn state(seed: u64) -> State {
     let mut s = State::new();
     s.randomise_registers(seed);
+    s.randomise_memory(seed ^ 3, SP_AT - 0x400, 0x800);
     s.ctx.gpr[SP] = sext(SP_AT);
     s.ctx.status_reg = 0x2000_FF01;
     let rom = baserom();
@@ -118,6 +119,25 @@ fn pi_manager(r: &mut Rng, was: &[u64; 32], name: &str, m: &mut Mem, ctx: &mut R
     }
 }
 
+/// `osPiRawStartDma` looks until the PI is free. (The C's registers are plain memory in a test, so only the port can see
+/// one change; the loop's form is the C's.)
+#[test]
+fn raw_transfer_waits() {
+    for busy in 0..4u32 {
+        let mut s = state(u64::from(busy));
+        for (r, v) in (A0..).zip([0, 0x1000, 0x8010_0000, 0x100]) {
+            s.ctx.gpr[r] = v;
+        }
+        s.ctx.gpr[A2] = sext(0x8010_0000);
+        let words: Vec<u32> = (0..busy).map(|k| 1 + k).chain([0]).collect();
+        let (_d, model) = hw::install_device_ports(&[(os::PI_STATUS, words)], &[("func_800944E0", None)]);
+        s.run(symbol("func_800944E0"));
+        assert_eq!(s.ctx.gpr[V0], 0);
+        assert_eq!(model.borrow().writes.len(), 3, "{busy}");
+        assert_eq!(model.borrow().reads, vec![os::PI_STATUS; busy as usize + 1]);
+    }
+}
+
 /// Each port on device registers is a contract double of the tests, and has its C to be checked against if there is any.
 #[test]
 fn ports_on_registers_are_doubles() {
@@ -135,7 +155,9 @@ proptest! {
     /// The set-up, rounds of the loop, the reset button at any of its looks, the loop it ends in.
     #[test]
     fn func_8002F750(seed: u64, calls in 1usize..260) {
-        let r = compare_endless("func_8002F750", port_under_test("func_8002F750", boot::func_8002F750), &state(seed), seed, calls, &[], main_loop, &[]).map_err(TestCaseError::fail)?;
+        let mut s = state(seed);
+        s.randomise_memory(seed ^ 1, 0x800A_2830, 0x10);
+        let r = compare_endless("func_8002F750", port_under_test("func_8002F750", boot::func_8002F750), &s, seed, calls, &[], main_loop, &[]).map_err(TestCaseError::fail)?;
         prop_assert!(!r.returned);
         prop_assert_eq!(r.calls.len(), calls);
         let set_up = ["func_8002FCD8", "func_8002FDBC", "func_8002E8E8", "func_80018448", "func_8002FDBC", "func_800865E8", "func_8002E4B4", "func_80008610", "func_8002FDBC", "func_80031324", "func_8002FDBC"];
@@ -160,6 +182,7 @@ proptest! {
     fn func_800947F0(seed: u64, calls in 1usize..120) {
         let mut s = state(seed);
         s.ctx.gpr[A0] = sext(0x800A_7B80);
+        s.randomise_memory(seed ^ 1, 0x8030_2000, 0x1200);
         for (off, v) in [(8, 0x8014_B100), (0xC, 0x8014_B200), (0x10, 0x8014_B300), (0x14, 0x8009_44E0), (0x18, 0x8009_45C0)] {
             s.rdram.mem().write_u32(0x800A_7B80 + off, v);
         }
@@ -188,8 +211,14 @@ proptest! {
 
     /// The entry point: a VI register, memory cleared, on to `func_8002F4D0`.
     #[test]
-    fn func_80000450(seed: u64, whole: bool) {
-        let s = state(seed);
+    fn func_80000450(seed: u64, whole: bool, high: bool) {
+        let mut s = state(seed);
+        s.randomise_memory(seed ^ 1, 0x800A_E8B0, 0x1000);
+        s.randomise_memory(seed ^ 2, 0x803F_F000, 0x2000);
+        // (On the console the stack is in what is cleared, so what it keeps there is lost.)
+        if high {
+            s.ctx.gpr[SP] = sext(0x8040_0800);
+        }
         let (name, port): (&str, RecompFn) = if whole { ("recomp_entrypoint", boot::recomp_entrypoint) } else { ("func_80000450", boot::func_80000450) };
         // (From the entry point the next part is a call as any other, so it stops there.)
         let r = compare_endless(name, port, &s, seed, 100, &["func_80000450"], |_, _, _, _, _| {}, if whole { &[] } else { &[hw::VI_CONTROL + 0x24] }).map_err(TestCaseError::fail)?;
@@ -206,7 +235,7 @@ proptest! {
 
     /// `rom_read`, `rom_read_small`: the pieces asked for, the sound looked after between them.
     #[test]
-    fn rom_reads(seed: u64, small: bool, from: u32, to: u32, bytes in prop_oneof![4 => 0i32..0x6000, 1 => (0i32..12).prop_map(|k| k << 11), 1 => -5i32..5, 1 => Just(i32::MIN)]) {
+    fn rom_reads(seed: u64, small: bool, from: u32, to: u32, bytes in prop_oneof![4 => 0i32..0x6000, 2 => (0i32..12, -1i32..3).prop_map(|(k, d)| (k << 11) + d), 1 => -5i32..5, 1 => Just(i32::MIN)]) {
         let mut s = state(seed);
         (s.ctx.gpr[A0], s.ctx.gpr[A1], s.ctx.gpr[A2]) = (sext(from), sext(to), sext(bytes as u32));
         let (name, port, piece): (&str, RecompFn, &str) = if small { ("func_80011D60", os::func_80011D60, "func_80011BDC") } else { ("func_80011CDC", os::func_80011CDC, "func_80011B18") };
@@ -298,6 +327,8 @@ proptest! {
     #[test]
     fn func_8008B580(seed: u64, standard in 0u32..4, warm: bool, busy in 0u32..4, header in prop_oneof![Just(0x8037_1240u32), Just(0x0000_000F), any::<u32>()]) {
         let mut s = state(seed);
+        // (The clocks: other values than those that go there.)
+        s.randomise_memory(seed ^ 1, 0x800A_7B40, 0xC);
         let code = (0..4).map(|k| s.rdram.mem().read_u32(0x8008_CB00 + 4 * k)).collect::<Vec<_>>();
         for (off, v) in [(0x300, standard), (0x30C, u32::from(warm)), (0x31C, header), (0x320, busy)] {
             s.rdram.mem().write_u32(0x8000_0000 + off, v);
@@ -367,6 +398,7 @@ fn initialize(r: &mut Rng, was: &[u64; 32], name: &str, m: &mut Mem, ctx: &mut R
                 m.write_u32(was[A1] as u32, r.next_u32());
             }
         }
+        "func_80093C20" => ctx.gpr[V0] = seldom(r, 2),
         "func_80093890" => {
             let header = m.read_u32(0x8000_031C);
             m.write_u32(was[A1] as u32, header);
