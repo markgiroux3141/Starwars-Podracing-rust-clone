@@ -612,12 +612,29 @@ If a family's boundary functions were satisfied, how many of the 363 would have 
 - **The program:** `cargo run --release -p racer` opens a window (`--rom`, `--save`); with `--pictures N` it has none, as before, and `--png DIR` writes pictures. Keys: arrows, X = A, C = B, Z = Z, Return = Start, A/S = L/R, I J K L the yellow buttons, T F G H the cross, F11, Escape. Controllers by their usual layout, the USB N64 adapter by its button numbers (from the Perfect Dark project; not tried here yet). The EEPROM is in `save/racer.eep` (gitignored). `cargo run -p racer --example pads` lists controllers and what they send.
 - **Looking at the snapshots:** `cargo run --release -p difftest --example draw_snapshots dumps/pictures`. The pictures are the game's: only into `dumps/`.
 - **Checked by:** scenes worked out by hand (`gfx/tests/scenes.rs`); the snapshots drawn by one and by seven workers (`tests/pictures.rs`). **Not checked against a console or another renderer:** the pictures were only looked at.
-- **Not there:** the VI's smoothing of edges (so they are more jagged than on a television), noise as the chip makes it (ours is fixed to the pixel), positions in the microcode's own fixed point.
+- **The VI's smoothing** (`vi::Look::Console`): edges mixed with their neighbours by coverage, the dither's dots taken out, "divot", gamma, then stretched smoothly to the window. F10 shows the bare pixels instead. From the published description of the chip; looked at, not compared with a console.
+- **Not there:** noise as the chip makes it (ours is fixed to the pixel), positions in the microcode's own fixed point.
 
-### Without the ROM (asked for by the user, 2026-12-24; not started)
-The aim is the user's: a game that needs no ROM, in the end with tracks, vehicles and so on of its own. Two steps, which can be taken one after the other:
-1. **Taken out once** (as the Perfect Dark project does): the ROM is read one time into a folder, and the game loads from there, own files laid over the originals. What it needs of the ROM: the four asset blocks (`assets` reads all of them; textures, splines, sprites, models), the sounds, and the data segment `0x80098000..0x800AE8B0` (tables, constants, texts). The code itself isn't needed any more, but the start still copies it into RDRAM; whether something reads it there has to be seen. The way in is `rom_read` (`80011CDC`, `80011D60`) and the PI.
-2. **Nothing of the original:** every one of those replaced by our own, the data segment too. Only then is there something without the original's data in it.
+### Without the ROM (session 18; `assets::folder`, `picture`, `sound`)
+The user's aim: nothing of the original in the program or the repository. Somebody supplies a ROM, an automatic step takes everything out into a gitignored folder, the game runs from there; then tracks, vehicles and so on of one's own.
+- **What the game needs of the ROM is data only.** With the program (ROM `0x1000..0x98BF0`), the RSP's programs and their data and most of the header blanked, a run into a race (4400 pictures) has the same pictures and the same RDRAM, except where that code lay. Of the header the bus's speed (`+0`) and **the clock's rate (`+4`)** count: `osInitialize` makes the timers' rate of it (without: 46.9 instead of 45.6 MHz).
+- **`racer` makes the folder `assets/` itself** if it isn't there, from the ROM named or one lying in the working folder (5 s, 3900 files, 100 MB), and never reads the ROM again; a start takes 0.8 s. `cargo xtask extract` does the same. `manifest.json` says when the folder is finished: an interrupted one is made again. (Renaming a folder just written fails on Windows now and then: "Access is denied".)
+- **A cartridge is put together from the files at each start** (`folder::cartridge`), so the ported code and its addresses stay as they are. It is byte for byte the ROM's where anything is read, checked at the end of every extraction and by `assets/tests/folder.rs`.
+- **Files in `custom/` go before those of the same name in `assets/`.** Seen in a race: textures repainted as ordinary PNGs of twice the size.
+
+| Files | Form | One's own |
+|---|---|---|
+| `textures/`, `sprites/` | PNG with the original's numbers and palette (the PNG's kind is the format) | any PNG: brought to the original's size and number of colours; the smaller versions made from it |
+| `splines/` | JSON | any number of points |
+| `models/` | unpacked, as in memory, and a mask of which words are addresses | as such; **no editable form yet** |
+| `sounds/` (53 banks, 1159 samples) | WAV, with the VADPCM in a chunk of its own | **not yet**: needs an encoder |
+| `tracks.json` | name, model, spline, planet, champion of the 25 tracks | names no longer than the original's room |
+| `data.bin` | the rest of the data segment: pods' numbers, texts, tables | as such; to be split up as it is understood |
+
+- **The compressor is the original's**, a classic LZSS with a binary tree, down to a fault of it (QUIRK in `lzss.rs`: "none" is place 0 and gets removed from the tree like a string). All 92 packed models come out the same.
+- **The sound area** `0xAF4B0..0x102ABB0`: the main bank (bank `0xAF4B0`, samples `0xB8960`, both in the code), then by tables at `0x8009A3A8`/`A460` and `0x8009A4BC`/`A574` two of 23 banks (the racers'), and at `0x8009A5E0`/`A690` six more. No sequences: the music is samples. Every bank has one instrument, all books are 2 by 4. Played at 22050 Hz.
+- **Where a block's own files don't fit in its place**, its table stays and its parts go behind the cartridge's end: the game only wants them one behind the other. Tried with a longer spline: the race is the same.
+- **Not possible yet:** more textures, models or tracks than the original has (the game stops above 1700 textures); a main bank with another number of sounds.
 
 ## Upstream projects (checked 2026-09-28)
 
@@ -650,6 +667,9 @@ Findings from sp00nznet/racer we can use as facts (addresses, not code):
 - An unquoted heredoc (`<<EOF`) runs backticks in its body as command substitutions: a doc comment with `` `code` `` in it hung a command (session 9). Quote the delimiter or write a file.
 - Claude Code's Bash tool fails to parse a heredoc whose body has an odd number of `'` (a Rust lifetime or label, `'found`), even with `<<'EOF'`. Write the text to a scratch file and `cat` it instead (session 5).
 - Working-tree files may have CRLF endings (git converts on commit). Scripted multi-line replacements must match the file's endings. A mutant runner must insist each pattern is **unique** in the file: a replacement that lands in another function looks like a missed mutant, or like a caught one if it breaks the build (session 6).
+
+### Disk space (2026-12-24)
+The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one evening): some 240 test programs with debug information and the compiler's caches, and cargo never deletes the ones of earlier builds. Since then the dev profile has `debug = 0` and `incremental = false`, and `tools/run_tests.py` doesn't start with less than 30 GB free and deletes programs no run uses any more. `target/debug` can be deleted at any time.
 
 ## Session log
 
@@ -1145,3 +1165,24 @@ Findings from sp00nznet/racer we can use as facts (addresses, not code):
 1. **A race driven by the user**, to hear what is wrong; then **the sound**: the sound tasks are in memory as the display lists were, they need their mixer (the audio microcode's commands), and a device.
 2. The frame rate: with the fixed estimates the game draws 30 a second; more is possible now, but it changes the length of a step.
 3. "Without the ROM", step 1: the folder in place of the ROM.
+
+### 2026-12-24 — Session 18, second part
+
+**Done**
+- **A race driven by the user:** "pretty flawless".
+- **The VI's smoothing**, F10 to see without.
+- **The ROM is needed once** (Facts: "Without the ROM"): `racer` takes everything out into `assets/`, makes its cartridge of that, and lays `custom/` over it. The 25 tracks have a list of their own.
+- **Builds stay small** (Facts: "Disk space").
+- **Tests** (both at once): plain 241 binaries, 1762 passed, 0 failed; translated 224 binaries, 1677 passed, 3 failed (`func_8008C598`, `8008C638`, `8008C6D4`, as before). `target/debug` was about 12 GB with both.
+
+**Surprises**
+- The original's compressor could be had to the byte, with its fault. The header's clock rate matters. Drive D: was full.
+
+**In progress / not done**
+- No sound. No editable form of the models. Own sounds can't be put in yet.
+- main is ahead of origin/main; push only when the user says so.
+
+**Suggested next step**
+1. **The models' format as files one can edit** (a track first: its meshes, what the pod collides with, its triggers), so that a track of one's own can be made: model, spline, a line in `tracks.json`.
+2. The sound: the mixer of the audio microcode, a device; then an encoder for WAVs of one's own.
+3. `data.bin` split up: the pods' numbers, the texts.
