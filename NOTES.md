@@ -601,6 +601,24 @@ If a family's boundary functions were satisfied, how many of the 363 would have 
 
 **Of the 53, 42 ran** in the test or the program: 40 by name in the list of `BOOT_LIST`, the entry `80000400` and the exception handler `8008CB10`. Not one was called: `800827C0` `8008C560` `8008C57C` `8008C7B0` `8008D400` `8008D450` `800945C0` `800952A0` `80095820` `800979F0` `80097B80`. So the table above, made by reading, was right. In all, 999 functions ran.
 
+### The picture (session 18; crates `gfx` and `racer`)
+**Decision:** our own renderer, in software, drawing into RDRAM as the console's chip does. RT64 (MIT) would have been the other way, but it is C++ that wants clang-cl, and it would not tell us when a display list is wrong. This one has no dependencies, gives the same picture on every run, can be looked at without a window (PNGs), and can later be what a renderer on the graphics card is checked against, as in the user's Perfect Dark project (its `n64::rdp`; ideas only, no code taken).
+- **`gfx::rsp`** walks an F3DEX2 list (matrices, vertices, lights, texture coordinates from normals, fog, clipping) and gives out screen triangles and the RDP's own commands. **`gfx::rdp`** draws them: 4 KB of texture memory with the odd rows' halves exchanged, tiles, three-point filter, levels of detail, both rounds of combiner and blender, depth with its slope packed in 16 + 2 bits, coverage from 8 points a pixel, dither. **`gfx::vi`** makes the screen's picture from the VI's registers.
+- **In one-round mode the combiner takes its second settings, the blender its first.** With the blender's second the text was solid blocks.
+- **What the game uses** (seven snapshots): 31 other modes, 22 combiner settings, no point lights, no command that isn't known. Its matrices' product comes ready made (`G_MOVEMEM` 0xE and `G_MW_FORCEMTX`).
+- **Two sizes:** 320 by 240 in the introduction, the title and the demo; **320 by 480 interlaced** in the menus and races of the snapshots (stride 640, every other line a half picture; `vi::picture` gives all lines at once). The depths are at `0x8014D800`.
+- **The runtime's hook:** `Devices::painter`, called when the RSP is started on a display list, before it says it is done. Drawing takes no counted time, so a run is the same with and without; only the depths and the three pictures differ (`boot.rs`, `the_game_goes_on_as_before`).
+- **Speed:** 10 to 18 ms for a race's picture of 480 lines (12 workers, each its own lines); there are 33 ms. `profile.dev.package.gfx` is optimised, or the tests would take minutes.
+- **The program:** `cargo run --release -p racer` opens a window (`--rom`, `--save`); with `--pictures N` it has none, as before, and `--png DIR` writes pictures. Keys: arrows, X = A, C = B, Z = Z, Return = Start, A/S = L/R, I J K L the yellow buttons, T F G H the cross, F11, Escape. Controllers by their usual layout, the USB N64 adapter by its button numbers (from the Perfect Dark project; not tried here yet). The EEPROM is in `save/racer.eep` (gitignored). `cargo run -p racer --example pads` lists controllers and what they send.
+- **Looking at the snapshots:** `cargo run --release -p difftest --example draw_snapshots dumps/pictures`. The pictures are the game's: only into `dumps/`.
+- **Checked by:** scenes worked out by hand (`gfx/tests/scenes.rs`); the snapshots drawn by one and by seven workers (`tests/pictures.rs`). **Not checked against a console or another renderer:** the pictures were only looked at.
+- **Not there:** the VI's smoothing of edges (so they are more jagged than on a television), noise as the chip makes it (ours is fixed to the pixel), positions in the microcode's own fixed point.
+
+### Without the ROM (asked for by the user, 2026-12-24; not started)
+The aim is the user's: a game that needs no ROM, in the end with tracks, vehicles and so on of its own. Two steps, which can be taken one after the other:
+1. **Taken out once** (as the Perfect Dark project does): the ROM is read one time into a folder, and the game loads from there, own files laid over the originals. What it needs of the ROM: the four asset blocks (`assets` reads all of them; textures, splines, sprites, models), the sounds, and the data segment `0x80098000..0x800AE8B0` (tables, constants, texts). The code itself isn't needed any more, but the start still copies it into RDRAM; whether something reads it there has to be seen. The way in is `rom_read` (`80011CDC`, `80011D60`) and the PI.
+2. **Nothing of the original:** every one of those replaced by our own, the data segment too. Only then is there something without the original's data in it.
+
 ## Upstream projects (checked 2026-09-28)
 
 | Project | Licence | State / how we use it |
@@ -1107,3 +1125,23 @@ Findings from sp00nznet/racer we can use as facts (addresses, not code):
 1. **A window with the picture:** the display lists are in memory, right to the byte. It needs a renderer for F3DEX2 lists (SPEC phase 6; check licences first), and the clock on the wall instead of the counted one.
 2. Then controllers, sound, and the EEPROM in a file.
 3. Cheap in between: let the boot test go on into a race, by a longer plan of buttons.
+
+### 2026-12-24 — Session 18
+
+**Done**
+- **The game has a picture and a window** (Facts: "The picture"): crate `gfx`, the window in `racer`, keyboard and controllers, the EEPROM in a file, real time.
+- **A race from the switch on** (`racer --press 1900-3400:8000/90,3400-6000:8000 --png dumps/run`): cantina, initials, track, main menu, countdown, driving (into the wall: nobody steers). A run up to the middle of it takes 46 s for 83 s of the console's, with other work on the computer.
+- **Tests** (2026-12-24, both at once): plain 240 binaries, 1750 passed, 0 failed; the difftests against the translated drafts 224 binaries, 1677 passed, 3 failed (`func_8008C598`, `8008C638`, `8008C6D4`, as before).
+
+**Surprises**
+- The renderer drew recognisable pictures of the snapshots the first time; the one real fault was the blender's settings in one-round mode.
+- Races and menus are drawn 480 lines high, interlaced.
+
+**In progress / not done**
+- No sound. A race hasn't been driven to its finish yet.
+- main is ahead of origin/main; push only when the user says so.
+
+**Suggested next step**
+1. **A race driven by the user**, to hear what is wrong; then **the sound**: the sound tasks are in memory as the display lists were, they need their mixer (the audio microcode's commands), and a device.
+2. The frame rate: with the fixed estimates the game draws 30 a second; more is possible now, but it changes the length of a step.
+3. "Without the ROM", step 1: the folder in place of the ROM.
