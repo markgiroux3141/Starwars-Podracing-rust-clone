@@ -1,0 +1,10 @@
+[package]
+name = "gfx"
+version = "0.1.0"
+description = "The console's drawing chips in software: display lists (F3DEX2) to triangles (rsp), triangles to pixels in RDRAM (rdp), RDRAM to the screen (vi)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+n64mem.workspace = true

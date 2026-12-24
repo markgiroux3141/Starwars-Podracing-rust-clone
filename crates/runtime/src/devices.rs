@@ -63,7 +63,12 @@ pub struct Tasks {
     pub sounds: u64,
 }
 
+/// Who draws: gets RDRAM and the address of a display list, when the RSP is started on one.
+pub type Painter = Box<dyn FnMut(&mut [u32], u32) + Send>;
+
 pub struct Devices {
+    /// None: display lists are taken and said to be done, nothing is drawn.
+    pub painter: Option<Painter>,
     pub now: u64,
     rom: std::sync::Arc<[u8]>,
     events: Vec<(u64, Event)>,
@@ -78,7 +83,8 @@ pub struct Devices {
     picture_started: u64,
     /// Ticks from a picture to the next, lines in one.
     period: u64,
-    vi: [u32; 14],
+    /// The video interface's registers, `VI_CONTROL` first.
+    pub vi: [u32; 14],
     sp: [u32; 4],
     sp_status: u32,
     sp_pc: u32,
@@ -108,6 +114,7 @@ impl Devices {
         // console leaves it.
         (pi[5], pi[6], pi[7], pi[8]) = (0x40, 0x12, 7, 3);
         let mut d = Devices {
+            painter: None,
             now: 0,
             rom,
             events: vec![(period, Event::Picture)],
@@ -288,7 +295,7 @@ impl Devices {
             0xA400_0000..=0xA400_1FFF => self.sp_memory[word & 0x7FF] = v,
             0xA404_0000 | 0xA404_0004 => self.sp[word & 3] = v,
             0xA404_0008 | 0xA404_000C => self.sp_transfer(m, v, a == 0xA404_0008),
-            0xA404_0010 => self.sp_command(v),
+            0xA404_0010 => self.sp_command(m, v),
             0xA408_0000 => self.sp_pc = v,
             0xA430_0000 => {
                 if v & 0x800 != 0 {
@@ -354,7 +361,7 @@ impl Devices {
     }
 
     /// `SP_STATUS` written: pairs of bits that clear or set.
-    fn sp_command(&mut self, v: u32) {
+    fn sp_command(&mut self, m: &mut Mem, v: u32) {
         let was = self.sp_status;
         let mut pair = |clear: u32, set: u32, bit: u32| {
             if v & clear != 0 {
@@ -378,7 +385,7 @@ impl Devices {
             self.interrupts |= SP;
         }
         if was & SP_HALT != 0 && self.sp_status & SP_HALT == 0 {
-            self.start_task();
+            self.start_task(m);
         }
         if v & 0x400 != 0 && self.drawing {
             // Asked to give way: a drawing does, unless it is about to end.
@@ -394,7 +401,7 @@ impl Devices {
     }
 
     /// The RSP runs: the task's record is at the end of its data memory (`+0` its type, `+4` its flags).
-    fn start_task(&mut self) {
+    fn start_task(&mut self, m: &mut Mem) {
         let [kind, flags] = [0x3F0, 0x3F1].map(|k| self.sp_memory[k]);
         match kind {
             1 => {
@@ -403,6 +410,10 @@ impl Devices {
                 let resumed = flags & 1 != 0 && self.left != 0;
                 let ticks = if resumed { self.left } else { DRAW_SP };
                 self.tasks.drawings += u64::from(!resumed);
+                // (All at once and before the RSP says so, as nobody may look at the picture until then.)
+                if let (false, Some(paint)) = (resumed, &mut self.painter) {
+                    paint(m.words_mut(), self.sp_memory[0x3FC]);
+                }
                 self.left = 0;
                 self.at(ticks, Event::Rsp(SP_DONE));
             }

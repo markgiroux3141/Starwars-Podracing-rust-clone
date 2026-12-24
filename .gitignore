@@ -9,6 +9,7 @@
 /snapshots/
 /dumps/
 /replays/
+/save/
 
 # Upstream checkouts and generated recomp output
 /scaffold/

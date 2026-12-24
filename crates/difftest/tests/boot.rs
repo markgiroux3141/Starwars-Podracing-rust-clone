@@ -212,3 +212,29 @@ fn with_buttons() {
     eprintln!("pages {:x?}", pages.borrow());
     assert!(pages.borrow().len() > 3, "pages {:x?}", pages.borrow());
 }
+
+/// The start-up up to the introduction, drawn and not: the game doesn't notice.
+#[test]
+fn the_game_goes_on_as_before() {
+    let run = |drawn: bool| {
+        let machine = console(true);
+        if drawn {
+            let mut p = gfx::Painter::default();
+            machine.look(|_, d| {
+                d.painter = Some(Box::new(move |words, list| {
+                    p.draw(words, list);
+                }))
+            });
+        }
+        machine.run(900).unwrap();
+        machine.look(|r, _| r.as_words().to_vec())
+    };
+    let (without, with) = (run(false), run(true));
+    assert!(without != with, "nothing was drawn");
+    // The depths, and the three pictures (640 by 480, 16 bits).
+    const PICTURES: [u32; 4] = [0x14_D800, 0x63_B800, 0x6D_2C00, 0x76_A000];
+    for (k, (a, b)) in without.iter().zip(&with).enumerate() {
+        let at = 4 * k as u32;
+        assert!(a == b || PICTURES.iter().any(|p| (*p..p + 0x9_6000).contains(&at)), "{at:#x}: {a:#x}, and drawn {b:#x}");
+    }
+}

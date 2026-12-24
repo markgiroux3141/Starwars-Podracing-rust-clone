@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rom", "crates/n64mem", "crates/oracle", "crates/game", "crates/difftest", "crates/assets", "crates/translate", "crates/runtime", "crates/racer", "xtask"]
+members = ["crates/rom", "crates/n64mem", "crates/oracle", "crates/game", "crates/difftest", "crates/assets", "crates/translate", "crates/runtime", "crates/racer", "crates/gfx", "xtask"]
 
 [workspace.package]
 edition = "2021"
@@ -14,7 +14,12 @@ oracle = { path = "crates/oracle" }
 game = { path = "crates/game" }
 assets = { path = "crates/assets" }
 runtime = { path = "crates/runtime" }
+gfx = { path = "crates/gfx" }
 translate = { path = "crates/translate" }
 sha1 = "0.10"
 proptest = "1"
 flate2 = "1"
+
+# (Every pixel goes through it: unoptimised, the tests that draw would take minutes.)
+[profile.dev.package.gfx]
+opt-level = 3

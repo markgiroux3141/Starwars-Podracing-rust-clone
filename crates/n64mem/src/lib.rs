@@ -106,6 +106,12 @@ impl<'a> Mem<'a> {
         self.len
     }
 
+    /// All of it as words, in the computer's own order.
+    pub fn words_mut(&mut self) -> &mut [u32] {
+        // SAFETY: `ptr` is valid for `len` bytes and aligned for words (`from_raw`), and `self` is borrowed for as long.
+        unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr().cast(), self.len / 4) }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
