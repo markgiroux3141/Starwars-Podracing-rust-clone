@@ -46,7 +46,7 @@ fn told<E: std::fmt::Display>(file: &Path) -> impl Fn(E) -> String + '_ {
 impl Document {
     pub fn open(game: &Game, place: usize) -> Outcome<Document> {
         let (track, spline) = game.track(place)?;
-        Ok(Document { place, now: State { track, spline }, number: 0, last: 0, saved: 0, before: vec![], after: vec![], going_on: None })
+        Ok(Document { place, now: State::new(track, spline), number: 0, last: 0, saved: 0, before: vec![], after: vec![], going_on: None })
     }
 
     /// There is something that isn't saved.
@@ -122,7 +122,7 @@ impl Document {
     pub fn to_original(&mut self, game: &Game) -> Outcome<()> {
         let (track, spline) = game.original(self.place)?;
         self.change("back to the original", |s| {
-            *s = State { track, spline };
+            *s = State::new(track, spline);
             Ok(())
         })
     }
@@ -134,7 +134,7 @@ impl Document {
         let place = game.places[self.place].clone();
         let (track, spline) = game.original(self.place)?;
         let packed = |t: &assets::track::Track| t.write(Layout::Packed).map_err(|e| format!("The track can't be written: {e}"));
-        let (model, mask) = packed(&self.now.track)?;
+        let (model, mask) = packed(&self.now.model())?;
         let (own_model, own_path) = (packed(&track)? != (model.clone(), mask.clone()), spline != self.now.spline);
         let path = assets::folder::spline_text(&self.now.spline, &[]).into_bytes();
         // (What is written has to be readable: better to know now than in the game.)

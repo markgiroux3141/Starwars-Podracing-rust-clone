@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use assets::track::{Id, Shape};
 use editor::change::{self, Move, State};
 use editor::document::{Document, Saved};
+use editor::draw::{self, Camera, Layers};
 use editor::game::{model_name, spline_name, Game};
 use editor::scene::{Scene, What};
 
@@ -26,6 +27,20 @@ fn game(name: &str) -> Option<Game> {
 
 fn scene(game: &Game, place: usize, s: &State) -> Scene {
     Scene::new(&s.track, &s.spline, game.places[place].course, game)
+}
+
+fn packed(t: &assets::track::Track) -> (Vec<u8>, Vec<u8>) {
+    t.write(assets::track::Layout::Packed).unwrap()
+}
+
+/// All triangles, seen (with how they look) and solid, in an order of their own.
+fn everything(s: &Scene) -> [Vec<Vec<u32>>; 2] {
+    let flat = |t: &editor::scene::Triangle| t.places.iter().flatten().chain(t.st.iter().flatten()).chain(t.colours.iter().flatten()).map(|f| (f + 0.0).to_bits()).collect::<Vec<_>>();
+    [&s.seen, &s.solid].map(|side| {
+        let mut all: Vec<_> = side.iter().map(flat).collect();
+        all.sort();
+        all
+    })
 }
 
 /// Every place of a mesh as the scene has it: its solid and its seen triangles' corners.
@@ -86,7 +101,8 @@ fn pieces_move() {
             }
         }
         d.undo();
-        assert_eq!(d.now.track, game.original(place).unwrap().0);
+        assert!(d.now.track == first.track);
+        assert!(packed(&d.now.model()) == packed(&game.original(place).unwrap().0));
     }
 }
 
@@ -276,11 +292,86 @@ fn files() {
         assert_eq!(d.save(&mut game).unwrap(), Saved::Changed);
         let again = Document::open(&game, place).unwrap();
         let (a, b) = (scene(&game, place, &d.now), scene(&game, place, &again.now));
-        let all = |s: &Scene| (s.seen.iter().map(|t| (t.places, t.st, t.colours)).collect::<Vec<_>>(), s.solid.iter().map(|t| t.places).collect::<Vec<_>>());
-        assert!(all(&a) == all(&b), "{}", game.places[place].name);
+        // (What wasn't changed is put together again: the same triangles, not in the same order.)
+        assert!(everything(&a) == everything(&b), "{}", game.places[place].name);
     }
     // The game's cartridge takes all of them.
     assets::folder::cartridge(&game.assets, Some(&game.custom)).unwrap();
+}
+
+/// Taken apart, a track has the same triangles as before, and as many pieces more as there were things in one. Put together again
+/// without a change, it is the original; with one thing moved, only that is apart.
+#[test]
+fn things_apart() {
+    let Some(game) = game("apart") else { return };
+    for (place, p) in game.places.iter().enumerate() {
+        let (track, spline) = game.original(place).unwrap();
+        let mut d = Document::open(&game, place).unwrap();
+        let (whole, apart) = (Scene::new(&track, &spline, p.course, &game), scene(&game, place, &d.now));
+        assert!(everything(&whole) == everything(&apart), "{}", p.name);
+        assert!(apart.pieces.len() > whole.pieces.len());
+        assert!(packed(&d.now.model()) == packed(&track), "{}", p.name);
+        boxes_fit(&d.now, &d.now.clone());
+
+        // One of the new pieces, and what is left of the one it was in.
+        let new = apart.pieces.iter().find(|p| !p.backdrop && whole.number(p.mesh).is_none()).unwrap().mesh;
+        d.change("move", |s| change::moved(s, &[What::Piece(new)], &Move::by([0.0, 0.0, 9.0]))).unwrap();
+        let model = d.now.model();
+        let after = Scene::new(&model, &spline, p.course, &game);
+        assert_eq!(after.pieces.len(), whole.pieces.len() + 1, "{}", p.name);
+        assert!(everything(&after) == everything(&scene(&game, place, &d.now)), "{}", p.name);
+    }
+}
+
+/// The three towers that are one mesh in the game's file (Id 193 of the Training Course) are three things.
+#[test]
+fn towers() {
+    let Some(game) = game("towers") else { return };
+    let d = Document::open(&game, 0).unwrap();
+    let (track, spline) = game.original(0).unwrap();
+    let whole = Scene::new(&track, &spline, 0, &game);
+    let (low, high) = whole.bounds_of(&track, Id(193)).unwrap();
+    let s = scene(&game, 0, &d.now);
+    let t = &d.now.track;
+    let inside = |id: Id| s.bounds_of(t, id).is_some_and(|(l, h)| (0..3).all(|k| l[k] >= low[k] && h[k] <= high[k]));
+    let material = track.mesh(Id(193)).unwrap().material;
+    let towers: Vec<Id> = s.pieces.iter().map(|p| p.mesh).filter(|&id| inside(id) && t.mesh(id).unwrap().material == material && t.mesh(id).unwrap().seen.is_some()).collect();
+    assert_eq!(towers.len(), 3);
+    for &a in &towers {
+        let thing = s.thing(t, a);
+        assert_eq!(thing[0], a);
+        assert!(towers.iter().all(|&b| b == a || !thing.contains(&b)), "{a:?} takes another tower along: {thing:?}");
+    }
+}
+
+/// Every piece is in one thing. And in the view from the start of the Training Course: a domed building is one with its walls, a mast
+/// with its foot and its roof, and the buildings, the bridge between them, the mast, the fence and the ground are different things.
+#[test]
+fn things() {
+    let Some(game) = game("things") else { return };
+    let d = Document::open(&game, 0).unwrap();
+    let s = scene(&game, 0, &d.now);
+    let t = &d.now.track;
+    assert_eq!(s.things(t).iter().map(Vec::len).sum::<usize>(), s.pieces.len());
+    let (from, at) = s.start(&d.now.spline);
+    let layers = Layers { path: false, ..Layers::default() };
+    let c = draw::scene(&s, &Camera::towards(from, at), &layers, &[], 960, 600);
+    let thing = |x: usize, y: usize| {
+        let Some(What::Piece(id)) = c.at(&s, x, y) else { panic!("nothing at {x}, {y}") };
+        let mut all = s.thing(t, id);
+        assert_eq!(all[0], id);
+        all.sort();
+        all
+    };
+    let building = thing(740, 250);
+    let mast = thing(880, 300);
+    assert_eq!(thing(740, 208), building, "the dome");
+    assert_eq!(thing(858, 540), mast, "the mast's foot");
+    assert_eq!(thing(903, 115), mast, "the mast's roof");
+    let others = [building, mast, thing(430, 240), thing(620, 238), thing(200, 334), thing(500, 420)];
+    for (k, a) in others.iter().enumerate() {
+        assert!(others[..k].iter().all(|b| a != b), "{others:?}");
+    }
 }
 
 /// (Saving needs the game to look at the files again: a second one for that.)

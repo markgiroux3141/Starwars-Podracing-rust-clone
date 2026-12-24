@@ -8,8 +8,9 @@ use assets::track::{Draw, Faces, Id, Item, Material, Mesh, Shape, Track, Vertex}
 use assets::Spline;
 
 use crate::game::{Game, Image};
+use crate::apart::{same, Sets};
 use crate::ground;
-use crate::maths::{add, bounds, cross, placed, sub, times, unit, within, Pose, HERE, V3};
+use crate::maths::{add, distance, bounds, cross, placed, sub, times, unit, within, Pose, HERE, V3};
 
 /// Something that can be clicked on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -174,6 +175,93 @@ impl Scene {
         self.pieces.iter().filter(of).map(|p| p.mesh).collect()
     }
 
+    /// The pieces, by the things they make: a tower with its roof, its windows and the solid shape around it is one, the tower beside
+    /// it another. By their shapes: pieces belong together if one lies on the other, or stands on its foot, or they have a seam in
+    /// common, or are what is seen and what is solid of the same.
+    pub fn things(&self, track: &Track) -> Vec<Vec<Id>> {
+        /// Larger than this to a side is landscape (or a fence along it), which nothing goes along with.
+        const LAND: f32 = 600.0;
+        /// Pieces no farther apart touch.
+        const TOUCH: f32 = 4.0;
+        struct Part {
+            mesh: Id,
+            around: (V3, V3),
+            faces: Vec<[V3; 3]>,
+            corners: Vec<V3>,
+            seen: bool,
+        }
+        let wide = |(low, high): (V3, V3)| (high[0] - low[0]).max(high[1] - low[1]);
+        let mut faces: Vec<Vec<[V3; 3]>> = vec![vec![]; self.pieces.len()];
+        self.seen.iter().chain(&self.solid).for_each(|t| faces[t.piece as usize].push(t.places));
+        let (mut out, mut parts) = (vec![], vec![]);
+        for (p, faces) in self.pieces.iter().zip(faces) {
+            let around = bounds(faces.iter().flatten().copied()).unwrap_or_default();
+            if p.backdrop || faces.is_empty() || wide(around) > LAND {
+                out.push(vec![p.mesh]);
+                continue;
+            }
+            let mut corners: Vec<V3> = faces.iter().flatten().copied().collect();
+            corners.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            corners.dedup();
+            parts.push(Part { mesh: p.mesh, around, faces, corners, seen: track.mesh(p.mesh).is_some_and(|m| m.seen.is_some()) });
+        }
+        // Which two could have to do with each other at all.
+        let by = |a: &Part, b: &Part| (0..3).all(|k| a.around.0[k] - TOUCH <= b.around.1[k] && b.around.0[k] - TOUCH <= a.around.1[k]);
+        let on = |p: V3, a: &Part| a.faces.iter().any(|f| distance(p, f) <= TOUCH);
+        let belongs = |a: &Part, b: &Part| {
+            // (The smaller one to the larger.)
+            let near = b.corners.iter().filter(|&&c| on(c, a)).count();
+            if 10 * near >= 7 * b.corners.len() {
+                return true;
+            }
+            // (On a foot of its own, not along a cliff.)
+            let foot = footprint(&a.corners);
+            let inside = b.corners.iter().filter(|c| within_foot(&foot, **c, TOUCH)).count();
+            wide(a.around) <= LAND / 2.0 && 10 * inside >= 8 * b.corners.len() && (near > 0 || a.corners.iter().any(|&c| on(c, b)))
+        };
+        let room = |(low, high): (V3, V3)| (0..3).map(|k| high[k] - low[k] + TOUCH).product::<f32>();
+        let (mut sets, mut seams) = (Sets::new(parts.len()), Sets::new(parts.len()));
+        for k in 0..parts.len() {
+            for j in 0..k {
+                let (a, b) = if room(parts[k].around) >= room(parts[j].around) { (&parts[k], &parts[j]) } else { (&parts[j], &parts[k]) };
+                if !by(a, b) {
+                    continue;
+                }
+                if a.seen != b.seen && same(a.around, b.around) > 0.5 || belongs(a, b) {
+                    sets.join(k, j);
+                } else if b.corners.iter().filter(|c| a.corners.contains(c)).count() >= 3 {
+                    seams.join(k, j);
+                }
+            }
+        }
+        // Seams go on and on along a barrier: they only count where all that hangs together by them is still a thing.
+        let mut large: HashMap<usize, (V3, V3)> = HashMap::new();
+        for (k, p) in parts.iter().enumerate() {
+            let b = large.entry(seams.of(k)).or_insert(p.around);
+            *b = bounds([b.0, b.1, p.around.0, p.around.1]).unwrap();
+        }
+        for k in 0..parts.len() {
+            let first = seams.of(k);
+            if wide(large[&first]) <= LAND {
+                sets.join(first, k);
+            }
+        }
+        let mut found: HashMap<usize, Vec<Id>> = HashMap::new();
+        for (k, p) in parts.iter().enumerate() {
+            found.entry(sets.of(k)).or_default().push(p.mesh);
+        }
+        out.extend(found.into_values());
+        out.sort();
+        out
+    }
+
+    /// All pieces of the thing that a piece belongs to, itself first.
+    pub fn thing(&self, track: &Track, mesh: Id) -> Vec<Id> {
+        let mut all = self.things(track).into_iter().find(|t| t.contains(&mesh)).unwrap_or(vec![mesh]);
+        all.sort_by_key(|&id| (id != mesh, id));
+        all
+    }
+
     /// The solid ground straight below a place (or a little above it), and its height.
     pub fn under(&self, p: V3, but: &[What]) -> Option<(Id, f32)> {
         let mut best: Option<(Id, f32)> = None;
@@ -213,6 +301,40 @@ impl Scene {
         let ahead = unit(sub(at(next), at(0)));
         (add(sub(at(0), times(ahead, 260.0)), [0.0, 0.0, 70.0]), add(at(0), [0.0, 0.0, 20.0]))
     }
+}
+
+/// The outline of something from above: the corners of the shape a string around it would have, one after the other to the left.
+fn footprint(corners: &[V3]) -> Vec<[f32; 2]> {
+    let mut p: Vec<[f32; 2]> = corners.iter().map(|c| [c[0], c[1]]).collect();
+    p.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    p.dedup();
+    let half = |points: &mut dyn Iterator<Item = [f32; 2]>| {
+        let mut out: Vec<[f32; 2]> = vec![];
+        for c in points {
+            while let [.., a, b] = out[..] {
+                if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0.0 {
+                    break;
+                }
+                out.pop();
+            }
+            out.push(c);
+        }
+        out.pop();
+        out
+    };
+    let mut out = half(&mut p.iter().copied());
+    out.extend(half(&mut p.iter().rev().copied()));
+    out
+}
+
+/// Whether a place is in an outline, or no more than `by` outside.
+fn within_foot(foot: &[[f32; 2]], p: V3, by: f32) -> bool {
+    foot.len() > 2
+        && (0..foot.len()).all(|k| {
+            let (a, b) = (foot[k], foot[(k + 1) % foot.len()]);
+            let (x, y) = (b[0] - a[0], b[1] - a[1]);
+            x * (p[1] - a[1]) - y * (p[0] - a[0]) >= -by * x.hypot(y)
+        })
 }
 
 /// Every mesh the header leads to: the track, and the backdrop.

@@ -50,6 +50,10 @@ pub struct App {
     camera: Camera,
     layers: Layers,
     chosen: Vec<What>,
+    /// What was clicked last: one piece of the things chosen.
+    clicked: Option<What>,
+    /// How much is chosen, in words.
+    much: String,
     moving: Option<Moving>,
     grip: Option<Grip>,
     /// The view as it was drawn last; None if anything has changed since.
@@ -107,6 +111,8 @@ impl App {
             camera: Camera { place: [0.0; 3], turn: 0.0, tilt: 0.0, wide: 0.8 },
             layers: Layers::default(),
             chosen: vec![],
+            clicked: None,
+            much: String::new(),
             moving: None,
             grip: None,
             canvas: None,
@@ -161,10 +167,12 @@ impl App {
             What::Point(k) => k < points,
             What::Trigger(id) => triggers.iter().any(|t| t.0 == id),
         });
+        self.much = self.count();
     }
 
     fn choose(&mut self, what: Vec<What>) {
         self.chosen = what;
+        self.much = self.count();
         self.canvas = None;
         self.moving = None;
         self.grip = None;
@@ -384,7 +392,7 @@ impl App {
                     return;
                 }
                 [one] => drop(ui.label(RichText::new(describe::title(&self.doc.now.track, one)).strong())),
-                _ => drop(ui.label(RichText::new(format!("{} things", self.chosen.len())).strong())),
+                _ => drop(ui.label(RichText::new(&self.much).strong())),
             }
             self.place_fields(ui);
             self.buttons(ui);
@@ -403,6 +411,16 @@ impl App {
                 });
             }
         });
+    }
+
+    /// How much is chosen, when it is more than one piece.
+    fn count(&self) -> String {
+        if self.chosen.len() < 2 {
+            return String::new();
+        }
+        let pieces = self.chosen.iter().filter(|w| matches!(w, What::Piece(_))).count();
+        let things = self.scene.things(&self.doc.now.track).iter().filter(|t| t.iter().any(|&id| self.chosen.contains(&What::Piece(id)))).count() + self.chosen.len() - pieces;
+        if things == 1 { format!("One thing, of {pieces} pieces") } else { format!("{things} things") }
     }
 
     fn place_fields(&mut self, ui: &mut egui::Ui) {
@@ -456,7 +474,12 @@ impl App {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("+ the same thing").on_hover_text("Chooses also the pieces that stand in the same place. What is seen of a thing and what is solid of it are often two pieces: move both.").clicked() {
+            if let Some(one) = self.clicked.filter(|w| self.chosen.len() > 1 && self.chosen.contains(w)) {
+                if ui.button("Only the piece clicked").on_hover_text("A thing is often made of several pieces: the roof, the walls, the solid shape that pods hit. This leaves the others out.").clicked() {
+                    self.choose(vec![one]);
+                }
+            }
+            if ui.button("+ in the same place").on_hover_text("Chooses also the pieces that lie in the same place. Of the ground, what is seen and what is solid are often two pieces.").clicked() {
                 let track = &self.doc.now.track;
                 let more: Vec<What> = pieces.iter().flat_map(|&id| self.scene.same_thing(track, id)).map(What::Piece).collect();
                 self.also(more);
@@ -678,11 +701,18 @@ impl App {
             let what = r.interact_pointer_pos().and_then(|p| self.at(p, rect)).map(|a| a.0);
             let more = ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
             let mut chosen = if more { self.chosen.clone() } else { vec![] };
-            match what {
-                Some(w) if chosen.contains(&w) => chosen.retain(|c| *c != w),
-                Some(w) => chosen.push(w),
-                None => {}
+            // The whole of it: a tower with its roof and its solid shape.
+            let thing = match what {
+                Some(What::Piece(id)) => self.scene.thing(&self.doc.now.track, id).into_iter().map(What::Piece).collect(),
+                w => w.into_iter().collect::<Vec<_>>(),
+            };
+            if what.is_some_and(|w| chosen.contains(&w)) {
+                chosen.retain(|c| !thing.contains(c));
+            } else {
+                chosen.retain(|c| !thing.contains(c));
+                chosen.extend(thing);
             }
+            self.clicked = what;
             self.choose(chosen);
         }
     }
@@ -994,7 +1024,8 @@ mod tests {
         let (at, what) = desk.find(|w| matches!(w, What::Piece(id) if small.contains(&id)));
         let view = desk.view();
         desk.click(at);
-        assert_eq!(desk.app.chosen, [what]);
+        assert_eq!(desk.app.chosen[0], what);
+        let many = desk.app.chosen.len();
         assert_eq!(desk.view(), view, "the view jumps when something is chosen");
         let first = desk.app.around().unwrap().0;
 
@@ -1028,8 +1059,8 @@ mod tests {
         // A copy is what is chosen then; gone again.
         let pieces = desk.app.scene.pieces.len();
         desk.key(Key::D, Modifiers::COMMAND);
-        assert_eq!(desk.app.scene.pieces.len(), pieces + 1);
-        assert!(desk.app.chosen.len() == 1 && desk.app.chosen != [what]);
+        assert_eq!(desk.app.scene.pieces.len(), pieces + many);
+        assert!(desk.app.chosen.len() == many && !desk.app.chosen.contains(&what));
         desk.key(Key::Delete, Modifiers::NONE);
         assert_eq!((desk.app.scene.pieces.len(), desk.app.chosen.len()), (pieces, 0));
 
@@ -1039,12 +1070,18 @@ mod tests {
 
         // More than one thing, by Ctrl.
         let (a, one) = desk.find(|w| matches!(w, What::Piece(_)));
-        let (b, two) = desk.find(|w| matches!(w, What::Piece(_)) && w != one);
         desk.click(a);
-        desk.held = Modifiers::COMMAND | Modifiers::CTRL;
+        let first = desk.app.chosen.clone();
+        assert_eq!(first[0], one);
+        let (b, two) = desk.find(|w| matches!(w, What::Piece(_)) && !first.contains(&w));
+        let ctrl = Modifiers::COMMAND | Modifiers::CTRL;
+        desk.held = ctrl;
+        desk.click(b);
+        assert!(desk.app.chosen.contains(&two) && desk.app.chosen.starts_with(&first));
+        desk.held = ctrl;
         desk.click(b);
         desk.held = Modifiers::NONE;
-        assert_eq!(desk.app.chosen, [one, two]);
+        assert_eq!(desk.app.chosen, first);
         desk.key(Key::Escape, Modifiers::NONE);
         assert!(desk.app.chosen.is_empty());
     }

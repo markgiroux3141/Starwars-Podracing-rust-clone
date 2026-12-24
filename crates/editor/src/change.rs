@@ -2,18 +2,35 @@
 //! ([`crate::document::Document`] keeps the one before).
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use assets::track::{Id, Item, Material, Mesh, Node, Shape, Surface, Texture, Track, Trigger};
 use assets::Spline;
 
+use crate::apart::{put_together, take_apart, Apart};
 use crate::maths::{add, cross, dot, placed, sub, times, undone, unit, HERE, V3};
 use crate::scene::{self, Piece, What};
 
 /// A track as it is at one moment. (A copy is cheap: the model's parts are shared until they are changed.)
 #[derive(Clone, Debug)]
 pub struct State {
+    /// With each thing a piece of its own ([`crate::apart`]).
     pub track: Track,
     pub spline: Spline,
+    apart: Arc<Apart>,
+}
+
+impl State {
+    /// Of a track as it is in the files.
+    pub fn new(mut track: Track, spline: Spline) -> State {
+        let apart = Arc::new(take_apart(&mut track));
+        State { track, spline, apart }
+    }
+
+    /// The model for the files.
+    pub fn model(&self) -> Track {
+        put_together(&self.track, &self.apart)
+    }
 }
 
 pub type Outcome<T> = Result<T, String>;
@@ -77,7 +94,7 @@ fn surface_mut(track: &mut Track, id: Id) -> Outcome<&mut Surface> {
 }
 
 /// The box around a mesh's points: the game looks at it before the faces.
-fn fit_mesh(m: &mut Mesh) {
+pub(crate) fn fit_mesh(m: &mut Mesh) {
     let places = m.points.iter().flatten().copied().chain(m.seen.iter().flat_map(|s| s.vertices.iter().map(|v| v.place)));
     if let Some((low, high)) = crate::maths::bounds(places.map(|p| p.map(f32::from))) {
         m.bounds = [low[0], low[1], low[2], high[0], high[1], high[2]];

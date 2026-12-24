@@ -71,6 +71,22 @@ pub fn undone(m: &Pose) -> Option<Pose> {
     Some(out)
 }
 
+/// From a place to the nearest one on a triangle.
+pub fn distance(p: V3, [a, b, c]: &[V3; 3]) -> f32 {
+    let n = cross(sub(*b, *a), sub(*c, *a));
+    let inside = |a: &V3, b: &V3| dot(cross(sub(*b, *a), sub(p, *a)), n) >= 0.0;
+    if dot(n, n) > 0.0 && inside(a, b) && inside(b, c) && inside(c, a) {
+        return dot(sub(p, *a), unit(n)).abs();
+    }
+    let side = |a: &V3, b: &V3| {
+        let way = sub(*b, *a);
+        let long = dot(way, way);
+        let t = if long > 0.0 { (dot(sub(p, *a), way) / long).clamp(0.0, 1.0) } else { 0.0 };
+        length(sub(p, add(*a, times(way, t))))
+    };
+    side(a, b).min(side(b, c)).min(side(c, a))
+}
+
 /// The least and greatest corner of a box around points.
 pub fn bounds(points: impl IntoIterator<Item = V3>) -> Option<(V3, V3)> {
     points.into_iter().fold(None, |b, p| {
