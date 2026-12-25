@@ -792,6 +792,13 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 | Lights that shine (`"Data"`) | 12 | yes, but where it snows |
 | Pieces shown by a trigger | 6, 7, 8, 17, 18 | these are the planets' own things (308, 310, 211) |
 
+**Along an original's way** (`follow.rs`, "+ New track along ..."): the path of an original gives the points, its ground (measured beside the path) width, lean and kinds of ground, what is less than 230 over it a tunnel, ZOn to ZOff a tube. A point goes in where the new curve would stray more than 60. Then the recipe is baked again and again and what the baker complains of is put right (`Fault`): narrower, lower, farther apart, less far to see, and side roads that never get clear of the round are given up. Facts:
+- **Half of the way is within 11 to 31 of the original's, nine tenths within 58**, and it is as long to 2%. 41 of the originals' side roads are kept.
+- **Raced, all 25, twice round:** 599 of 600 pod-laps. One pod got wedged in a wall where a side road leaves (Beedo's Wild Ride). At most 27 wrecks in a lap or two; the originals, raced the same way by twelve computer pods, have up to 18 in one.
+- **Side roads that run beside the round** before they part (up to 2700 long) are one road with it there: the fork is moved to where they part. A side road's point just outside the round's edge makes a wedge that pods stick in.
+- **A side road right under the round was left out as if it were one with it:** the baker only asked whether two roads part on the map. Now also whether one is 60 over the other (`PARTED`), in any track. Test `a_side_road_under_the_round`.
+- `seats + 0x88 k` and the pods' array `[0x800A1FF0] + 0x1EE8 k` are in different orders: a racer's pod is `[seat + 0x84]`.
+
 **Triggers by kind** (from `func_8007D3CC`, `func_8007CD50` and what these call; those marked * were also seen in a race on a new track, in `raced.rs`):
 - **Flags `h[+0x26]`** (`trigger_waits`): 1 never; 2 not for a pod slower than 150; 4, 8, 0x10 not in the first, second, third lap (`[[pod+0x1E70]+0x78]` is the lap); 0x20 the player's pod only.
 - *A thing that bursts when a pod runs into it, and slows it down:* 100 (tracks 2 to 5), 102* (19, 20, 21), 202* (0 to 4, 15), 212 (12, 13).
@@ -1378,8 +1385,9 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 - **New tracks from a path** (Facts: "A track of one's own" under "The track editor"): points, width, lean, walls, ground, textures, hills, limits; the first loop is raced a full lap by all twelve, and in all 25 places.
 - **The catalogue** of what the 25 tracks contain (Facts: "What the tracks contain"), the yardstick for the user's aim: a new track can have any feature of an original.
 - **Side roads, scenery of the originals, models from Blender** (Facts: under "The track editor").
-- **Then down the list** of "What the tracks contain": ground in strips and patches, tunnels, light and fog by stretch, running textures; tracks as long as the longest originals; scenery that bursts, things that fall; things that move, as in the originals or in a way of one's own; things that topple, begin to move or blow up, from a lap on; doors and traps; the planets' own things; lights; water, ice and grates one sees through; tubes to fly in without weight; things that go away, or start over.
-- **Tests**: `editor` 95 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
+- **Then down the list** of "What the tracks contain": ground in strips and patches, tunnels, light and fog by stretch, running textures; tracks as long as the longest originals; scenery that bursts, things that fall; things that move, as in the originals or in a way of one's own; things that topple, begin to move or blow up, from a lap on; doors and traps; the planets' own things; lights; water, ice and grates one sees through; tubes to fly in without weight; things that go away, or start over. That table has no "no" left.
+- **A new track along any of the 25 ways** (Facts: "Along an original's way").
+- **Tests**: `editor` 101 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
 
 **Surprises**
 - Seen and solid pieces are apart, even for one and the same rock: the editor has a button that chooses both.
@@ -1396,5 +1404,6 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 - main is ahead of origin/main; push only when the user says so.
 
 **Suggested next step**
-1. What the user finds in stage 6.
-2. Then the rows with "no" in "What the tracks contain", in the order given below that table.
+1. What the user finds in stage 6 and in the list since then.
+2. What goes by the track's number and so is still the replaced original's (Facts, "A track of one's own"): music, how good the other racers are, the flight's length. That needs the ported code's tables, so ask first.
+3. Tracks beside the 25 instead of in their place.

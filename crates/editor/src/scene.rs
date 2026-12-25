@@ -268,14 +268,7 @@ impl Scene {
     pub fn under(&self, p: V3, but: &[What]) -> Option<(Id, f32)> {
         let mut best: Option<(Id, f32)> = None;
         for t in &self.solid {
-            let [a, b, c] = t.places;
-            let part = |a: V3, b: V3| (a[0] - p[0]) * (b[1] - p[1]) - (b[0] - p[0]) * (a[1] - p[1]);
-            let (u, v, w) = (part(b, c), part(c, a), part(a, b));
-            let whole = u + v + w;
-            if whole.abs() < 1e-3 || !(u >= 0.0 && v >= 0.0 && w >= 0.0 || u <= 0.0 && v <= 0.0 && w <= 0.0) {
-                continue;
-            }
-            let z = (u * a[2] + v * b[2] + w * c[2]) / whole;
+            let Some(z) = height(t, p) else { continue };
             let piece = &self.pieces[t.piece as usize];
             if z <= p[2] + 20.0 && piece.solid && best.is_none_or(|b| z > b.1) && !but.contains(&What::Piece(piece.mesh)) {
                 best = Some((piece.mesh, z));
@@ -327,6 +320,18 @@ pub(crate) fn footprint(corners: &[V3]) -> Vec<[f32; 2]> {
     let mut out = half(&mut p.iter().copied());
     out.extend(half(&mut p.iter().rev().copied()));
     out
+}
+
+/// How high a triangle is at a place on the map, if it is there.
+pub fn height(t: &Triangle, p: V3) -> Option<f32> {
+    let [a, b, c] = t.places;
+    let part = |a: V3, b: V3| (a[0] - p[0]) * (b[1] - p[1]) - (b[0] - p[0]) * (a[1] - p[1]);
+    let (u, v, w) = (part(b, c), part(c, a), part(a, b));
+    let whole = u + v + w;
+    if whole.abs() < 1e-3 || !(u >= 0.0 && v >= 0.0 && w >= 0.0 || u <= 0.0 && v <= 0.0 && w <= 0.0) {
+        return None;
+    }
+    Some((u * a[2] + v * b[2] + w * c[2]) / whole)
 }
 
 /// Whether a place is in an outline, or no more than `by` outside.

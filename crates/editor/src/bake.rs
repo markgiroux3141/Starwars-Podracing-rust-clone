@@ -41,6 +41,26 @@ pub struct Problem {
     pub text: String,
     /// The game couldn't take it: no race with it.
     pub stops: bool,
+    pub fault: Fault,
+}
+
+/// What kind of thing isn't right, for those that [`crate::follow`] can do something about.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Fault {
+    #[default]
+    Other,
+    /// No room for a tunnel at a fork.
+    NoTunnel,
+    /// This side road lies in the round all along.
+    NeverApart(usize),
+    /// It lies in or too close over the stretch of the point `low`: `up` above it, where it has to be `need`. Or it could be as far
+    /// aside as `aside`.
+    Over { low: usize, up: f32, need: f32, aside: [f32; 2] },
+    TooTight,
+    /// The next point is too far.
+    Long,
+    /// The road is no place for the racers to wait on.
+    Grid,
 }
 
 /// How much of what the game has room for is taken.
@@ -116,7 +136,7 @@ const FOOT: f32 = 70.0;
 /// A wall leans out by this part of its height.
 const WALL_OUT: f32 = 0.15;
 /// The land is at least this far below the road.
-const BELOW: f32 = 34.0;
+pub const BELOW: f32 = 34.0;
 /// Land around the outermost roads.
 const MARGIN: f32 = 1700.0;
 
@@ -153,6 +173,10 @@ const SINK: f32 = 1.5;
 const LEVEL: f32 = 45.0;
 /// But near a fork they are one road that parts, and in a leaning bend the edge of one is soon much higher than the other's middle.
 const LEVEL_JOINED: f32 = 160.0;
+/// The middle of a side road is so far over or under the round (besides what the round's lean makes of it): here it begins to have a
+/// height of its own, and here they are two roads, one over the other.
+const PARTS_FROM: f32 = 20.0;
+const PARTED: f32 = 60.0;
 
 /// A row of places across the way.
 #[derive(Clone)]
@@ -425,13 +449,23 @@ impl Roads {
         out
     }
 
+    /// How far a row's middle is over or under the nearest of these rows' road, without what that one's lean makes of it.
+    fn parted(&self, i: usize, of: &[usize]) -> f32 {
+        let a = &self.rows[i];
+        let Some(b) = of.iter().map(|&j| &self.rows[j]).min_by(|x, y| flat(x.at, a.at).total_cmp(&flat(y.at, a.at))) else { return 0.0 };
+        let by = sub(a.at, b.at);
+        let on = b.at[2] + (by[0] * b.ahead[0] + by[1] * b.ahead[1]) * b.ahead[2];
+        ((a.at[2] - on).abs() - (b.edge(0)[2] - b.edge(1)[2]).abs() / 2.0).max(0.0)
+    }
+
     /// Where side roads are beside the round: until the two are apart for the first time, and from the last time on.
     fn join(&mut self) {
         for w in 1..self.ways.len() {
             let way = self.ways[w].clone();
             let apart = |i: usize| {
                 let a = &self.rows[i];
-                self.near(i).into_iter().filter(|&j| self.rows[j].way == 0).all(|j| flat(a.at, self.rows[j].at) > a.half + self.rows[j].half + 2.0 * FOOT)
+                let round: Vec<usize> = self.near(i).into_iter().filter(|&j| self.rows[j].way == 0).collect();
+                round.iter().all(|&j| flat(a.at, self.rows[j].at) > a.half + self.rows[j].half + 2.0 * FOOT) || self.parted(i, &round) > PARTED
             };
             let from = way.clone().find(|&i| apart(i)).unwrap_or(way.end);
             let to = way.clone().rev().find(|&i| apart(i)).unwrap_or(way.start);
@@ -495,14 +529,16 @@ impl Roads {
         for i in self.ways[0].end..self.rows.len() {
             let w = self.rows[i].way;
             let before: Vec<usize> = near[i].iter().copied().filter(|&j| self.rows[j].way < w).collect();
+            let one = 1.0 - soft((self.parted(i, &before) - PARTS_FROM) / (PARTED - PARTS_FROM));
             for k in 0..=PARTS {
                 let p = self.rows[i].road[k];
                 let Some(b) = self.beside(&before, &self.rows[i], p) else { continue };
                 let to = b.height - SINK * w as f32;
-                let much = (1.0 - soft(b.out / EASE)) * (1.0 - soft(((b.height - p[2]).abs() / b.level - 0.55) / 0.45));
+                let much = (1.0 - soft(b.out / EASE)) * (1.0 - soft(((b.height - p[2]).abs() / b.level - 0.55) / 0.45)) * one;
                 let row = &mut self.rows[i];
                 row.road[k][2] += (to - p[2]) * much;
-                row.inside[k] = b.out < -1.0;
+                // (Under the other it is still there where the two are no longer one.)
+                row.inside[k] = b.out < -1.0 && one > 0.99;
             }
         }
         // Walls and banks.
@@ -563,7 +599,7 @@ impl Roads {
                     None
                 };
                 if let Some(text) = wrong {
-                    problems.push(Problem { at: Some(way[parts.start].of), thing: None, text, stops: false });
+                    problems.push(Problem { at: Some(way[parts.start].of), thing: None, text, stops: false, fault: Fault::Other });
                     parts.for_each(|p| r.bed_mut(&way[p]).flies = false);
                     continue;
                 }
@@ -652,9 +688,11 @@ impl Roads {
                     None => 90.0,
                 };
                 if up < need && !said.contains(&high.stretch) {
+                    let aside = times(unit([high.at[0] - low.at[0], high.at[1] - low.at[1], 0.0]), wide - between);
+                    let aside = [aside[0], aside[1]];
                     said.push(high.stretch);
                     let text = if up > BELOW { format!("It goes over another stretch, but only {up:.0} above it: it has to be {need:.0}.") } else { "It runs into another stretch.".into() };
-                    problems.push(Problem { at: Some(high.stretch), thing: None, text, stops: false });
+                    problems.push(Problem { at: Some(high.stretch), thing: None, text, stops: false, fault: Fault::Over { low: low.stretch, up, need, aside } });
                 }
             }
         }
@@ -669,7 +707,7 @@ impl Roads {
         for w in 1..self.ways.len() {
             let mut rows = self.ways[w].clone();
             if rows.all(|i| self.rows[i].joined) {
-                problems.push(Problem { at: Some(self.rows[self.ways[w].start].stretch), thing: None, text: "This side road never gets away from the round: pull its points farther out.".into(), stops: false });
+                problems.push(Problem { at: Some(self.rows[self.ways[w].start].stretch), thing: None, text: "This side road never gets away from the round: pull its points farther out.".into(), stops: false, fault: Fault::NeverApart(w - 1) });
             }
         }
     }
@@ -1247,7 +1285,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             wanted && free
         })
         .collect();
-    problems.extend(without.into_iter().map(|k| Problem { at: Some(k), thing: None, text: "Where a side road leaves or comes back there can't be a tunnel: it is left out there.".into(), stops: false }));
+    problems.extend(without.into_iter().map(|k| Problem { at: Some(k), thing: None, text: "Where a side road leaves or comes back there can't be a tunnel: it is left out there.".into(), stops: false, fault: Fault::NoTunnel }));
     let before: Vec<Option<usize>> = (0..rows.len()).map(|i| if i > roads.ways[rows[i].way].start { Some(i - 1) } else { (rows[i].way == 0).then(|| roads.ways[0].end - 1) }).collect();
     // It is dark in there.
     let dim: Vec<f32> = (0..rows.len()).map(|i| match (roofed[i], before[i].is_some_and(|b| roofed[b])) {
@@ -1513,7 +1551,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             let prop = shelf.prop(game, &t.source, planet);
             let high = ground.below(t, prop.as_deref().ok());
             feet.push([t.at[0], t.at[1], high + t.up]);
-            let mut say = |text: String| problems.push(Problem { at: None, thing: Some(k), text, stops: false });
+            let mut say = |text: String| problems.push(Problem { at: None, thing: Some(k), text, stops: false, fault: Fault::Other });
             let prop = match prop {
                 Ok(p) => p,
                 Err(e) => {
@@ -1613,7 +1651,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
 
     problems.extend(put_triggers(&mut w.track, events, &paved));
     if lights.len() > MOST_LIGHTS {
-        problems.push(Problem { at: None, thing: None, text: format!("There are {} lights: the game shows the first {MOST_LIGHTS}.", lights.len()), stops: false });
+        problems.push(Problem { at: None, thing: None, text: format!("There are {} lights: the game shows the first {MOST_LIGHTS}.", lights.len()), stops: false, fault: Fault::Other });
     }
     if !lights.is_empty() {
         const LIGHT: u32 = u32::from_be_bytes(*b"LStr");
@@ -1825,7 +1863,7 @@ fn busiest(b: &Baked, r: &Recipe, roads: &Roads, air: &Air) -> (usize, Option<us
 /// Problems and gauges.
 fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, air: &Air) {
     let rows = &roads.rows;
-    let mut say = |at: Option<usize>, stops: bool, text: String| b.problems.push(Problem { at, thing: None, text, stops });
+    let mut say = |at: Option<usize>, stops: bool, fault: Fault, text: String| b.problems.push(Problem { at, thing: None, text, stops, fault });
     let n = r.count();
     let ways = r.ways();
     for k in 0..n {
@@ -1841,26 +1879,26 @@ fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, air: &Air) {
             length(way) > 10.0 && (0..2).any(|s| !a.open[s] && on(a.top(s), b.top(s)))
         });
         if tight {
-            say(Some(k), false, "The bend is too tight for a road this wide.".into());
+            say(Some(k), false, Fault::TooTight, "The bend is too tight for a road this wide.".into());
         }
         // (One flies up and down a tube, but its ends are for driving.)
         let level = |i: usize| rows[i].flight == 0 || i.checked_sub(1).is_none_or(|b| rows[b].flight == 0) || rows[i].flight & LAND != 0;
         let steep = here.iter().filter(|&&i| level(i)).map(|&i| rows[i].ahead[2].abs() / rows[i].ahead[0].hypot(rows[i].ahead[1]).max(0.01)).fold(0.0, f32::max);
         if steep > 0.4 {
-            say(Some(k), false, format!("It is very steep ({:.0} %): pods lose the ground or stand still.", steep * 100.0));
+            say(Some(k), false, Fault::Other, format!("It is very steep ({:.0} %): pods lose the ground or stand still.", steep * 100.0));
         }
         let p = r.point(k).unwrap();
         if here.iter().any(|&i| rows[i].flight != 0) && p.width < 140.0 {
-            say(Some(k), false, "The tube is narrow for flying: make it 140 wide or more.".into());
+            say(Some(k), false, Fault::Other, "The tube is narrow for flying: make it 140 wide or more.".into());
         } else if p.width < 70.0 {
-            say(Some(k), false, "The road is very narrow here: a pod is about 40 wide.".into());
+            say(Some(k), false, Fault::Other, "The road is very narrow here: a pod is about 40 wide.".into());
         }
         let to = ways.iter().flatten().find(|s| s.from == k).unwrap().to;
         let long = length(sub(r.point(to).unwrap().at, p.at));
         if long < 30.0 {
-            say(Some(k), true, "This point and the next are in the same place.".into());
+            say(Some(k), true, Fault::Other, "This point and the next are in the same place.".into());
         } else if long > 3000.0 {
-            say(Some(k), false, "It is a long way to the next point: put one between them.".into());
+            say(Some(k), false, Fault::Long, "It is a long way to the next point: put one between them.".into());
         }
     }
     // The grid: rows of four, 20 apart, from 100 to 190 behind the first point, straight back whatever the road does.
@@ -1871,7 +1909,7 @@ fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, air: &Air) {
         flat(near.at, p) + 45.0 > near.half || (near.at[2] - p[2]).abs() > 25.0
     });
     if off {
-        say(Some(0), false, "The racers wait up to 190 behind the first point, four in a row: the road has to be straight, level and 100 wide there.".into());
+        say(Some(0), false, Fault::Grid, "The racers wait up to 190 behind the first point, four in a row: the road has to be straight, level and 100 wide there.".into());
     }
     // (`func_80070BBC`: a wrecked pod looks along the way, a tenth of a stretch at a time, for ground without these, with nobody near,
     // and never stops looking.)
@@ -1883,7 +1921,7 @@ fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, air: &Air) {
     });
     let many = ways[0].iter().filter(|s| safe(r.bed(s))).count();
     if many < 3.min(ways[0].len()) {
-        say(None, true, "Nearly all of the road is lava, a fall or \"a pod isn't put back here\": a wrecked pod has nowhere to start again.".into());
+        say(None, true, Fault::Other, "Nearly all of the road is lava, a fall or \"a pod isn't put back here\": a wrecked pod has nowhere to start again.".into());
     }
     let (meshes, crowded) = busiest(b, r, roads, air);
     let far = rows.iter().flat_map(|r| r.at).map(f32::abs).fold(0.0, f32::max) + MARGIN;
@@ -1896,7 +1934,7 @@ fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, air: &Air) {
     ];
     for g in &b.gauges {
         if g.used > g.room {
-            b.problems.push(Problem { at: crowded.filter(|_| g.name == "Picture"), thing: None, text: format!("{}: {:.0} of {:.0} ({}).", g.name, g.used, g.room, g.what), stops: true });
+            b.problems.push(Problem { at: crowded.filter(|_| g.name == "Picture"), thing: None, text: format!("{}: {:.0} of {:.0} ({}).", g.name, g.used, g.room, g.what), stops: true, fault: Fault::Other });
         }
     }
     b.problems.sort_by_key(|p| !p.stops);

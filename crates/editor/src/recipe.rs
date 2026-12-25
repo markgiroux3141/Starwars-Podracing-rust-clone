@@ -309,6 +309,15 @@ pub const GROUNDS: [u32; 17] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 17, 12, 13, 14, 
 /// The race's path is this high above the road, as most of the originals'.
 pub const ABOVE: f32 = 8.0;
 
+/// The two places that say how a way bends at a point between two others.
+pub fn bent(before: V3, at: V3, after: V3) -> [V3; 2] {
+    let (a, b) = (sub(at, before), sub(after, at));
+    let (long_a, long_b) = (length(a).max(1.0), length(b).max(1.0));
+    // (The nearer neighbour counts more, or the way would swing out beside a far one.)
+    let way = unit(add(times(a, long_b / long_a), times(b, long_a / long_b)));
+    [sub(at, times(way, long_a / 3.0)), add(at, times(way, long_b / 3.0))]
+}
+
 /// As few points as a round can have.
 pub const FEWEST: usize = 4;
 
@@ -436,11 +445,7 @@ impl Recipe {
     pub fn handles(&self, k: usize) -> [V3; 2] {
         let [before, after] = self.beside_it(k);
         let [before, at, after] = [before, k, after].map(|k| self.point(k).unwrap().at);
-        let (a, b) = (sub(at, before), sub(after, at));
-        let (long_a, long_b) = (length(a).max(1.0), length(b).max(1.0));
-        // (The nearer neighbour counts more, or the way would swing out beside a far one.)
-        let way = unit(add(times(a, long_b / long_a), times(b, long_a / long_b)));
-        [sub(at, times(way, long_a / 3.0)), add(at, times(way, long_b / 3.0))]
+        bent(before, at, after)
     }
 
     /// The race's path.

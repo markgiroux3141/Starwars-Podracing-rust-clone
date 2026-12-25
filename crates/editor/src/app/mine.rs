@@ -43,12 +43,19 @@ impl App {
         all
     }
 
-    pub(super) fn new_track(&mut self) {
-        // (The place it takes and its look: those of the training course, which every player has.)
-        match Own::new(&self.game, &mut self.shelf, 0, 0) {
+    pub(super) fn new_track(&mut self, like: Option<usize>) {
+        // (The place it takes, and a simple one's look: those of the training course, which every player has.)
+        let made = match like {
+            Some(k) => Own::along(&self.game, &mut self.shelf, 0, k),
+            None => Own::new(&self.game, &mut self.shelf, 0, 0),
+        };
+        match made {
             Ok(o) => {
                 self.put_up(o);
-                self.say("A new track. Drag its points, or press Play at once.");
+                match like {
+                    Some(k) => self.say(format!("A new track that goes where {} goes. Drag its points, or press Play at once.", self.game.places[k].first_name)),
+                    None => self.say("A new track. Drag its points, or press Play at once."),
+                }
             }
             Err(e) => self.note = (e, true),
         }
@@ -222,6 +229,17 @@ impl App {
         if ui.button("+ New track").clicked() {
             wanted = Some(super::Leaving::New);
         }
+        let along = ui.menu_button("+ New track along ...", |ui| {
+            egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
+                for (k, p) in self.game.places.iter().enumerate() {
+                    if ui.button(&p.first_name).clicked() {
+                        wanted = Some(super::Leaving::Along(k));
+                        ui.close();
+                    }
+                }
+            });
+        });
+        along.response.on_hover_text("One that goes where an original goes, with its turns, hills, tunnels and side roads, to change as you like. Its scenery is not taken over");
         wanted
     }
 

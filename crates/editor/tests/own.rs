@@ -1430,3 +1430,74 @@ fn the_planets_own_things() {
     assert!(!stops(Native::Flame, 4, 50, &mut shelf) && stops(Native::Flame, 4, 51, &mut shelf));
     assert!(!stops(Native::Sign, 1, 30, &mut shelf) && stops(Native::Sign, 1, 31, &mut shelf));
 }
+
+/// A new track along each original: it goes where that one's path goes and is as long, the game can take it, the racers have a place
+/// to wait, no two of its roads lie in one another (but where Grabvine Gateway's own do), and one flies where one flies there.
+#[test]
+fn along_the_originals() {
+    let Some(game) = game("own-along") else { return };
+    let one = |n: usize| {
+        let mut shelf = Shelf::default();
+        let r = Recipe::along(&game, &mut shelf, n, "Along", 0).unwrap();
+        assert_eq!(Recipe::of(&r.text()).unwrap(), r, "{n}");
+        let b = bake(&r, &game, &mut shelf).unwrap();
+        let bad: Vec<_> = b.problems.iter().filter(|p| p.stops || p.text.contains("racers") || n != 13 && p.text.contains("another stretch")).collect();
+        assert!(bad.is_empty(), "{n}: {bad:?}");
+        assert_eq!(r.sky, n);
+        assert_eq!(r.beds().any(|b| b.flies), [19, 20, 21].contains(&n), "{n}");
+
+        let new: Vec<V3> = r.ways()[0].iter().flat_map(|s| (0..20).map(|i| along(&b.path, s.from, s.to, i as f32 / 20.0)).collect::<Vec<_>>()).collect();
+        let (_, path) = game.original(n).unwrap();
+        let (mut old, mut k) = (vec![], 0);
+        loop {
+            let next = path.points[k].next[0] as usize;
+            old.extend((0..20).map(|i| along(&path, k, next, i as f32 / 20.0)));
+            k = next;
+            if k == 0 {
+                break;
+            }
+        }
+        let long = |way: &[V3]| (0..way.len()).map(|i| length(sub(way[(i + 1) % way.len()], way[i]))).sum::<f32>();
+        assert!((long(&new) / long(&old) - 1.0).abs() < 0.02, "{n}: {} instead of {}", long(&new), long(&old));
+        let mut off: Vec<f32> = old.iter().map(|p| new.iter().map(|q| length(sub(*p, *q))).fold(f32::MAX, f32::min)).collect();
+        off.sort_by(f32::total_cmp);
+        // (To the middle of the road, where the path keeps to one side.)
+        assert!(off[off.len() / 2] < 40.0 && off[off.len() * 9 / 10] < 120.0, "{n}: {} {}", off[off.len() / 2], off[off.len() * 9 / 10]);
+        r.sides.len()
+    };
+    let one = &one;
+    let sides: usize = std::thread::scope(|s| (0..5).map(|p| s.spawn(move || (p..25).step_by(5).map(one).sum::<usize>())).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).sum());
+    println!("{sides} side roads in all");
+    assert!(sides > 40);
+}
+
+/// A side road that goes down and runs right under the round is a road of its own there: ground at both heights, all along.
+#[test]
+fn a_side_road_under_the_round() {
+    let Some(game) = game("own-under") else { return };
+    let mut shelf = Shelf::default();
+    let mut r = round(&game, &mut shelf, 0);
+    let first = r.branch(6).unwrap();
+    let to = r.sides[0].to;
+    let points: Vec<_> = (7..to).map(|k| r.points[k].clone()).collect();
+    assert_eq!(points.len(), r.sides[0].points.len());
+    for (p, q) in r.sides[0].points.iter_mut().zip(points) {
+        *p = q;
+        p.at[2] -= 130.0;
+        p.width *= 0.7;
+    }
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    let s = scene(&game, &b);
+    let way = &r.ways()[1];
+    let mut looked = 0;
+    // (Not the ways down and up, which go through the round's road.)
+    for part in &way[1..way.len() - 1] {
+        for i in 0..20 {
+            let p = along(&b.path, part.from, part.to, i as f32 / 20.0);
+            let ground: Vec<f32> = through(&s, p).into_iter().map(|h| h.0 - (p[2] - ABOVE)).collect();
+            assert!(ground.iter().any(|h| h.abs() < 3.0) && ground.iter().any(|h| (h - 130.0).abs() < 25.0), "{part:?} {i}: {ground:?}");
+            looked += 1;
+        }
+    }
+    assert!(looked >= 40 && first == r.points.len());
+}

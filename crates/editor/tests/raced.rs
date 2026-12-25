@@ -505,6 +505,33 @@ fn a_long_track() {
     });
 }
 
+/// New tracks along the ways of originals: one flown in part, one of tunnels and side roads, one that comes back beside itself.
+fn along_an_original(like: usize) {
+    let assets = root().join("assets");
+    if !assets::folder::is_there(&assets).unwrap_or(false) {
+        eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
+        return;
+    }
+    let game = Game::open(&assets, &root().join("target/no-changes")).unwrap();
+    let made = Recipe::along(&game, &mut Shelf::default(), like, "Along", 0).unwrap();
+    goes_round(&format!("own-along-{like}"), |r| *r = made);
+}
+
+#[test]
+fn along_vengeance() {
+    along_an_original(19);
+}
+
+#[test]
+fn along_sunken_city() {
+    along_an_original(7);
+}
+
+#[test]
+fn along_baroo_coast() {
+    along_an_original(12);
+}
+
 fn goes_round(name: &str, change: impl FnOnce(&mut Recipe)) {
     round_and_seen(name, change, |_| {});
 }
@@ -526,7 +553,10 @@ fn round_and_seen(name: &str, change: impl FnOnce(&mut Recipe), mut see: impl Fn
     let mut own = Own::new(&game, &mut shelf, 0, 0).unwrap();
     change(&mut own.doc.now);
     own.again(&game, &mut shelf).unwrap();
-    assert!(own.baked.problems.is_empty(), "{:?}", own.baked.problems);
+    // (Some originals go down steeply, and a track along one does too.)
+    let known = |text: &str| name.starts_with("own-along") && text.starts_with("It is very steep");
+    let wrong: Vec<_> = own.baked.problems.iter().filter(|p| p.stops || !known(&p.text)).collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
     assert!(matches!(own.save(&mut game, &mut shelf).unwrap(), Kept::InGame));
     let gauge = |name: &str| own.baked.gauges.iter().find(|g| g.name == name).unwrap_or_else(|| panic!("no {name}"));
 

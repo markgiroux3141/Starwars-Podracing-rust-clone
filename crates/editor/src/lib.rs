@@ -9,6 +9,7 @@ pub mod describe;
 pub mod document;
 pub mod draw;
 pub mod events;
+pub mod follow;
 pub mod game;
 pub mod ground;
 pub mod maths;

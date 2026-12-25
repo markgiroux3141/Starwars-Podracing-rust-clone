@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use assets::track::{Id, Item, Surface, Track, Trigger};
 
-use crate::bake::{flat, Problem, Row};
+use crate::bake::{Fault, flat, Problem, Row};
 use crate::maths::{add, sub, times, unit, V3};
 use crate::native::Native;
 use crate::recipe::{Event, Happens};
@@ -162,7 +162,7 @@ pub(crate) fn falling<'a>(rows: &'a [Row], falls: &'a impl Fn(&Row) -> bool) -> 
 /// on several pieces and a piece can have several triggers, which form a chain; so pieces that share one all get the same chain.
 pub(crate) fn put_triggers(track: &mut Track, events: Vec<Meant>, paved: &HashSet<Id>) -> Vec<Problem> {
     let mut problems = vec![];
-    let mut say = |thing: Option<usize>, stops: bool, text: &str| problems.push(Problem { at: None, thing, text: text.into(), stops });
+    let mut say = |thing: Option<usize>, stops: bool, text: &str| problems.push(Problem { at: None, thing, text: text.into(), stops, fault: Fault::Other });
     let mut roads: Vec<Id> = paved.iter().copied().collect();
     roads.sort_unstable_by_key(|id| id.0);
     // Chains, each with the pieces it is for.

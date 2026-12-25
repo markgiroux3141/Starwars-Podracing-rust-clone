@@ -46,6 +46,8 @@ enum Leaving {
     /// A track of one's own, by its folder; or a new one.
     Own(String),
     New,
+    /// A new one along the way of this original.
+    Along(usize),
     Close,
 }
 
@@ -487,7 +489,8 @@ impl App {
         match to {
             Leaving::To(k) => self.open(k),
             Leaving::Own(folder) => self.open_own(&folder),
-            Leaving::New => self.new_track(),
+            Leaving::New => self.new_track(None),
+            Leaving::Along(k) => self.new_track(Some(k)),
             Leaving::Close => {}
         }
     }
@@ -1260,7 +1263,7 @@ mod tests {
     #[test]
     fn scenery_by_hand() {
         let Some(mut desk) = Desk::new("window-things") else { return };
-        desk.app.new_track();
+        desk.app.new_track(None);
         let own = |d: &Desk| d.app.own.as_ref().unwrap().doc.now.clone();
         let first = own(&desk);
         desk.app.open_store();
@@ -1321,7 +1324,7 @@ mod tests {
         std::fs::create_dir_all(&to).unwrap();
         let hut = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/hut.glb")).unwrap();
         std::fs::write(to.join("hut.glb"), &hut).unwrap();
-        desk.app.new_track();
+        desk.app.new_track(None);
         desk.app.open_store();
         desk.app.store.as_mut().unwrap().from = things::From::Mine;
         (0..3).for_each(|_| desk.picture(vec![]));
@@ -1352,7 +1355,7 @@ mod tests {
     fn movement_by_hand() {
         let Some(mut desk) = Desk::new("window-motion") else { return };
         desk.size = vec2(1500.0, 1400.0);
-        desk.app.new_track();
+        desk.app.new_track(None);
         let thing = |d: &Desk| d.app.own.as_ref().unwrap().doc.now.things[0].clone();
         let anims = |d: &Desk| editor::moving::moved_nodes(&d.app.own.as_ref().unwrap().baked.track).len();
         let p = desk.app.shelf.props(&desk.app.game, 13).unwrap().iter().find(|p| p.moves()).unwrap().clone();
@@ -1390,13 +1393,29 @@ mod tests {
         assert!(!desk.words.iter().any(|w| w.0 == "Moves as it does there") && desk.words.iter().any(|w| w.0 == "Turns"));
     }
 
+    /// A new track along an original's way, from the list on the left.
+    #[test]
+    fn along_an_original_by_hand() {
+        let Some(mut desk) = Desk::new("window-along") else { return };
+        desk.size = vec2(1500.0, 1400.0);
+        (0..3).for_each(|_| desk.picture(vec![]));
+        desk.press("+ New track along ...");
+        // (The name is in the list behind as well: the button is what came last.)
+        (0..3).for_each(|_| desk.picture(vec![]));
+        let at = desk.words.iter().rfind(|w| w.0 == "Scrapper's Run").unwrap().1.center();
+        desk.click(at);
+        let own = desk.app.own.as_ref().expect("the new track");
+        assert_eq!((own.doc.now.sky, own.doc.now.place, own.folder.is_none()), (9, 0, true));
+        assert!(own.doc.now.points.len() > 30 && desk.app.unsaved());
+    }
+
     /// The planet's own things from the store, and what happens to a thing, chosen in the panel.
     #[test]
     fn events_by_hand() {
         use editor::recipe::Event;
         let Some(mut desk) = Desk::new("window-events") else { return };
         desk.size = vec2(1500.0, 1400.0);
-        desk.app.new_track();
+        desk.app.new_track(None);
         let thing = |d: &Desk, k: usize| d.app.own.as_ref().unwrap().doc.now.things[k].clone();
         desk.app.open_store();
         desk.app.store.as_mut().unwrap().from = things::From::Planet;
@@ -1442,7 +1461,7 @@ mod tests {
     #[test]
     fn side_road_by_hand() {
         let Some(mut desk) = Desk::new("window-side") else { return };
-        desk.app.new_track();
+        desk.app.new_track(None);
         let own = |d: &Desk| d.app.own.as_ref().unwrap().doc.now.clone();
         let first = own(&desk);
         let n = first.points.len();
@@ -1480,7 +1499,7 @@ mod tests {
         let Some(mut desk) = Desk::new("window-stretch") else { return };
         // (Tall enough for the whole panel.)
         desk.size = vec2(1500.0, 2400.0);
-        desk.app.new_track();
+        desk.app.new_track(None);
         let bed = |d: &Desk| d.app.own.as_ref().unwrap().doc.now.points[3].bed.clone();
         desk.app.choose(vec![What::Point(3)]);
         let plain = bed(&desk);
@@ -1542,7 +1561,7 @@ mod tests {
     #[test]
     fn own_track_by_hand() {
         let Some(mut desk) = Desk::new("window-own") else { return };
-        desk.app.new_track();
+        desk.app.new_track(None);
         (0..3).for_each(|_| desk.picture(vec![]));
         let own = |d: &Desk| d.app.own.as_ref().unwrap().doc.now.clone();
         let first = own(&desk);
@@ -1597,7 +1616,7 @@ mod tests {
         let Some(mut desk) = Desk::new("window-asks") else { return };
         desk.app.doc.change("move", |s| change::moved(s, &[What::Point(3)], &Move::by([5.0, 0.0, 0.0]))).unwrap();
         assert!(desk.app.save());
-        desk.app.new_track();
+        desk.app.new_track(None);
         desk.picture(vec![]);
         assert!(!desk.app.save() && desk.app.asked == Some(false));
         desk.picture(vec![]);

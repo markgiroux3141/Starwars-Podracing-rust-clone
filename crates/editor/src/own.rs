@@ -85,6 +85,12 @@ pub fn game_name(name: &str, first: &str) -> String {
     format!("{}{short}", "~".repeat(marks))
 }
 
+/// A name that no track has yet.
+fn free_name(game: &Game) -> String {
+    let names: Vec<String> = list(game).into_iter().map(|e| e.name.to_lowercase()).collect();
+    (1..).map(|k| if k == 1 { "My track".to_string() } else { format!("My track {k}") }).find(|n| !names.contains(&n.to_lowercase())).unwrap()
+}
+
 /// A track of one's own that is open.
 pub struct Own {
     pub doc: Document<Recipe>,
@@ -106,11 +112,19 @@ pub enum Saved {
 impl Own {
     /// A simple round, not saved yet.
     pub fn new(game: &Game, shelf: &mut Shelf, place: usize, sky: usize) -> Outcome<Own> {
-        let names: Vec<String> = list(game).into_iter().map(|e| e.name.to_lowercase()).collect();
-        let name = (1..).map(|k| if k == 1 { "My track".to_string() } else { format!("My track {k}") }).find(|n| !names.contains(&n.to_lowercase())).unwrap();
-        let recipe = Recipe::new(&name, place, sky, shelf.coats(game, sky)?.usual());
+        let recipe = Recipe::new(&free_name(game), place, sky, shelf.coats(game, sky)?.usual());
+        Own::unsaved(game, shelf, recipe)
+    }
+
+    /// One along the way of an original, not saved yet.
+    pub fn along(game: &Game, shelf: &mut Shelf, place: usize, like: usize) -> Outcome<Own> {
+        let recipe = Recipe::along(game, shelf, like, &free_name(game), place)?;
+        Own::unsaved(game, shelf, recipe)
+    }
+
+    fn unsaved(game: &Game, shelf: &mut Shelf, recipe: Recipe) -> Outcome<Own> {
         let baked = bake(&recipe, game, shelf)?;
-        let mut doc = Document::new(place, recipe);
+        let mut doc = Document::new(recipe.place, recipe);
         doc.is_new();
         Ok(Own { doc, baked, folder: None, in_game: None })
     }
