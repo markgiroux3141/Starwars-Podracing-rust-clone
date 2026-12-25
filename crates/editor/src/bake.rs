@@ -1545,6 +1545,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             }
             let happens = t.happens.map(|h| (h, h.what.kind(planet)));
             let near = &rows[nearest(rows, feet[k])];
+            let moving = w.track.anims.as_ref().map_or(0, Vec::len);
             let made = if t.happens.is_some_and(|h| h.what == Event::Topples) {
                 // (On the road it falls ahead.)
                 let to = sub(near.at, feet[k]);
@@ -1569,12 +1570,25 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             }
             let mut nodes = made.nodes;
             if let Some((h, kind)) = happens {
-                let nothing = h.what.moves() && !t.motion.as_ref().is_some_and(Motion::moves);
+                // What moves of it, each once: a node can turn and go.
+                let mut movers: Vec<Id> = vec![];
+                for &a in w.track.anims.iter().flatten().skip(moving) {
+                    if let Item::Anim(Anim { target: Some(t), .. }) = w.track.item(a) {
+                        if !movers.contains(&t.item) {
+                            movers.push(t.item);
+                        }
+                    }
+                }
+                let nothing = h.what.needs_one() && if h.what.moves() { !t.motion.as_ref().is_some_and(Motion::moves) } else { movers.is_empty() };
                 let boxes = made.pieces.iter().filter_map(|(id, p)| Some(corners_of(&w.track.mesh(*id)?.bounds).map(|c| placed(p, c)))).flatten();
                 let around = bounds(boxes);
                 match (kind, around) {
                     (None, _) => say("The game can't do that on this planet: it has no fire for it there.".into()),
                     _ if nothing => say("It has no movement that could begin: choose one.".into()),
+                    // (The game starts what moves the trigger's own node, not what is below it.)
+                    (Some(kind), Some(_)) if h.what == Event::StartsOver => {
+                        events.extend(movers.into_iter().map(|node| Meant::new(coming(feet[k], node, kind, &h, rows, round), Some(k))));
+                    }
                     (Some(kind), Some(around)) => {
                         // (All of it under one node: what the trigger moves or hides.)
                         let node = Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children: nodes.into_iter().map(Some).collect(), shape: Shape::Plain };

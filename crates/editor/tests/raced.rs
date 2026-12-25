@@ -752,15 +752,15 @@ fn farthest(d: &Drive) -> f32 {
     d.places.iter().map(|p| p[1]).fold(f32::MIN, f32::max)
 }
 
-/// A hut as wide as the road that blows up in the third lap: then the pod gets through, in the first it is held.
-fn blows_up(place: usize) {
-    let name = format!("own-blows-up-{place}");
-    let Some((custom, own)) = own_track(&name, place, |r| r.things.push(Thing { happens: Some(Happens { what: Event::BlowsUp, lap: 3 }), ..hut([0.0, 700.0], 5.0) })) else { return };
+/// A hut as wide as the road that is gone in the third lap: then the pod gets through, in the first it is held.
+fn is_gone(what: Event, name: &str, place: usize) {
+    let name = format!("own-{name}-{place}");
+    let Some((custom, own)) = own_track(&name, place, |r| r.things.push(Thing { happens: Some(Happens { what, lap: 3 }), ..hut([0.0, 700.0], 5.0) })) else { return };
     // (It says that it stands in the way.)
     assert_eq!(own.baked.problems.len(), 1, "{:?}", own.baked.problems);
     let [first, third] = std::thread::scope(|s| {
-        let custom = &custom;
-        [1, 3].map(|lap| s.spawn(move || farthest(&drive_in_lap(custom, place, &format!("own-blows-up-{place}-{lap}"), 11, lap)))).map(|t| t.join().unwrap())
+        let (custom, name) = (&custom, &name);
+        [1, 3].map(|lap| s.spawn(move || farthest(&drive_in_lap(custom, place, &format!("{name}-{lap}"), 11, lap)))).map(|t| t.join().unwrap())
     });
     println!("{place}: {first:.0} in the first lap, {third:.0} in the third");
     assert!(first < 700.0 && third > 900.0, "{first} {third}");
@@ -768,22 +768,63 @@ fn blows_up(place: usize) {
 
 #[test]
 fn a_wall_blows_up_on_tatooine() {
-    blows_up(0);
+    is_gone(Event::BlowsUp, "blows-up", 0);
 }
 
 #[test]
 fn a_wall_blows_up_on_ando_prime() {
-    blows_up(2);
+    is_gone(Event::BlowsUp, "blows-up", 2);
 }
 
 #[test]
 fn a_wall_blows_up_on_aquilaris() {
-    blows_up(6);
+    is_gone(Event::BlowsUp, "blows-up", 6);
 }
 
 #[test]
 fn a_wall_blows_up_on_baroonda() {
-    blows_up(12);
+    is_gone(Event::BlowsUp, "blows-up", 12);
+}
+
+#[test]
+fn a_wall_goes_away() {
+    is_gone(Event::Vanishes, "goes-away", 0);
+}
+
+/// What goes there and back again and again starts anew as the first pod comes near, and then goes on. (It waits at its beginning from
+/// where the pod comes on the piece of the road that has the trigger.)
+#[test]
+fn a_movement_starts_over() {
+    let begins = |happens| {
+        let motion = Some(Motion { turns: 0.0, about: About::Upright, goes: [0.0, 0.0, 200.0], seconds: 30.0 });
+        let (custom, own) = own_track(&format!("own-starts-over-{}", happens as u8), 0, |r| {
+            r.things.push(Thing { happens: Some(Happens::new(Event::StartsOver)).filter(|_| happens), motion, up: 60.0, ..hut([0.0, 1400.0], 1.0) });
+        })?;
+        assert!(own.baked.problems.is_empty(), "{:?}", own.baked.problems);
+        let machine: Arc<Machine> = racer::machine(assets::folder::cartridge(&root().join("assets"), Some(&custom)).unwrap().into(), None);
+        racer::race::to_the_line(&machine, 0).unwrap();
+        racer::draw(&machine, None);
+        // How far its time has come, and how far the first pod, five times a second.
+        let seen: Vec<(f32, f32)> = (0..70).map(|_| {
+            machine.run(12).unwrap();
+            machine.look(|r, _| {
+                let m = r.mem();
+                let mut anims = (0..m.read_u32(0x8009_A2A0)).map(|k| m.read_u32(0x800A_F4C0 + 4 * k)).filter(|&a| a != 0);
+                let ours = anims.find(|&a| m.read_u32(a + 0x100) & 0xF == 9 && m.read_f32(a + 0xFC) == 30.0).expect("its movement");
+                let first = m.read_u32(0x800A_1FF0);
+                (m.read_f32(ours + 0x114), (0..12).map(|k| m.read_f32(first + 0x1EE8 * k + 0x54)).fold(f32::MIN, f32::max))
+            })
+        }).collect();
+        Some(seen)
+    };
+    let (Some(plain), Some(anew)) = (begins(false), begins(true)) else { return };
+    let goes_on = |all: &[(f32, f32)]| all.windows(2).all(|w| (0.15..0.3).contains(&(w[1].0 - w[0].0)));
+    assert!(goes_on(&plain), "{plain:?}");
+    let stops = anew.iter().position(|s| s.0 == 0.0).expect("it is at its beginning");
+    let goes = anew.iter().rposition(|s| s.0 == 0.0).unwrap();
+    assert!(goes_on(&anew[..stops]) && anew[stops..=goes].iter().all(|s| s.0 == 0.0) && goes_on(&anew[goes + 1..]), "{anew:?}");
+    // (900 before it, or a little later: the row there.)
+    assert!((350.0..600.0).contains(&anew[goes].1) && anew.len() > goes + 30, "it goes again with the first pod at {}", anew[goes].1);
 }
 
 /// Huts one on the other beside the road topple over it before the pod comes: it is held where they lie. The gate goes up before it,

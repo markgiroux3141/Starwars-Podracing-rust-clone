@@ -1419,19 +1419,22 @@ mod tests {
             ("It topples over", "It blows up", Event::BlowsUp),
             ("It blows up", "It costs an engine", Event::CostsEngine),
             ("It costs an engine", "It opens and shuts", Event::OpensAndShuts),
-            ("It opens and shuts", "It begins to move", Event::SetsOff),
+            ("It opens and shuts", "It goes away", Event::Vanishes),
+            ("It goes away", "It starts over", Event::StartsOver),
+            ("It starts over", "It begins to move", Event::SetsOff),
         ] {
             desk.press(was);
             desk.press(text);
             let now = thing(&desk, 1);
             assert_eq!(now.happens.map(|h| (h.what, h.lap)), Some((what, what.first())));
-            assert_eq!(now.motion.is_some(), what.moves());
+            // (What was made to move once goes on having its movement.)
+            assert!(now.motion.is_some() || !what.needs_one());
         }
         (0..3).for_each(|_| desk.picture(vec![]));
         let lap = desk.words.iter().find(|w| w.0 == "From lap").expect("the lap").1;
         desk.drag(lap.right_center() + vec2(20.0, 0.0), vec2(60.0, 0.0));
         assert!(thing(&desk, 1).happens.is_some_and(|h| h.lap > 1 && h.what == Event::SetsOff));
-        (0..7).for_each(|_| desk.key(Key::Z, Modifiers::COMMAND));
+        (0..9).for_each(|_| desk.key(Key::Z, Modifiers::COMMAND));
         assert_eq!(thing(&desk, 1), plain);
     }
 

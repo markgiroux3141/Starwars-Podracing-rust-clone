@@ -43,6 +43,8 @@ impl Event {
             (Event::Topples | Event::SetsOff, _) => Some(105),
             (Event::BlowsUp, 0..=2) => Some(306),
             (Event::BlowsUp, 4) => Some(213),
+            (Event::Vanishes, _) => Some(103),
+            (Event::StartsOver, _) => Some(304),
             (Event::OpensAndShuts, _) => Some(307),
             (Event::CostsEngine, _) => Some(LINE),
             _ => None,

@@ -177,6 +177,10 @@ pub enum Event {
     SetsOff,
     /// The ground shakes, then it bursts, before the player's pod is there. Not in the first lap: the game has it so.
     BlowsUp,
+    /// It is gone, all at once and without a sound, before the first pod is there.
+    Vanishes,
+    /// Its movement, which goes on and on, starts anew as the first pod comes: so that it is where it is wanted then.
+    StartsOver,
     /// Its movement: there when a pod comes, back when the next one does, and so on; again after 3 seconds at the soonest.
     OpensAndShuts,
     /// A pod of a player that goes through it loses an engine, each time. (The others' don't.)
@@ -184,11 +188,13 @@ pub enum Event {
 }
 
 impl Event {
-    pub const ALL: [(Event, &str); 6] = [
+    pub const ALL: [(Event, &str); 8] = [
         (Event::Bursts, "bursts"),
         (Event::Topples, "topples"),
         (Event::SetsOff, "sets off"),
         (Event::BlowsUp, "blows up"),
+        (Event::Vanishes, "vanishes"),
+        (Event::StartsOver, "starts over"),
         (Event::OpensAndShuts, "opens and shuts"),
         (Event::CostsEngine, "costs an engine"),
     ];
@@ -196,6 +202,11 @@ impl Event {
     /// It is the thing's movement that begins.
     pub fn moves(self) -> bool {
         matches!(self, Event::SetsOff | Event::OpensAndShuts)
+    }
+
+    /// It needs a movement.
+    pub fn needs_one(self) -> bool {
+        self.moves() || self == Event::StartsOver
     }
 
     /// When a pod is at the thing itself, not before it.

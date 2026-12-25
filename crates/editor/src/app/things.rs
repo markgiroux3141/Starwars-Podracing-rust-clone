@@ -280,11 +280,13 @@ impl App {
 
     /// What happens to the things in a race. Shown is the first's.
     fn own_event(&mut self, ui: &mut egui::Ui, things: &[usize], now: &mut Recipe, name: &mut &'static str) {
-        const TEXTS: [(Event, &str, &str); 6] = [
+        const TEXTS: [(Event, &str, &str); 8] = [
             (Event::Bursts, "It bursts when a pod hits it", "For pods that are fast enough. It slows them down. It has to stand on the road or at its edge."),
             (Event::Topples, "It topples over", "Towards the road, or ahead if it stands on it. The ground shakes, and pods run into it where it lies."),
             (Event::SetsOff, "It begins to move", "It goes where you say below, and stays there: a gate that opens, a bridge that comes down."),
             (Event::BlowsUp, "It blows up", "The ground shakes, then it is gone: a wall that opens a new way. The game does it from the second lap on."),
+            (Event::Vanishes, "It goes away", "All at once and without a sound, before the first pod is there: a wall across a way that is open from the second lap on."),
+            (Event::StartsOver, "It starts over", "What moves on and on begins again as the first pod comes, so that a ship flies by just then. It waits at its beginning for a second or two before."),
             (Event::OpensAndShuts, "It opens and shuts", "A door: it goes where you say below when a pod comes, and back when the next one does (after 3 seconds at the soonest)."),
             (Event::CostsEngine, "It costs an engine", "A trap: your pod loses an engine when it goes through, and is wrecked a moment later. Something that isn't solid, or an arch, with a way round it."),
         ];
@@ -310,6 +312,7 @@ impl App {
                     Event::Bursts => {}
                     Event::OpensAndShuts => drop(ui.label(RichText::new("Every pod that comes by does it, not only yours.").weak())),
                     Event::CostsEngine => drop(ui.label(RichText::new("The others go through it unharmed.").weak())),
+                    Event::Vanishes | Event::StartsOver => drop(ui.label(RichText::new("When the first pod comes by, yours or another.").weak())),
                     _ => drop(ui.label(RichText::new("When you come by; the others don't set it off.").weak())),
                 }
             });
@@ -318,7 +321,8 @@ impl App {
             for &k in things {
                 now.things[k].happens = now_so;
                 // (It needs a movement to begin.)
-                if now_so.is_some_and(|h| h.what.moves()) && now.things[k].motion.is_none() {
+                let mut has = |h: Happens, t: &Thing| t.motion.is_some() || h.what == Event::StartsOver && !t.still && self.shelf.prop(&self.game, &t.source, 0).is_ok_and(|p| p.moves());
+                if now_so.is_some_and(|h| h.what.needs_one() && !has(h, &now.things[k])) {
                     now.things[k].motion = Some(Motion { goes: [0.0, 0.0, 100.0], ..STILL });
                 }
             }

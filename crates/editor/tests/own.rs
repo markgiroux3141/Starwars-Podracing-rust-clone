@@ -1358,6 +1358,15 @@ fn what_happens_to_things() {
         assert!(least < 5.0, "{off}: it hangs {least} above the ground");
     }
 
+    // What moves as it did in its original: the trigger's node is one that an animation moves.
+    let p = shelf.props(&game, 13).unwrap().iter().find(|p| p.moves()).unwrap().clone();
+    let thing = Thing { source: p.source.clone(), happens: Some(Happens::new(Event::StartsOver)), ..hut([one[0], one[1]]) };
+    let b = bake(&Recipe { things: vec![thing.clone()], ..whole.clone() }, &game, &mut shelf).unwrap();
+    let (all, moved) = (triggers(&b.track), moved_nodes(&b.track));
+    assert!(!all.is_empty() && all.iter().all(|t| t.kind == 304 && moved.contains_key(&t.node.unwrap().item)), "{all:?}");
+    let still = bake(&Recipe { things: vec![Thing { still: true, ..thing }], ..whole.clone() }, &game, &mut shelf).unwrap();
+    assert!(triggers(&still.track).is_empty() && still.problems.iter().any(|p| p.thing == Some(0) && p.text.contains("no movement")), "{:?}", still.problems);
+
     // Behind a wall it can't; without a movement there is nothing to begin; there is room for 30.
     let said = |r: &Recipe, shelf: &mut Shelf| bake(r, &game, shelf).unwrap().problems;
     let at = add(one, times(side, whole.points[7].width / 2.0 + 70.0));
