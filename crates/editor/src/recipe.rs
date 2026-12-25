@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::coats::ROLES;
 use crate::ground;
+use crate::native::{self, Native};
 use crate::maths::{add, length, sub, times, unit, V3};
 
 pub type Outcome<T> = Result<T, String>;
@@ -157,6 +158,43 @@ pub enum Source {
     Original { track: usize, middle: V3, size: V3 },
     /// A model of one's own, a file in `custom/scenery`.
     File(String),
+    /// Something the game has of its own for a planet.
+    Planet(Native),
+}
+
+/// What can happen to a thing, once in a race.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// When a pod hits it.
+    Bursts,
+    /// Over on the road, before the player's pod is there; the ground shakes.
+    Topples,
+    /// Its movement: there, and it stays there. Before the player's pod is there; the ground shakes.
+    SetsOff,
+    /// The ground shakes, then it bursts, before the player's pod is there. Not in the first lap: the game has it so.
+    BlowsUp,
+}
+
+impl Event {
+    pub const ALL: [(Event, &str); 4] = [(Event::Bursts, "bursts"), (Event::Topples, "topples"), (Event::SetsOff, "sets off"), (Event::BlowsUp, "blows up")];
+
+    /// The first lap it can be in.
+    pub fn first(self) -> u8 {
+        if self == Event::BlowsUp { 2 } else { 1 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Happens {
+    pub what: Event,
+    /// Not before this lap: 1, 2 or 3.
+    pub lap: u8,
+}
+
+impl Happens {
+    pub fn new(what: Event) -> Happens {
+        Happens { what, lap: what.first() }
+    }
 }
 
 /// Something beside the road (or on it).
@@ -172,8 +210,7 @@ pub struct Thing {
     pub size: f32,
     /// Pods run into it.
     pub solid: bool,
-    /// It bursts when a pod hits it, once in a race.
-    pub bursts: bool,
+    pub happens: Option<Happens>,
     /// It stands still, though it moves in the original it is from.
     pub still: bool,
     /// A movement of one's own.
@@ -601,6 +638,7 @@ impl Recipe {
                 let source = match &s.source {
                     Source::Original { track, middle, size } => format!("\"track\": {track}, \"there\": {middle:?}, \"large\": {size:?}"),
                     Source::File(name) => format!("\"file\": {}", Value::from(name.as_str())),
+                    Source::Planet(native) => format!("\"of_planet\": \"{}\"", native.info().key),
                 };
                 writeln!(t, "    {{{source}, \"at\": {:?}, \"up\": {:?}, \"turn\": {:?}, \"size\": {:?}, \"solid\": {}{}}}{end}", s.at, s.up, s.turn, s.size, s.solid, moves_text(s)).unwrap();
             }
@@ -630,14 +668,15 @@ impl Recipe {
         let side = |s: &Value| Ok(Side { from: whole(s, "from")? as usize, to: whole(s, "to")? as usize, bed: bed_of(s)?, points: row_of(s)? });
         let sides = v["side_roads"].as_array().into_iter().flatten().enumerate().map(|(k, s)| side(s).map_err(|e: String| format!("side road {k}: {e}"))).collect::<Outcome<Vec<_>>>()?;
         let thing = |s: &Value| {
-            let source = match s["file"].as_str() {
-                Some(name) => Source::File(name.into()),
-                None => Source::Original { track: whole(s, "track")? as usize, middle: row(s, "there")?, size: row(s, "large")? },
+            let source = match (s["file"].as_str(), s["of_planet"].as_str()) {
+                (Some(name), _) => Source::File(name.into()),
+                (_, Some(key)) => Source::Planet(native::ALL.iter().find(|i| i.key == key).ok_or_else(|| format!("no planet has a {key}"))?.what),
+                _ => Source::Original { track: whole(s, "track")? as usize, middle: row(s, "there")?, size: row(s, "large")? },
             };
             let solid = s["solid"].as_bool().ok_or("\"solid\" is neither true nor false")?;
-            let (bursts, still) = (said(s, "bursts")?, said(s, "still")?);
+            let (happens, still) = (happens_of(s)?, said(s, "still")?);
             let motion = motion_of(&s["moves"])?;
-            Ok(Thing { source, at: row(s, "at")?, up: number(s, "up")?, turn: number(s, "turn")?, size: number(s, "size")?, solid, bursts, still, motion })
+            Ok(Thing { source, at: row(s, "at")?, up: number(s, "up")?, turn: number(s, "turn")?, size: number(s, "size")?, solid, happens, still, motion })
         };
         let things = v["scenery"].as_array().into_iter().flatten().enumerate().map(|(k, s)| thing(s).map_err(|e: String| format!("scenery {k}: {e}"))).collect::<Outcome<Vec<_>>>()?;
         let r = Recipe { name, place: whole(&v, "place")? as usize, sky: whole(&v, "sky")? as usize, coats, hills: number(&v, "hills")?, air: air_of(&v["air"])?, points, sides, things };
@@ -682,16 +721,25 @@ fn coat_of(v: &Value) -> Outcome<Named> {
 
 fn moves_text(t: &Thing) -> String {
     let mut out = String::new();
-    for (name, on) in [("bursts", t.bursts), ("still", t.still)] {
-        if on {
-            write!(out, ", \"{name}\": true").unwrap();
-        }
+    if let Some(h) = &t.happens {
+        write!(out, ", \"happens\": \"{}\", \"lap\": {}", Event::ALL.iter().find(|e| e.0 == h.what).unwrap().1, h.lap).unwrap();
+    }
+    if t.still {
+        out += ", \"still\": true";
     }
     if let Some(m) = &t.motion {
         let about = About::ALL.iter().find(|a| a.0 == m.about).unwrap().1;
         write!(out, ", \"moves\": {{\"turns\": {:?}, \"about\": \"{about}\", \"goes\": {:?}, \"seconds\": {:?}}}", m.turns, m.goes, m.seconds).unwrap();
     }
     out
+}
+
+fn happens_of(v: &Value) -> Outcome<Option<Happens>> {
+    if v["happens"].is_null() {
+        return Ok(None);
+    }
+    let what = Event::ALL.iter().find(|e| v["happens"].as_str() == Some(e.1)).ok_or("\"happens\" is nothing that can happen")?.0;
+    Ok(Some(Happens { what, lap: (whole(v, "lap")?.min(3) as u8).max(what.first()) }))
 }
 
 fn motion_of(v: &Value) -> Outcome<Option<Motion>> {
@@ -781,8 +829,8 @@ mod tests {
         r.air = Some(Air { fog: None, echo: false, ..air });
         r.coats[3].runs = [0.5, 0.0];
         r.points[3].at = [0.1, -1.0e-7, 12345.678];
-        let rock = Thing { source: Source::Original { track: 3, middle: [1.5, 2.0, -3.0], size: [40.0, 50.0, 60.0] }, at: [100.0, -20.5], up: -4.0, turn: 90.0, size: 1.25, solid: true, bursts: true, still: true, motion: Some(Motion { turns: -45.5, about: About::Across, goes: [0.0, 100.0, 2.5], seconds: 7.0 }) };
-        r.things = vec![rock.clone(), Thing { source: Source::File("my \"rock\".glb".into()), solid: false, bursts: false, still: false, motion: None, ..rock }];
+        let rock = Thing { source: Source::Original { track: 3, middle: [1.5, 2.0, -3.0], size: [40.0, 50.0, 60.0] }, at: [100.0, -20.5], up: -4.0, turn: 90.0, size: 1.25, solid: true, happens: Some(Happens { what: Event::Topples, lap: 3 }), still: true, motion: Some(Motion { turns: -45.5, about: About::Across, goes: [0.0, 100.0, 2.5], seconds: 7.0 }) };
+        r.things = vec![rock.clone(), Thing { source: Source::File("my \"rock\".glb".into()), solid: false, happens: None, still: false, motion: None, ..rock.clone() }, Thing { source: Source::Planet(Native::Balloon), ..rock }];
         assert_eq!(Recipe::of(&r.text()).unwrap(), r);
         assert!(Recipe::of(&r.text().replace("\"Fast\"", "\"Vast\"")).unwrap_err().contains("point 2"));
         assert!(Recipe::of("{}").is_err());

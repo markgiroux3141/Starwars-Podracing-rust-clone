@@ -10,8 +10,9 @@ use editor::bake::{bake, weight, Baked, Shelf, ROOM};
 use editor::game::Game;
 use editor::maths::{add, cross, dot, length, placed, sub, times, unit, V3, HERE};
 use editor::moving::moved_nodes;
+use editor::native::{self, Native};
 use editor::own::{self, Own, Saved};
-use editor::recipe::{About, Air, Motion, Named, Recipe, Source, Stretch, Strip, Thing, ABOVE};
+use editor::recipe::{About, Event, Happens, Air, Motion, Named, Recipe, Source, Stretch, Strip, Thing, ABOVE};
 use editor::scene::{along, Scene};
 
 fn root() -> PathBuf {
@@ -379,7 +380,7 @@ fn a_side_road_that_never_leaves() {
 fn some(shelf: &mut Shelf, game: &Game, track: usize, wide: f32, at: [f32; 2]) -> Thing {
     let all = shelf.props(game, track).unwrap();
     let p = all.iter().find(|p| p.solid() && (p.wide() / wide - 1.0).abs() < 0.35).unwrap();
-    Thing { source: p.source.clone(), at, up: 0.0, turn: 0.0, size: 1.0, solid: true, bursts: false, still: false, motion: None }
+    Thing { source: p.source.clone(), at, up: 0.0, turn: 0.0, size: 1.0, solid: true, happens: None, still: false, motion: None }
 }
 
 /// Of all places of a thing's pieces the box around them.
@@ -404,7 +405,7 @@ fn all_there_is_to_put_down() {
         assert!(all.iter().filter(|p| p.wide() <= editor::scenery::LARGE).count() > 20, "track {track}");
         for part in all.chunks(40) {
             let mut r = round(&game, &mut shelf, 0);
-            r.things = part.iter().map(|p| Thing { source: p.source.clone(), at: [0.0, -4000.0], up: 0.0, turn: 0.0, size: 1.0, solid: true, bursts: false, still: false, motion: None }).collect();
+            r.things = part.iter().map(|p| Thing { source: p.source.clone(), at: [0.0, -4000.0], up: 0.0, turn: 0.0, size: 1.0, solid: true, happens: None, still: false, motion: None }).collect();
             let r = Recipe::of(&r.text()).unwrap();
             let b = bake(&r, &game, &mut shelf).unwrap();
             assert!(!b.problems.iter().any(|p| p.text.contains("nothing like that")), "track {track}: {:?}", b.problems);
@@ -678,7 +679,7 @@ fn with_hut(name: &str) -> Option<Game> {
 }
 
 fn hut(at: [f32; 2]) -> Thing {
-    Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 0.0, size: 1.0, solid: true, bursts: false, still: false, motion: None }
+    Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 0.0, size: 1.0, solid: true, happens: None, still: false, motion: None }
 }
 
 /// What Blender wrote (`tests/data/hut.py`): the hut stands upright, as large as there, with its pictures and colours; its solid
@@ -800,7 +801,7 @@ fn bursting_and_falling() {
     let mut r = Own::new(&game, &mut shelf, 0, 0).unwrap().doc.now;
     std::fs::create_dir_all(game.custom.join("scenery")).unwrap();
     std::fs::copy(root().join("crates/editor/tests/data/hut.glb"), game.custom.join("scenery/hut.glb")).unwrap();
-    let hut = |at: V3, x: f32| Thing { source: Source::File("hut.glb".into()), at: [at[0] + x, at[1]], up: 0.0, turn: 20.0, size: 0.8, solid: true, bursts: true, still: false, motion: None };
+    let hut = |at: V3, x: f32| Thing { source: Source::File("hut.glb".into()), at: [at[0] + x, at[1]], up: 0.0, turn: 20.0, size: 0.8, solid: true, happens: Some(Happens::new(Event::Bursts)), still: false, motion: None };
     let points: Vec<V3> = r.points.iter().map(|p| p.at).collect();
     // (On the points: where one piece of the road ends and the next begins.)
     r.things = vec![hut(points[2], 0.0), hut(points[2], 60.0), hut(points[5], 0.0), hut(points[8], -30.0)];
@@ -884,7 +885,7 @@ fn moves_as_there(name: &str, tracks: &[usize]) {
         }).collect();
         for part in props.chunks(12) {
             let mut r = round(&game, &mut shelf, 0);
-            r.things = part.iter().enumerate().map(|(k, p)| Thing { source: p.source.clone(), at: [-300.0, -4000.0], up: 0.0, turn: 25.0 * k as f32 - 100.0, size: [1.0, 0.7, 1.4][k % 3], solid: true, bursts: false, still: false, motion: None }).collect();
+            r.things = part.iter().enumerate().map(|(k, p)| Thing { source: p.source.clone(), at: [-300.0, -4000.0], up: 0.0, turn: 25.0 * k as f32 - 100.0, size: [1.0, 0.7, 1.4][k % 3], solid: true, happens: None, still: false, motion: None }).collect();
             let b = bake(&r, &game, &mut shelf).unwrap();
             let here = scene(&game, &b);
             let ours = moved_nodes(&b.track);
@@ -967,7 +968,7 @@ fn movement_of_ones_own() {
         let (low, high) = around(&still, k);
         assert!(editor::maths::bounds([around(&b, k).0, around(&b, k).1, low, high]).is_some_and(|(l, h)| length(sub(l, low)) < 3.0 && length(sub(h, high)) < 3.0), "at the start it isn't where it stands");
         // (The middle of the hut as it was made, upright: that of its box when it isn't turned.)
-        let prop = shelf.prop(&game, &r.things[k].source).unwrap();
+        let prop = shelf.prop(&game, &r.things[k].source, 0).unwrap();
         let middle = prop.moved_to(b.feet[k], 40.0, 1.5).place(times(add(prop.low, prop.high), 0.5));
         let axis = match m.about { About::Upright => up, About::Across => right, About::Ahead => ahead };
         let corners: Vec<V3> = plain.pieces.iter().filter(|p| still.things.get(&p.mesh) == Some(&k)).flat_map(|p| places(&still.track, p.mesh)).collect();
@@ -1031,7 +1032,7 @@ fn what_runs_there_runs_here() {
             continue;
         }
         for p in shelf.props(&game, n).unwrap().iter().filter(|p| p.wide() <= editor::scenery::LARGE) {
-            let t = Thing { source: p.source.clone(), at: [0.0, -4000.0], up: 0.0, turn: 10.0, size: 1.0, solid: false, bursts: false, still: true, motion: None };
+            let t = Thing { source: p.source.clone(), at: [0.0, -4000.0], up: 0.0, turn: 10.0, size: 1.0, solid: false, happens: None, still: true, motion: None };
             // (A quick look first whether anything of that kind is near.)
             let Source::Original { middle, size, .. } = p.source else { unreachable!() };
             let near = |id: Id| there.bounds_of(&from, id).is_some_and(|(l, h)| (0..3).all(|j| l[j] >= middle[j] - size[j] / 2.0 - 1.0 && h[j] <= middle[j] + size[j] / 2.0 + 1.0));
@@ -1060,4 +1061,145 @@ fn what_runs_there_runs_here() {
     }
     println!("{pieces} running pieces of {many} things");
     assert!(many > 5 && pieces > 20);
+}
+
+/// The triggers of a track, each once: they hang on the pieces of ground.
+fn triggers(t: &Track) -> Vec<assets::track::Trigger> {
+    let mut all: Vec<_> = (0..t.items.len()).filter_map(|k| t.trigger(Id(k as u32)).cloned()).collect();
+    all.sort_by(|a, b| (a.kind, a.place).partial_cmp(&(b.kind, b.place)).unwrap());
+    all.dedup_by(|a, b| (a.kind, a.place) == (b.kind, b.place));
+    all
+}
+
+/// What happens to scenery: each kind on each planet that can do it, from each lap on, before the pod is there; what topples stands
+/// as it was put until then and lies on the ground after it.
+#[test]
+fn what_happens_to_things() {
+    let Some(game) = with_hut("happens") else { return };
+    let mut shelf = Shelf::default();
+    let whole = round(&game, &mut shelf, 0);
+    let (one, next) = (whole.points[7].at, whole.points[8].at);
+    let ahead = unit(sub([next[0], next[1], 0.0], [one[0], one[1], 0.0]));
+    let side = [ahead[1], -ahead[0], 0.0];
+    let up = Some(Motion { turns: 0.0, about: About::Upright, goes: [0.0, 0.0, 80.0], seconds: 2.0 });
+    let mut seen = std::collections::HashSet::new();
+    for (place, p) in game.places.iter().enumerate() {
+        if !seen.insert(p.planet) {
+            continue;
+        }
+        for what in [Event::Bursts, Event::Topples, Event::SetsOff, Event::BlowsUp] {
+            for lap in what.first()..=3 {
+                let at = add(one, times(side, whole.points[7].width / 2.0 - 30.0));
+                let thing = Thing { happens: Some(Happens { what, lap }), motion: up.clone(), size: 2.0, ..hut([at[0], at[1]]) };
+                let r = Recipe::of(&Recipe { place, things: vec![thing], ..whole.clone() }.text()).unwrap();
+                assert_eq!(r.things[0].happens, Some(Happens { what, lap }));
+                let b = bake(&r, &game, &mut shelf).unwrap();
+                let all = triggers(&b.track);
+                let Some(kind) = what.kind(p.planet) else {
+                    assert!(all.is_empty() && b.problems.iter().any(|p| p.thing == Some(0) && !p.stops), "{what:?} on {}: {:?}", p.planet, b.problems);
+                    continue;
+                };
+                assert_eq!((all.len(), all[0].kind, all[0].flags), (1, kind, [0, 4, 12][usize::from(lap) - 1]), "{what:?} on {}", p.planet);
+                // Its node holds all of the thing and nothing else.
+                let s = scene(&game, &b);
+                let node = all[0].node.unwrap().item;
+                let under: std::collections::HashSet<_> = s.pieces.iter().filter(|q| q.way.iter().any(|w| w.0 == node)).map(|q| q.mesh).collect();
+                assert_eq!(under, b.things.keys().copied().collect(), "{what:?}");
+                if what != Event::Bursts {
+                    let far = dot(sub(b.feet[0], all[0].place), ahead);
+                    assert!(far > 400.0 && far < 1100.0, "{what:?}: {far} before it");
+                }
+            }
+        }
+    }
+
+    // Beside the road and on it: which way it falls, that it does it once, and that nothing sticks in the ground.
+    for (off, to) in [(-0.5, side), (0.5, times(side, -1.0)), (0.0, ahead)] {
+        let at = add(one, times(side, off * (whole.points[7].width - 90.0)));
+        let turn = (-ahead[0]).atan2(ahead[1]).to_degrees();
+        let of = |happens| bake(&Recipe { things: vec![Thing { happens, turn, size: 2.0, ..hut([at[0], at[1]]) }], ..whole.clone() }, &game, &mut Shelf::default()).unwrap();
+        let (still, b) = (of(None), of(Some(Happens::new(Event::Topples))));
+        let corners = |b: &Baked, t: f32| -> Vec<V3> {
+            let (s, moved) = (scene(&game, b), moved_nodes(&b.track));
+            s.pieces.iter().filter(|p| b.things.contains_key(&p.mesh)).flat_map(|p| {
+                let pose = moving::at(&b.track, &p.way, &moved, t);
+                places(&b.track, p.mesh).into_iter().map(move |q| placed(&pose, q))
+            }).collect()
+        };
+        let (stood, first) = (corners(&still, 0.0), corners(&b, 0.0));
+        assert!(first.iter().all(|&p| stood.iter().any(|&q| length(sub(p, q)) < 2.5)), "it doesn't stand as it was put");
+        // (The game starts what moves a node under the trigger's.)
+        let way: Vec<Id> = scene(&game, &b).pieces.iter().find(|p| b.things.contains_key(&p.mesh)).unwrap().way.iter().map(|w| w.0).collect();
+        let node = triggers(&b.track)[0].node.unwrap().item;
+        let under = &way[way.iter().position(|&n| n == node).expect("the thing hangs under the trigger's node")..];
+        let anim = b.track.anims.iter().flatten().find_map(|&id| match b.track.item(id) {
+            assets::track::Item::Anim(a) if a.target.is_some_and(|t| under.contains(&t.item)) => Some(a.clone()),
+            _ => None,
+        }).expect("what moves it");
+        let lies = corners(&b, anim.times.last().unwrap() - 1e-3);
+        let most = |all: &[V3], way: V3| all.iter().map(|&p| dot(sub(p, one), way)).fold(f32::MIN, f32::max);
+        assert!(most(&lies, to) > most(&stood, to) + 60.0, "{off}: from {} to {}", most(&stood, to), most(&lies, to));
+        // (On a slope it comes to lie sooner or later than on its side.)
+        let assets::track::Values::Numbers(v) = &anim.values else { panic!("{anim:?}") };
+        assert!((60.0..=110.0).contains(v.last().unwrap()), "{off}: {v:?}");
+        let (s, mut least) = (scene(&game, &b), f32::MAX);
+        for p in &lies {
+            let ground = through(&s, *p).iter().filter(|g| !b.things.contains_key(&s.pieces[g.2 as usize].mesh)).map(|g| g.0).fold(f32::MIN, f32::max);
+            assert!(p[2] > ground - 25.0, "{off}: {p:?} is under the ground at {ground}");
+            least = least.min(p[2] - ground);
+        }
+        assert!(least < 5.0, "{off}: it hangs {least} above the ground");
+    }
+
+    // Behind a wall it can't; without a movement there is nothing to begin; there is room for 30.
+    let said = |r: &Recipe, shelf: &mut Shelf| bake(r, &game, shelf).unwrap().problems;
+    let at = add(one, times(side, whole.points[7].width / 2.0 + 70.0));
+    let r = Recipe { things: vec![Thing { happens: Some(Happens::new(Event::SetsOff)), ..hut([at[0], at[1]]) }], ..whole.clone() };
+    assert!(said(&r, &mut shelf).iter().any(|p| p.thing == Some(0) && !p.stops));
+    let many = |n: usize| Recipe { things: (0..n).map(|k| Thing { happens: Some(Happens::new(Event::SetsOff)), motion: up.clone(), size: 0.3, ..hut([at[0], at[1] + 5.0 * k as f32]) }).collect(), ..whole.clone() };
+    assert!(!said(&many(30), &mut shelf).iter().any(|p| p.stops) && said(&many(31), &mut shelf).iter().any(|p| p.stops));
+}
+
+/// The planets' own things: a trigger of the right kind on some ground and a node to stand at; the track the game gets has none of
+/// their pieces, the one that is looked at has. On another planet it says that they aren't there.
+#[test]
+fn the_planets_own_things() {
+    let Some(game) = with_hut("natives") else { return };
+    let mut shelf = Shelf::default();
+    let whole = round(&game, &mut shelf, 0);
+    let near = whole.points[7].at;
+    let thing = |n: Native, k: usize| Thing { source: Source::Planet(n), at: [near[0] + 20.0 * k as f32, near[1]], up: 10.0, solid: false, turn: 30.0, ..hut([0.0; 2]) };
+    let place_on = |planet: u8| game.places.iter().position(|p| p.planet == planet).unwrap();
+    for info in &native::ALL {
+        for planet in 0..8 {
+            let far = Motion { turns: 0.0, about: About::Upright, goes: [100.0, 0.0, 0.0], seconds: 4.0 };
+            let things = vec![thing(info.what, 0), hut([near[0], near[1] - 900.0]), Thing { motion: info.goes.then_some(far), ..thing(info.what, 3) }];
+            let r = Recipe::of(&Recipe { place: place_on(planet), things: things.clone(), ..whole.clone() }.text()).unwrap();
+            assert_eq!(r.things, things);
+            let b = bake(&r, &game, &mut shelf).unwrap();
+            let all = triggers(&b.track);
+            let Some(kind) = info.what.kind(planet) else {
+                assert!(all.is_empty() && b.shown.is_none(), "{} on {planet}", info.name);
+                assert_eq!(b.problems.iter().filter(|p| p.text.starts_with("Only ")).map(|p| p.thing).collect::<Vec<_>>(), [Some(0), Some(2)]);
+                continue;
+            };
+            assert!(all.iter().all(|t| t.kind == kind) && !all.is_empty(), "{} on {planet}: {all:?}", info.name);
+            assert_eq!(moved_nodes(&b.track).len(), moved_nodes(&bake(&whole, &game, &mut shelf).unwrap().track).len() + usize::from(info.goes));
+            let of = |t: &Track, k: usize| b.things.iter().filter(|&(&id, &of)| of == k && (id.0 as usize) < t.items.len()).count();
+            assert_eq!((of(&b.track, 0), of(&b.track, 2)), (0, 0));
+            assert!(of(&b.track, 1) > 0 && of(b.to_look_at(), 0) > 0 && of(b.to_look_at(), 0) == of(b.to_look_at(), 2), "{}", info.name);
+            // What is looked at stands where it was put.
+            let s = Scene::new(b.to_look_at(), &b.path, 0, &game);
+            let boxes = s.pieces.iter().filter(|p| b.things.get(&p.mesh) == Some(&0)).filter_map(|p| s.bounds_of(b.to_look_at(), p.mesh)).flat_map(|(l, h)| [l, h]);
+            let (low, high) = editor::maths::bounds(boxes).unwrap();
+            let off = sub(times(add(low, high), 0.5), b.feet[0]);
+            assert!(off[0].hypot(off[1]) < 0.25 * (high[0] - low[0]).max(high[1] - low[1]) + 2.0, "{} on {planet}: {off:?}, {low:?} {high:?}", info.name);
+        }
+    }
+    let stops = |n: Native, planet: u8, many: usize, shelf: &mut Shelf| {
+        let r = Recipe { place: place_on(planet), things: (0..many).map(|k| thing(n, k)).collect(), ..whole.clone() };
+        bake(&r, &game, shelf).unwrap().problems.iter().any(|p| p.stops)
+    };
+    assert!(!stops(Native::Flame, 4, 50, &mut shelf) && stops(Native::Flame, 4, 51, &mut shelf));
+    assert!(!stops(Native::Sign, 1, 30, &mut shelf) && stops(Native::Sign, 1, 31, &mut shelf));
 }

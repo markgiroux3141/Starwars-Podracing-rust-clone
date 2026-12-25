@@ -13,18 +13,21 @@
 //! The road is cut into pieces no longer than a stretch: at the start of a race the game notes for each piece of ground which part of
 //! the path runs over it, and finds a pod's place on the way by the piece below it (`func_8007F098`, `func_800807E0`).
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use assets::track::{Anim, Draw, Faces, Id, Item, Layout, Material, Mesh, Node, Seen, Shape, Surface, Texture, Track, Trigger, Values, Vertex};
+use assets::track::{Anim, Draw, Faces, Id, Item, Layout, Material, Mesh, Node, Seen, Shape, Surface, Texture, Track, Values, Vertex};
 use assets::{Format, Spline, SplinePoint};
 
 use crate::change::Look;
 use crate::coats::{Coat, Coats, Role, ROLES};
+use crate::events::{coming, falling, hit, nearest, of_planet, put_triggers, Meant};
 use crate::game::Game;
 use crate::maths::{add, bounds, cross, dot, length, placed, sub, times, unit, Pose, HERE, V3};
 use crate::moving::{repeating, GOES};
-use crate::recipe::{Air, Bed, Knot, Named, Outcome, Recipe, Source, Stretch, Thing, ABOVE, BENT, FAR};
+use crate::native::{Native, PLANETS};
+use crate::recipe::{Air, Bed, Event, Knot, Motion, Named, Outcome, Recipe, Source, Stretch, Thing, ABOVE, BENT, FAR};
 use crate::scene::{along, solid_triangles};
 use crate::scenery::{self, Prop, Shared, Stamp};
 
@@ -61,10 +64,40 @@ pub struct Baked {
     pub feet: Vec<V3>,
     /// Where the pieces are at the start that hang in something that moves.
     pub poses: HashMap<Id, Pose>,
+    /// The track with the planet's own things in it, which the game has elsewhere: only to be looked at. Their pieces are among
+    /// `things` too.
+    pub shown: Option<Track>,
     pub problems: Vec<Problem>,
     pub gauges: Vec<Gauge>,
     /// How long a lap is.
     pub lap: f32,
+}
+
+impl Baked {
+    pub fn to_look_at(&self) -> &Track {
+        self.shown.as_ref().unwrap_or(&self.track)
+    }
+
+    fn with_natives(&mut self, natives: Vec<(usize, Arc<Prop>, Pose)>) {
+        if natives.is_empty() {
+            return;
+        }
+        let mut t = self.track.clone();
+        let mut made = vec![];
+        for (k, prop, pose) in natives {
+            let Some((model, whole)) = prop.native().and_then(|m| Some((m, m.heads[0]?))) else { continue };
+            let first = t.items.len();
+            let node = graft(model, whole, &mut t);
+            self.things.extend((first..t.items.len()).map(|i| Id(i as u32)).filter(|&i| t.mesh(i).is_some()).map(|i| (i, k)));
+            made.push(Some(t.add(Item::Node(Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children: vec![Some(node)], shape: Shape::Placed(pose) }))));
+        }
+        if let Some(root) = t.heads[0] {
+            if let Item::Node(n) = t.item_mut(root) {
+                n.children.extend(made);
+            }
+        }
+        self.shown = Some(t);
+    }
 }
 
 /// Nodes a path can have: with more the game doesn't measure it, and there are no laps (`func_800801B8`).
@@ -75,8 +108,6 @@ pub const ROOM: usize = 3_100_000;
 /// their smoke and the display took up to 5464 of them in the first half minute on the originals. A piece takes up to [`COMMANDS`].
 pub const LIST: usize = 4000;
 const COMMANDS: usize = 17;
-/// The game's room for triggers under way or over (the pool "Trig", `func_8005EA70`).
-pub const MOST_TRIGGERS: usize = 30;
 /// The files keep places as whole numbers up to 32767.
 const FARTHEST: f32 = 32000.0;
 
@@ -105,33 +136,33 @@ const LEVEL_JOINED: f32 = 160.0;
 
 /// A row of places across the way.
 #[derive(Clone)]
-struct Row {
-    at: V3,
+pub(crate) struct Row {
+    pub at: V3,
     /// Across the road, level.
-    out: V3,
-    ahead: V3,
-    half: f32,
-    walls: [f32; 2],
+    pub out: V3,
+    pub ahead: V3,
+    pub half: f32,
+    pub walls: [f32; 2],
     /// From the left to the right.
-    road: [V3; PARTS + 1],
+    pub road: [V3; PARTS + 1],
     /// Which of these are inside another road.
-    inside: [bool; PARTS + 1],
+    pub inside: [bool; PARTS + 1],
     /// The edge is on another road: no wall and no bank there.
-    open: [bool; 2],
+    pub open: [bool; 2],
     /// From the top of the wall out to the bank's foot.
-    foot: [f32; 2],
+    pub foot: [f32; 2],
     /// So far from the start, along its way.
-    far: f32,
-    way: usize,
+    pub far: f32,
+    pub way: usize,
     /// The point its stretch is chosen by.
-    stretch: usize,
+    pub stretch: usize,
     /// Which of its way's stretches it is on, and how far along (0 to 1).
-    part: usize,
-    t: f32,
+    pub part: usize,
+    pub t: f32,
     /// Of a side road: still beside where it leaves the round, or already beside where it comes back.
-    joined: bool,
+    pub joined: bool,
     /// It goes over another stretch: no bank there.
-    bridge: bool,
+    pub bridge: bool,
 }
 
 impl Row {
@@ -221,7 +252,7 @@ fn soft(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn flat(a: V3, b: V3) -> f32 {
+pub(crate) fn flat(a: V3, b: V3) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
@@ -899,6 +930,7 @@ pub struct Shelf {
     skies: HashMap<usize, Arc<Track>>,
     props: HashMap<usize, Arc<Vec<Arc<Prop>>>>,
     files: HashMap<String, (Stamp, Outcome<Arc<Prop>>)>,
+    natives: HashMap<(Native, u8), Arc<Prop>>,
 }
 
 impl Shelf {
@@ -941,11 +973,22 @@ impl Shelf {
     }
 
     /// What a track of one's own means by it.
-    pub fn prop(&mut self, game: &Game, source: &Source) -> Outcome<Arc<Prop>> {
+    /// (Things of a planet can look different on another: `planet` is where they are wanted.)
+    pub fn prop(&mut self, game: &Game, source: &Source, planet: u8) -> Outcome<Arc<Prop>> {
         match source {
             Source::Original { track, middle, size } => scenery::find(&self.props(game, *track)?, *middle, *size).ok_or_else(|| format!("In {} there is nothing like that.", game.places[*track].first_name)),
             Source::File(name) => self.file(game, name),
+            Source::Planet(native) => self.native(game, *native, planet),
         }
+    }
+
+    pub fn native(&mut self, game: &Game, native: Native, planet: u8) -> Outcome<Arc<Prop>> {
+        if let Some(p) = self.natives.get(&(native, planet)) {
+            return Ok(p.clone());
+        }
+        let p = scenery::of_planet(game, native, planet)?;
+        self.natives.insert((native, planet), p.clone());
+        Ok(p)
     }
 
     /// A model of one's own, read again if its file has changed.
@@ -1235,13 +1278,15 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
         }
     }
 
-    let mut events: Vec<(Trigger, Option<usize>)> = falling(rows, &bed);
-    let (mut things, mut feet, mut poses) = (HashMap::new(), vec![], HashMap::new());
+    let falls = |row: &Row| bed(row).falls;
+    let mut events: Vec<Meant> = falling(rows, &falls).collect();
+    let (mut things, mut feet, mut poses, mut natives) = (HashMap::new(), vec![], HashMap::new(), vec![]);
+    let planet = game.places[r.place].planet;
     if !r.things.is_empty() {
         let ground = Ground::of(&w.track, &paved);
         let mut shared = Shared::new();
         for (k, t) in r.things.iter().enumerate() {
-            let prop = shelf.prop(game, &t.source);
+            let prop = shelf.prop(game, &t.source, planet);
             let high = ground.below(t, prop.as_deref().ok());
             feet.push([t.at[0], t.at[1], high + t.up]);
             let mut say = |text: String| problems.push(Problem { at: None, thing: Some(k), text, stops: false });
@@ -1252,32 +1297,64 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                     continue;
                 }
             };
-            let made = prop.stand(&mut w.track, t, feet[k], &mut shared)?;
-            let goes = t.motion.as_ref().filter(|m| m.goes != [0.0; 3]);
-            if !t.bursts {
+            if let Source::Planet(native) = t.source {
+                match native.kind(planet) {
+                    Some(kind) => {
+                        // (Its model's middle is where the game puts it.)
+                        let place = prop.moved_to(feet[k], t.turn, 1.0).place([0.0; 3]);
+                        let (node, pose) = crate::moving::native(&mut w.track, place, t.turn, t.motion.as_ref().filter(|_| native.info().goes));
+                        w.root.push(Some(node));
+                        events.push(Meant { trigger: of_planet(native, kind, feet[k], place, node, rows, round), thing: Some(k), anywhere: native != Native::Fire });
+                        natives.push((k, prop, pose));
+                    }
+                    None => say(format!("Only {} has that: it isn't there in the game.", native.planets().map(|p| PLANETS[usize::from(p)]).collect::<Vec<_>>().join(" and "))),
+                }
+                continue;
+            }
+            let happens = t.happens.map(|h| (h, h.what.kind(planet)));
+            let near = &rows[nearest(rows, feet[k])];
+            let made = if t.happens.is_some_and(|h| h.what == Event::Topples) {
+                // (On the road it falls ahead.)
+                let to = sub(near.at, feet[k]);
+                let side = if to[0].hypot(to[1]) > near.half * 0.2 { unit([to[0], to[1], 0.0]) } else { unit([near.ahead[0], near.ahead[1], 0.0]) };
+                let far = Cell::new(0.0);
+                let made = prop.topple(&mut w.track, t, feet[k], side, |about, high| { far.set(ground.lies(about, side, high)); far.get() }, &mut shared)?;
+                if far.get() < 30.0 {
+                    say("The ground beside it holds it up: it can hardly topple there. Put it nearer to the road, or make it higher.".into());
+                }
+                made
+            } else {
+                prop.stand(&mut w.track, t, feet[k], &mut shared)?
+            };
+            let goes = t.motion.as_ref().filter(|m| m.goes != [0.0; 3] && t.happens.is_none_or(|h| h.what != Event::Topples));
+            if !t.happens.is_some_and(|h| h.what == Event::Bursts) {
                 // (Of something that goes there and back some places of its way.)
                 let ways = goes.map_or(vec![[0.0; 3]], |m| (0..=8).map(|k| m.gone(k as f32 / 16.0, t.turn)).collect());
                 if ways.iter().any(|&by| in_the_way(&w.track, &made.pieces, by, &roads)) {
-                    say(if goes.is_some() { "It comes in the way: the racers will run into it." } else { "It stands in the way: the racers will run into it." }.into());
+                    let text = if goes.is_some() { "It comes in the way: the racers will run into it." } else { "It stands in the way: the racers will run into it." };
+                    say(text.into());
                 }
             }
             let mut nodes = made.nodes;
-            if t.bursts {
-                match bursting(game.places[r.place].planet) {
-                    Some(kind) => {
-                        // (All of it under one node, which the trigger hides.)
+            if let Some((h, kind)) = happens {
+                let nothing = h.what == Event::SetsOff && !t.motion.as_ref().is_some_and(Motion::moves);
+                let boxes = made.pieces.iter().filter_map(|(id, p)| Some(corners_of(&w.track.mesh(*id)?.bounds).map(|c| placed(p, c)))).flatten();
+                let around = bounds(boxes);
+                match (kind, around) {
+                    (None, _) => say("The game can't do that on this planet: it has no fire for it there.".into()),
+                    _ if nothing => say("It has no movement that could begin: choose one.".into()),
+                    (Some(kind), Some(around)) => {
+                        // (All of it under one node: what the trigger moves or hides.)
                         let node = Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children: nodes.into_iter().map(Some).collect(), shape: Shape::Plain };
                         let node = w.track.add(Item::Node(node));
                         nodes = vec![node];
-                        let corners = made.pieces.iter().filter_map(|(id, p)| Some(corners_of(&w.track.mesh(*id)?.bounds).map(|c| placed(p, c)))).flatten();
-                        if let Some(around) = bounds(corners) {
-                            events.push((hit(around, node, kind, rows), Some(k)));
-                        }
-                        if goes.is_some() {
+                        let trigger = if h.what == Event::Bursts { hit(around, node, kind, &h, rows) } else { coming(feet[k], node, kind, &h, rows, round) };
+                        events.push(Meant::new(trigger, Some(k)));
+                        if goes.is_some() && h.what == Event::Bursts {
                             say("It only bursts where it is at the start of its way.".into());
                         }
                     }
-                    None => say("Nothing bursts on this planet: the game has no fire for it there.".into()),
+                    (_, None) => {}
                 }
             }
             w.root.extend(nodes.into_iter().map(Some));
@@ -1301,112 +1378,17 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     // (The game takes the flight's node by the course: all are the same one here.)
     w.track.heads = vec![Some(root), Some(root), sky, Some(target), Some(target), Some(target)];
 
-    let mut b = Baked { track: w.track, path, flight, stretch, things, feet, poses, problems, gauges: vec![], lap: round };
+    let mut b = Baked { track: w.track, path, flight, stretch, things, feet, poses, shown: None, problems, gauges: vec![], lap: round };
     look_over(&mut b, r, &roads, air);
+    b.with_natives(natives);
     Ok(b)
-}
-
-/// The kind of trigger with which a thing bursts on this planet; None where the game has no model for it (`func_8007E0EC`) or none of
-/// the originals does it.
-pub fn bursting(planet: u8) -> Option<u16> {
-    match planet {
-        0 | 1 | 4 => Some(202),
-        6 => Some(GATE),
-        _ => None,
-    }
-}
-
-const GATE: u16 = 102;
-
-/// The trigger around a node's thing, a little larger than it, looking along the road there.
-fn hit((low, high): (V3, V3), node: Id, kind: u16, rows: &[Row]) -> Trigger {
-    let b = [low, high].concat();
-    let mut place: V3 = std::array::from_fn(|k| (b[k] + b[k + 3]) / 2.0);
-    let near = rows.iter().min_by(|a, b| flat(a.at, place).total_cmp(&flat(b.at, place))).unwrap();
-    let direction = unit([near.ahead[0], near.ahead[1], 0.0]);
-    let size = |x: f32, y: f32| (b[3] - b[0]) * x.abs() + (b[4] - b[1]) * y.abs();
-    let (deep, wide) = (size(direction[0], direction[1]), size(direction[1], direction[0]));
-    // A pod is stopped some 5 before a wall. A gate goes off as a pod comes through its line: that is a little before the thing. The
-    // others go off half their width from any place of their line, so a whole width beside their middle (`func_800665A4`).
-    let width = if kind == GATE {
-        place = sub(place, times(direction, deep / 2.0 + 15.0));
-        wide + 30.0
-    } else {
-        (deep + 30.0).max(wide / 2.0 + 15.0)
-    };
-    Trigger { place, direction, width, height: b[5] - b[2] + 60.0, node: Some(node.into()), kind, flags: 0, next: None }
-}
-
-/// Where something falls: a trigger over the road's whole width, again every so far.
-fn falling<'a>(rows: &[Row], bed: &impl Fn(&Row) -> &'a Bed) -> Vec<(Trigger, Option<usize>)> {
-    /// For the player's pod only, every 3 seconds at most (`func_8007CD50`).
-    const FALLS: u16 = 203;
-    const EVERY: f32 = 600.0;
-    let mut out: Vec<(Trigger, Option<usize>)> = vec![];
-    let mut last: Option<(usize, usize, f32)> = None;
-    for row in rows.iter().filter(|r| bed(r).falls) {
-        if last.is_some_and(|(way, part, far)| (way, part) == (row.way, row.part) && row.far - far < EVERY) {
-            continue;
-        }
-        last = Some((row.way, row.part, row.far));
-        let direction = unit([row.ahead[0], row.ahead[1], 0.0]);
-        out.push((Trigger { place: add(row.at, [0.0, 0.0, 50.0]), direction, width: 2.0 * row.half, height: 300.0, node: None, kind: FALLS, flags: 0, next: None }, None));
-    }
-    out
-}
-
-/// Gives the triggers to the pieces of road where they are: the game only looks at those of the ground a pod is on. A trigger can lie
-/// on several pieces and a piece can have several triggers, which form a chain; so pieces that share one all get the same chain.
-fn put_triggers(track: &mut Track, events: Vec<(Trigger, Option<usize>)>, paved: &HashSet<Id>) -> Vec<Problem> {
-    let mut problems = vec![];
-    let mut say = |thing: Option<usize>, stops: bool, text: &str| problems.push(Problem { at: None, thing, text: text.into(), stops });
-    let mut roads: Vec<Id> = paved.iter().copied().collect();
-    roads.sort_unstable_by_key(|id| id.0);
-    // Chains, each with the pieces it is for.
-    let mut chains: Vec<(Vec<Trigger>, Vec<Id>)> = vec![];
-    let mut many = 0;
-    for (t, thing) in events {
-        let (half, high) = (t.width, t.height / 2.0 + 60.0);
-        let touches = |b: &[f32; 6]| (0..3).all(|k| { let d = if k < 2 { half } else { high }; t.place[k] + d >= b[k] && t.place[k] - d <= b[k + 3] });
-        let on: Vec<Id> = roads.iter().copied().filter(|&id| track.mesh(id).is_some_and(|m| touches(&m.bounds))).collect();
-        if on.is_empty() {
-            say(thing, false, "It is too far from the road: it can't burst there.");
-            continue;
-        }
-        many += 1;
-        let mut whole = (vec![t], on);
-        chains.retain_mut(|c| {
-            let apart = !c.1.iter().any(|id| whole.1.contains(id));
-            if !apart {
-                whole.0.splice(0..0, std::mem::take(&mut c.0));
-                whole.1.append(&mut c.1);
-            }
-            apart
-        });
-        whole.1.sort_unstable_by_key(|id| id.0);
-        whole.1.dedup();
-        chains.push(whole);
-    }
-    if many > MOST_TRIGGERS {
-        say(None, true, &format!("{many} things burst or fall: the game has room for {MOST_TRIGGERS}."));
-    }
-    for (triggers, on) in chains {
-        let first = triggers.into_iter().rev().fold(None, |next, t| Some(track.add(Item::Trigger(Trigger { next, ..t }))));
-        for id in on {
-            let words = track.mesh(id).and_then(|m| m.surface).and_then(|s| track.surface(s)).map_or([0; 15], |s| s.words);
-            let surface = track.add(Item::Surface(Surface { words, trigger: first }));
-            let Item::Mesh(m) = track.item_mut(id) else { unreachable!() };
-            m.surface = Some(surface);
-        }
-    }
-    problems
 }
 
 /// The materials taken along from originals still run as they did there (water, lava).
 fn kept_running(things: &[Thing], game: &Game, shelf: &mut Shelf, shared: &Shared, to: &mut Track) -> Vec<Id> {
     let mut tracks: Vec<Arc<Track>> = vec![];
     for t in things {
-        let prop = shelf.prop(game, &t.source).ok();
+        let prop = shelf.prop(game, &t.source, 0).ok();
         if let Some(track) = prop.as_ref().and_then(|p| p.track()).filter(|t| !tracks.iter().any(|a| Arc::ptr_eq(a, t))) {
             tracks.push(track.clone());
         }
@@ -1464,6 +1446,19 @@ impl Ground {
             }
         }
         best
+    }
+
+    /// How far something so high can topple about a place towards a side until it lies on the ground, in degrees.
+    fn lies(&self, about: V3, side: V3, high: f32) -> f32 {
+        let free = |degrees: f32| {
+            let (s, c) = degrees.to_radians().sin_cos();
+            (1..=6).all(|k| {
+                let far = high * k as f32 / 6.0;
+                let p = add(about, add(times(side, far * s), [0.0, 0.0, far * c]));
+                self.at([p[0], p[1]]).is_none_or(|(z, _)| p[2] >= z - 1.0)
+            })
+        };
+        (10..=110).step_by(5).map(|d| d as f32).take_while(|&d| free(d)).last().unwrap_or(10.0)
     }
 
     /// How high the ground is that a thing stands on: the lowest under its foot, so that none of it hangs in the air. What is on the

@@ -11,8 +11,9 @@ use editor::change::{self, Move, State};
 use editor::document::{Document, Saved};
 use editor::bake::Shelf;
 use editor::game::Game;
+use editor::native::Native;
 use editor::maths::{add, cross, dot, length, placed, sub, times, unit, V3};
-use editor::recipe::{About, Air, Knot, Motion, Named, Recipe, Source, Strip, Thing};
+use editor::recipe::{About, Event, Happens, Air, Knot, Motion, Named, Recipe, Source, Strip, Thing};
 use editor::own::{Own, Saved as Kept};
 use editor::scene::{solid_triangles, Scene, What};
 use runtime::{Machine, Pad};
@@ -52,6 +53,11 @@ struct Drive {
 
 /// From the line on, straight ahead with all there is, for so many seconds of the console's.
 fn drive(custom: &Path, place: usize, name: &str, seconds: u32) -> Drive {
+    drive_in_lap(custom, place, name, seconds, 1)
+}
+
+/// The same as if it were this lap (that only the game's count says).
+fn drive_in_lap(custom: &Path, place: usize, name: &str, seconds: u32, lap: u32) -> Drive {
     let machine: Arc<Machine> = racer::machine(assets::folder::cartridge(&root().join("assets"), Some(custom)).unwrap().into(), None);
     racer::race::to_the_line(&machine, place).unwrap();
     machine.look(|_, d| d.pif.pads[0] = Some(Pad { buttons: 0x8000, across: 0, up: 0 }));
@@ -63,6 +69,14 @@ fn drive(custom: &Path, place: usize, name: &str, seconds: u32) -> Drive {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(file, gfx::png::encode(picture.width, picture.height, &picture.rgb)).unwrap();
     racer::draw(&machine, None);
+    machine.look(|r, _| {
+        let mut m = r.mem();
+        let first = m.read_u32(0x800A_1FF0);
+        let pod = (0..12).map(|k| first + 0x1EE8 * k).find(|&p| m.read_u32(p + 0x60) & 0x20 != 0).expect("the player's pod");
+        let seat = m.read_u32(pod + 0x1E70);
+        assert_eq!(m.read_u32(seat + 0x78), 0);
+        m.write_u32(seat + 0x78, lap - 1);
+    });
     let mut out = Drive { places: vec![], ground: vec![], picture: picture.rgb };
     for _ in 0..seconds * 10 {
         machine.run(6).unwrap();
@@ -262,10 +276,10 @@ fn a_track_with_scenery() {
             let side = if k % 2 == 0 { off } else { -off };
             let half = times(add(q.at, next.at), 0.5);
             let at = [half[0] + way[1] * side, half[1] - way[0] * side];
-            r.things.push(Thing { source: p.source.clone(), at, up: p.up.min(0.0), turn: 40.0 * k as f32, size: 1.0, solid: true, bursts: false, still: false, motion: None });
+            r.things.push(Thing { source: p.source.clone(), at, up: p.up.min(0.0), turn: 40.0 * k as f32, size: 1.0, solid: true, happens: None, still: false, motion: None });
         }
         // A model of one's own with pictures of its own: beside the start, and one on the road's edge that pods come close to.
-        let own = |at: [f32; 2], size: f32| Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 120.0, size, solid: true, bursts: false, still: false, motion: None };
+        let own = |at: [f32; 2], size: f32| Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 120.0, size, solid: true, happens: None, still: false, motion: None };
         r.things.extend([own([260.0, 330.0], 3.0), own([-80.0, 480.0], 1.0)]);
     });
 }
@@ -288,7 +302,7 @@ fn a_track_with_strips_and_tunnels() {
         (9..12).for_each(|k| r.points[k].bed.falls = true);
         for (k, x) in [(4, 0.0), (9, 30.0), (10, -40.0)] {
             let at = r.points[k].at;
-            r.things.push(Thing { source: Source::File("hut.glb".into()), at: [at[0] + x, at[1]], up: 0.0, turn: 30.0, size: 0.7, solid: true, bursts: true, still: false, motion: None });
+            r.things.push(Thing { source: Source::File("hut.glb".into()), at: [at[0] + x, at[1]], up: 0.0, turn: 30.0, size: 0.7, solid: true, happens: Some(Happens::new(Event::Bursts)), still: false, motion: None });
         }
     });
 }
@@ -335,7 +349,7 @@ fn hut_in_the_way(place: usize) {
         let (mut game, mut shelf) = (Game::open(&assets, &custom).unwrap(), Shelf::default());
         let mut own = Own::new(&game, &mut shelf, place, place).unwrap();
         // (Nearly as wide as the road: no way round it. Any wider, it would stand on the walls and pods go under it.)
-        own.doc.now.things.push(Thing { source: Source::File("hut.glb".into()), at: [0.0, 520.0], up: 0.0, turn: 0.0, size: 3.0, solid: true, bursts, still: false, motion: None });
+        own.doc.now.things.push(Thing { source: Source::File("hut.glb".into()), at: [0.0, 520.0], up: 0.0, turn: 0.0, size: 3.0, solid: true, happens: bursts.then(|| Happens::new(Event::Bursts)), still: false, motion: None });
         own.again(&game, &mut shelf).unwrap();
         assert_eq!(own.baked.problems.len(), usize::from(!bursts), "{:?}", own.baked.problems);
         own.save(&mut game, &mut shelf).unwrap();
@@ -476,13 +490,13 @@ fn things_that_move() {
         let all = shelf.props(&game, n).unwrap();
         for (j, p) in all.iter().filter(|p| p.moves() && p.wide() < 500.0).take(2).enumerate() {
             let at = [-900.0 + 450.0 * j as f32, 300.0 * k as f32 - 900.0];
-            own.doc.now.things.push(Thing { source: p.source.clone(), at, up: 0.0, turn: 50.0 * k as f32, size: 0.8, solid: true, bursts: false, still: false, motion: None });
+            own.doc.now.things.push(Thing { source: p.source.clone(), at, up: 0.0, turn: 50.0 * k as f32, size: 0.8, solid: true, happens: None, still: false, motion: None });
         }
     }
     let moves = [(90.0, About::Across, [0.0; 3]), (-300.0, About::Upright, [0.0; 3]), (20.0, About::Ahead, [0.0, 90.0, 40.0])];
     for (k, (turns, about, goes)) in moves.into_iter().enumerate() {
         let motion = Some(Motion { turns, about, goes, seconds: 3.0 });
-        own.doc.now.things.push(Thing { source: Source::File("hut.glb".into()), at: [-1500.0, 300.0 * k as f32], up: 0.0, turn: 30.0, size: 1.0, solid: true, bursts: false, still: false, motion });
+        own.doc.now.things.push(Thing { source: Source::File("hut.glb".into()), at: [-1500.0, 300.0 * k as f32], up: 0.0, turn: 30.0, size: 1.0, solid: true, happens: None, still: false, motion });
     }
     own.again(&game, &mut shelf).unwrap();
     assert!(!own.baked.problems.iter().any(|p| p.stops), "{:?}", own.baked.problems);
@@ -528,7 +542,7 @@ fn things_that_move() {
     assert!(nodes.len() > 20 && still <= 3, "{most:?}");
 }
 
-/// A hut nearly as wide as the road that goes up out of the way and down again: a pod held by it gets through when it is up, and it
+/// A hut as wide as the road that goes up out of the way and down again: a pod held by it gets through when it is up, and it
 /// is held where the hut is, not where it began.
 #[test]
 fn a_moving_thing_in_the_way() {
@@ -545,7 +559,7 @@ fn a_moving_thing_in_the_way() {
         let (mut game, mut shelf) = (Game::open(&assets, &custom).unwrap(), Shelf::default());
         let mut own = Own::new(&game, &mut shelf, 0, 0).unwrap();
         let motion = goes.map(|goes| Motion { turns: 0.0, about: About::Upright, goes, seconds: 6.0 });
-        own.doc.now.things.push(Thing { source: Source::File("hut.glb".into()), at: [x, 520.0], up: 0.0, turn: 0.0, size: 3.0, solid: true, bursts: false, still: false, motion });
+        own.doc.now.things.push(Thing { source: Source::File("hut.glb".into()), at: [x, 520.0], up: 0.0, turn: 0.0, size: 3.0, solid: true, happens: None, still: false, motion });
         own.save(&mut game, &mut shelf).unwrap();
         let d = drive(&custom, 0, name, 14);
         println!("{name}: {:.0?}", d.places.iter().step_by(5).map(|p| p[1]).collect::<Vec<_>>());
@@ -573,12 +587,177 @@ fn a_track_with_things_that_move() {
             let off = q.width / 2.0 + 120.0 + p.wide();
             let half = times(add(q.at, next.at), 0.5);
             let at = [half[0] + way[1] * off, half[1] - way[0] * off];
-            r.things.push(Thing { source: p.source.clone(), at, up: 0.0, turn: 40.0 * k as f32, size: 1.0, solid: true, bursts: false, still: false, motion: None });
+            r.things.push(Thing { source: p.source.clone(), at, up: 0.0, turn: 40.0 * k as f32, size: 1.0, solid: true, happens: None, still: false, motion: None });
+        }
+        // Some things of the planet's own, and some to which something happens.
+        for k in 0..12 {
+            let (q, next) = (r.points[k].at, r.points[k + 1].at);
+            r.things.push(Thing { source: Source::Planet(Native::Balloon), at: [(q[0] + next[0]) / 2.0, (q[1] + next[1]) / 2.0], up: 250.0, turn: 0.0, size: 1.0, solid: false, happens: None, still: false, motion: None });
+        }
+        for (k, what) in [(2, Event::Topples), (5, Event::BlowsUp), (9, Event::SetsOff)] {
+            let (q, next) = (&r.points[k], r.points[k + 1].at);
+            let way = unit(sub(next, q.at));
+            let motion = Some(Motion { turns: 0.0, about: About::Upright, goes: [0.0, 0.0, 50.0], seconds: 3.0 });
+            // (What is to topple stands on the edge of the road: behind the wall it couldn't.)
+            let beside = q.width / 2.0 + if what == Event::Topples { -35.0 } else { 90.0 };
+            r.things.push(Thing { happens: Some(Happens::new(what)), motion, ..hut([q.at[0] + way[1] * beside, q.at[1] - way[0] * beside], 1.0) });
         }
         for k in [3, 8] {
             let at = r.points[k].at;
             let motion = Some(Motion { turns: 60.0, about: About::Upright, goes: [0.0, 0.0, 80.0], seconds: 7.0 });
-            r.things.push(Thing { source: Source::File("hut.glb".into()), at: [at[0], at[1]], up: 110.0, turn: 0.0, size: 1.0, solid: true, bursts: false, still: false, motion });
+            r.things.push(Thing { source: Source::File("hut.glb".into()), at: [at[0], at[1]], up: 110.0, turn: 0.0, size: 1.0, solid: true, happens: None, still: false, motion });
+        }
+    });
+}
+
+/// A folder of one's own with the hut from Blender, a new track in this place, and what `change` makes of it; saved. None (and said)
+/// without `assets/`.
+fn own_track(name: &str, place: usize, change: impl FnOnce(&mut Recipe)) -> Option<(PathBuf, Own)> {
+    let assets = root().join("assets");
+    if !assets::folder::is_there(&assets).unwrap_or(false) {
+        eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
+        return None;
+    }
+    let custom = root().join("target/test-editor").join(name);
+    let _ = std::fs::remove_dir_all(&custom);
+    std::fs::create_dir_all(custom.join("scenery")).unwrap();
+    std::fs::copy(root().join("crates/editor/tests/data/hut.glb"), custom.join("scenery/hut.glb")).unwrap();
+    let (mut game, mut shelf) = (Game::open(&assets, &custom).unwrap(), Shelf::default());
+    let mut own = Own::new(&game, &mut shelf, place, place).unwrap();
+    change(&mut own.doc.now);
+    assert!(matches!(own.save(&mut game, &mut shelf).unwrap(), Kept::InGame), "{:?}", own.baked.problems);
+    Some((custom, own))
+}
+
+fn hut(at: [f32; 2], size: f32) -> Thing {
+    Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 0.0, size, solid: true, happens: None, still: false, motion: None }
+}
+
+fn farthest(d: &Drive) -> f32 {
+    d.places.iter().map(|p| p[1]).fold(f32::MIN, f32::max)
+}
+
+/// A hut as wide as the road that blows up in the third lap: then the pod gets through, in the first it is held.
+fn blows_up(place: usize) {
+    let name = format!("own-blows-up-{place}");
+    let Some((custom, own)) = own_track(&name, place, |r| r.things.push(Thing { happens: Some(Happens { what: Event::BlowsUp, lap: 3 }), ..hut([0.0, 700.0], 5.0) })) else { return };
+    // (It says that it stands in the way.)
+    assert_eq!(own.baked.problems.len(), 1, "{:?}", own.baked.problems);
+    let [first, third] = std::thread::scope(|s| {
+        let custom = &custom;
+        [1, 3].map(|lap| s.spawn(move || farthest(&drive_in_lap(custom, place, &format!("own-blows-up-{place}-{lap}"), 11, lap)))).map(|t| t.join().unwrap())
+    });
+    println!("{place}: {first:.0} in the first lap, {third:.0} in the third");
+    assert!(first < 700.0 && third > 900.0, "{first} {third}");
+}
+
+#[test]
+fn a_wall_blows_up_on_tatooine() {
+    blows_up(0);
+}
+
+#[test]
+fn a_wall_blows_up_on_ando_prime() {
+    blows_up(2);
+}
+
+#[test]
+fn a_wall_blows_up_on_aquilaris() {
+    blows_up(6);
+}
+
+#[test]
+fn a_wall_blows_up_on_baroonda() {
+    blows_up(12);
+}
+
+/// Huts one on the other beside the road topple over it before the pod comes: it is held where they lie. The gate goes up before it,
+/// and stays there.
+#[test]
+fn a_tower_topples_and_a_gate_opens() {
+    let far = |name: &str, thing: Thing| Some(farthest(&drive(&own_track(name, 0, |r| r.things.push(thing))?.0, 0, name, 11)));
+    // (Its foot is beside the pod's way, within the wall there; it is high enough to reach over the middle of the road, and low enough not to lean on the wall across it.)
+    let tower = |happens| Thing { happens, ..hut([-190.0, 700.0], 3.6) };
+    let gate = |happens| Thing { happens, motion: Some(Motion { turns: 0.0, about: About::Upright, goes: [0.0, 0.0, 150.0], seconds: 2.0 }), ..hut([0.0, 640.0], 3.0) };
+    let Some(stands) = far("own-tower-stands", tower(None)) else { return };
+    let falls = far("own-tower-falls", tower(Some(Happens::new(Event::Topples)))).unwrap();
+    let opens = far("own-gate", gate(Some(Happens::new(Event::SetsOff)))).unwrap();
+    let later = far("own-gate-later", gate(Some(Happens { what: Event::SetsOff, lap: 2 }))).unwrap();
+    println!("past the tower {stands:.0}, where it fell {falls:.0}; through the gate {opens:.0}, when it opens a lap later {later:.0}");
+    assert!(stands > 900.0 && falls < 640.0 && opens > 900.0 && later < 640.0, "{stands} {falls} {opens} {later}");
+}
+
+/// The planet's own things stand in the game where the editor shows them; what is to go goes; fire comes where it is wanted when the
+/// pod has come near.
+#[test]
+fn what_a_planet_has_of_its_own() {
+    let things = |all: &[(Native, V3)]| -> Vec<Thing> {
+        let one = |&(n, at): &(Native, V3)| Thing { source: Source::Planet(n), at: [at[0], at[1]], up: at[2], turn: 70.0, size: 1.0, solid: false, happens: None, still: false, motion: None };
+        all.iter().map(one).collect()
+    };
+    let far = Motion { turns: 0.0, about: About::Upright, goes: [200.0, 0.0, 0.0], seconds: 4.0 };
+    let mut there: Vec<(usize, Vec<Thing>)> = vec![
+        (0, things(&[(Native::Balloon, [0.0, 500.0, 200.0]), (Native::Balloon, [300.0, 900.0, 250.0])])),
+        (2, things(&[(Native::Sign, [-60.0, 300.0, 0.0]), (Native::Sign, [60.0, 300.0, 0.0])])),
+        (6, things(&[(Native::Swimmer, [400.0, 500.0, 20.0]), (Native::Swimmer, [-600.0, 500.0, 20.0])])),
+        (12, things(&[(Native::Flame, [-100.0, 300.0, 0.0]), (Native::Fire, [0.0, 700.0, 0.0])])),
+        (17, things(&[(Native::Flame, [-100.0, 300.0, 0.0]), (Native::Digger, [400.0, 500.0, 0.0])])),
+        (22, things(&[(Native::Fire, [30.0, 700.0, 0.0])])),
+    ];
+    (there[0].1[1].motion, there[2].1[1].motion) = (Some(far.clone()), Some(far));
+    std::thread::scope(|s| {
+        for (place, things) in &there {
+            s.spawn(move || {
+                let Some((custom, own)) = own_track(&format!("own-natives-{place}"), *place, |r| r.things.clone_from(things)) else { return };
+                assert!(own.baked.problems.is_empty(), "{:?}", own.baked.problems);
+                let machine: Arc<Machine> = racer::machine(assets::folder::cartridge(&root().join("assets"), Some(&custom)).unwrap().into(), None);
+                racer::race::to_the_line(&machine, *place).unwrap();
+                racer::draw(&machine, None);
+                machine.look(|_, d| d.pif.pads[0] = Some(Pad { buttons: 0x8000, across: 0, up: 0 }));
+                let game = Game::open(&root().join("assets"), &custom).unwrap();
+                // (The game's list of whose places it keeps, those, and the nodes of the planet's models.)
+                let look = || {
+                    machine.look(|r, _| {
+                        let m = r.mem();
+                        let place = |n: u32| [0x40, 0x44, 0x48].map(|at| m.read_f32(n + at));
+                        let kept: Vec<V3> = (0..50).filter(|k| m.read_u32(0x8011_CA58 + 4 * k) != 0).map(|k| place(0x8011_CB20 + 0x58 * k)).collect();
+                        let models: Vec<V3> = [0, 5].iter().map(|k| m.read_u32(0x8011_C910 + 4 * k)).filter(|&n| n != 0).map(place).collect();
+                        (kept, models)
+                    })
+                };
+                let mut all = vec![look()];
+                for _ in 0..70 {
+                    machine.run(8).unwrap();
+                    all.push(look());
+                }
+                for (k, t) in things.iter().enumerate() {
+                    let Source::Planet(native) = t.source else { unreachable!() };
+                    // (The middle of its model stands there: the node is where the model's zero is.)
+                    let (_, [low, high], _) = native.model(&game, game.places[*place].planet).unwrap();
+                    let (s, c) = t.turn.to_radians().sin_cos();
+                    let [x, y] = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+                    let foot = sub(own.baked.feet[k], [x * c - y * s, x * s + y * c, 0.0]);
+                    let near = |v: &[V3]| v.iter().map(|&p| (p[0] - foot[0]).hypot(p[1] - foot[1])).fold(f32::MAX, f32::min);
+                    let (first, last) = (&all[0], &all[70]);
+                    if native == Native::Fire {
+                        println!("{place} {native:?}: {:.0} from it at first, {:.0} in the end", near(&first.1), near(&last.1));
+                        assert!(near(&first.1) > 100.0 && near(&last.1) < 1.0, "{place}: {:?}", last.1);
+                        continue;
+                    }
+                    let most = all.iter().map(|a| near(&a.0)).fold(0.0, f32::max);
+                    let least = all.iter().map(|a| near(&a.0)).fold(f32::MAX, f32::min);
+                    println!("{place} {native:?}: from {least:.1} to {most:.1} from where it stands");
+                    // (The sign is 8 beside its place in the game.)
+                    assert!(least < 10.0, "{:?} but {foot:?}", first.0);
+                    assert_eq!(most > 150.0, t.motion.is_some());
+                    if native != Native::Sign {
+                        // Where the editor shows it: the middle of the model there.
+                        let high = first.0.iter().filter(|p| (p[0] - foot[0]).hypot(p[1] - foot[1]) < 200.0).map(|p| p[2]).fold(f32::MIN, f32::max);
+                        let low = own.baked.things.iter().filter(|t| *t.1 == k).count();
+                        assert!(low > 0 && high >= foot[2] - 1.0, "{high} {foot:?}");
+                    }
+                }
+            });
         }
     });
 }

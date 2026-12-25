@@ -5,18 +5,27 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ComboBox, DragValue, RichText, Sense, Vec2};
 
-use editor::bake;
 use editor::maths::{add, times, V3};
-use editor::recipe::{About, Motion, Recipe, Source, Thing, QUICKEST, TAKES};
+use editor::native;
+use editor::recipe::{About, Event, Happens, Motion, Recipe, Source, Thing, QUICKEST, TAKES};
 use editor::scene::What;
 use editor::model::METRE;
 use editor::scenery::{self, Prop, LARGE};
 
 use super::{App, WARN};
 
-/// What there is to put beside the road: things of a track, or (None) models of one's own.
+/// Where the things to put beside the road are from.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum From {
+    Track(usize),
+    /// Models of one's own.
+    Mine,
+    /// What the planet has where the track is raced.
+    Planet,
+}
+
 pub(super) struct Store {
-    pub(super) track: Option<usize>,
+    pub(super) from: From,
     /// Also parts of the landscape.
     large: bool,
 }
@@ -36,35 +45,43 @@ impl App {
     pub(super) fn open_store(&mut self) {
         let Some(own) = &self.own else { return };
         self.role = None;
-        self.store = Some(Store { track: Some(own.doc.now.sky), large: false });
+        self.store = Some(Store { from: From::Track(own.doc.now.sky), large: false });
     }
 
     /// Everything there is, to click on.
     pub(super) fn own_store(&mut self, ctx: &egui::Context) {
         let Some(store) = &self.store else { return };
-        if self.own.is_none() {
+        let Some(own) = &self.own else {
             self.store = None;
             return;
-        }
-        let (mut open, mut track, mut large, mut wanted) = (true, store.track, store.large, None);
+        };
+        let planet = self.game.places[own.doc.now.place].planet;
+        let of_planet = format!("Only on {}", native::PLANETS[usize::from(planet)]);
+        let (mut open, mut from, mut large, mut wanted) = (true, store.from, store.large, None);
         egui::Window::new("Put something beside the road").id("store".into()).open(&mut open).default_size([580.0, 520.0]).default_pos([260.0, 120.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("From");
-                ComboBox::from_id_salt("store of").width(230.0).selected_text(track.map_or(MINE, |t| &self.game.places[t].first_name)).height(400.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut track, None, MINE);
+                ComboBox::from_id_salt("store of").width(230.0).selected_text(match from {
+                    From::Track(t) => &self.game.places[t].first_name,
+                    From::Mine => MINE,
+                    From::Planet => &of_planet,
+                }).height(400.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut from, From::Mine, MINE);
+                    ui.selectable_value(&mut from, From::Planet, &of_planet).on_hover_text("Things the game has of its own there: they move, burn or fall over.");
                     for (k, p) in self.game.places.iter().enumerate() {
-                        ui.selectable_value(&mut track, Some(k), &p.first_name);
+                        ui.selectable_value(&mut from, From::Track(k), &p.first_name);
                     }
                 });
-                if track.is_some() {
+                if let From::Track(_) = from {
                     ui.checkbox(&mut large, "Parts of the landscape too").on_hover_text("Cliffs, hills, pieces of road: whatever is wider than a thing usually is.");
-                } else if ui.button("Open the folder").on_hover_text("custom/scenery: put your .glb files there").clicked() {
+                } else if from == From::Mine && ui.button("Open the folder").on_hover_text("custom/scenery: put your .glb files there").clicked() {
                     self.open_folder();
                 }
             });
-            let Some(track) = track else {
-                wanted = self.own_models(ui);
-                return;
+            let track = match from {
+                From::Track(t) => t,
+                From::Mine => return wanted = self.own_models(ui),
+                From::Planet => return wanted = self.of_planet(ui, planet),
             };
             ui.label(RichText::new("Click on something: it is put on the ground in the middle of the view. Then drag it where you want it.").weak());
             let props = match self.shelf.props(&self.game, track) {
@@ -83,7 +100,7 @@ impl App {
                 });
             });
         });
-        self.store = open.then_some(Store { track, large });
+        self.store = open.then_some(Store { from, large });
         if let Some(p) = wanted {
             self.own_put(&p);
         }
@@ -137,6 +154,30 @@ impl App {
         wanted
     }
 
+    /// What the planet has of its own; the one clicked on.
+    fn of_planet(&mut self, ui: &mut egui::Ui, planet: u8) -> Option<Arc<Prop>> {
+        let there: Vec<_> = native::ALL.iter().filter(|i| i.what.kind(planet).is_some()).collect();
+        let name = native::PLANETS[usize::from(planet)];
+        ui.label(RichText::new(if there.is_empty() {
+            format!("The game has nothing of its own for {name}. Which planet it is depends on the track whose place this one takes.")
+        } else {
+            format!("The game has these for tracks on {name} only. Click on one: it is put on the ground in the middle of the view.")
+        }).weak());
+        let mut wanted = None;
+        for i in there {
+            ui.horizontal(|ui| match self.shelf.native(&self.game, i.what, planet) {
+                Ok(p) => {
+                    if self.small_thing(ui, format!("{} {planet}", i.key), &p).clicked() {
+                        wanted = Some(p.clone());
+                    }
+                    ui.label(format!("{}\n{}", i.name, i.hint));
+                }
+                Err(e) => drop(ui.label(RichText::new(e).color(WARN))),
+            });
+        }
+        wanted
+    }
+
     fn open_folder(&mut self) {
         let folder = self.game.custom.join(scenery::FOLDER);
         let done = std::fs::create_dir_all(&folder).and_then(|()| folder.canonicalize());
@@ -172,7 +213,7 @@ impl App {
         let ahead = self.camera.axes()[2];
         // (Where there is no ground: some way off.)
         let at = self.seen.and_then(|r| self.at(r.center(), r)).map_or_else(|| add(self.camera.place, times(ahead, 800.0)), |a| a.1);
-        let thing = Thing { source: p.source.clone(), at: [at[0].round(), at[1].round()], up: p.up, turn: 0.0, size: 1.0, solid: p.solid(), bursts: false, still: false, motion: None };
+        let thing = Thing { source: p.source.clone(), at: [at[0].round(), at[1].round()], up: p.up, turn: 0.0, size: 1.0, solid: p.solid(), happens: None, still: false, motion: None };
         let new = self.own_step("new scenery", |r, _| {
             r.things.push(thing);
             Ok(r.things.len() - 1)
@@ -190,9 +231,11 @@ impl App {
             ui.label(match from {
                 Source::Original { track, .. } => format!("From {}", self.game.places[*track].first_name),
                 Source::File(name) => format!("From the file {name}"),
+                Source::Planet(n) => format!("{}. {}", n.info().name, n.info().hint),
             });
         }
         self.place_fields(ui);
+        let native = things.iter().any(|&k| matches!(now.things[k].source, Source::Planet(_)));
         egui::Grid::new("thing").num_columns(2).show(ui, |ui| {
             let mut v = now.things[things[0]].up;
             ui.label("Above the ground").on_hover_text("It stands on the ground below it, also when that is changed. Below 0: it is sunk into it.");
@@ -203,6 +246,10 @@ impl App {
             }
             ui.end_row();
         });
+        if native {
+            self.own_native(ui, things, now, name);
+            return self.own_buttons(ui, now);
+        }
         let many = things.iter().filter(|&&k| now.things[k].solid).count();
         let mut on = many == things.len();
         let some = many != 0 && !on;
@@ -210,16 +257,12 @@ impl App {
             things.iter().for_each(|&k| now.things[k].solid = on);
             *name = "solid or not";
         }
-        if bake::bursting(self.game.places[now.place].planet).is_some() {
-            let many = things.iter().filter(|&&k| now.things[k].bursts).count();
-            let mut on = many == things.len();
-            let some = many != 0 && !on;
-            if ui.add(egui::Checkbox::new(&mut on, "Bursts when a pod hits it").indeterminate(some)).on_hover_text("Once in a race, for pods that are fast enough. It slows them down. It has to stand on the road or at its edge.").changed() {
-                things.iter().for_each(|&k| now.things[k].bursts = on);
-                *name = "bursts or not";
-            }
-        }
+        self.own_event(ui, things, now, name);
         self.own_motion(ui, things, now, name);
+        self.own_buttons(ui, now);
+    }
+
+    fn own_buttons(&mut self, ui: &mut egui::Ui, now: &mut Recipe) {
         let mut wanted = None;
         ui.horizontal(|ui| {
             for (text, keys) in [("Copy", "Ctrl+D"), ("Delete", "Delete")] {
@@ -238,18 +281,77 @@ impl App {
         }
     }
 
+    /// What happens to the things in a race. Shown is the first's.
+    fn own_event(&mut self, ui: &mut egui::Ui, things: &[usize], now: &mut Recipe, name: &mut &'static str) {
+        const TEXTS: [(Event, &str, &str); 4] = [
+            (Event::Bursts, "It bursts when a pod hits it", "For pods that are fast enough. It slows them down. It has to stand on the road or at its edge."),
+            (Event::Topples, "It topples over", "Towards the road, or ahead if it stands on it. The ground shakes, and pods run into it where it lies."),
+            (Event::SetsOff, "It begins to move", "It goes where you say below, and stays there: a gate that opens, a bridge that comes down."),
+            (Event::BlowsUp, "It blows up", "The ground shakes, then it is gone: a wall that opens a new way. The game does it from the second lap on."),
+        ];
+        let planet = self.game.places[now.place].planet;
+        let was = now.things[things[0]].happens;
+        let mut what = was.map(|h| h.what);
+        let text = |e: Option<Event>| TEXTS.iter().find(|t| Some(t.0) == e).map_or("Nothing happens to it", |t| t.1);
+        ComboBox::from_id_salt("happens").width(230.0).selected_text(text(what)).show_ui(ui, |ui| {
+            ui.selectable_value(&mut what, None, text(None));
+            for (e, text, hint) in TEXTS.iter().filter(|t| t.0.kind(planet).is_some()) {
+                ui.selectable_value(&mut what, Some(*e), *text).on_hover_text(*hint);
+            }
+        });
+        let mut now_so = if what == was.map(|h| h.what) { was } else { what.map(Happens::new) };
+        if let Some(h) = &mut now_so {
+            ui.indent("happens", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("From lap");
+                    ui.add(DragValue::new(&mut h.lap).speed(0.05).range(h.what.first()..=3));
+                    ui.label("on, once in a race");
+                });
+                if h.what != Event::Bursts {
+                    ui.label(RichText::new("When you come by; the others don't set it off.").weak());
+                }
+            });
+        }
+        if now_so != was {
+            for &k in things {
+                now.things[k].happens = now_so;
+                // (It needs a movement to begin.)
+                if now_so.is_some_and(|h| h.what == Event::SetsOff) && now.things[k].motion.is_none() {
+                    now.things[k].motion = Some(Motion { goes: [0.0, 0.0, 100.0], ..STILL });
+                }
+            }
+            *name = "what happens to it";
+        }
+    }
+
+    /// Of the planet's own things only where they go can be said.
+    fn own_native(&mut self, ui: &mut egui::Ui, things: &[usize], now: &mut Recipe, name: &mut &'static str) {
+        let first = &now.things[things[0]];
+        if !matches!(first.source, Source::Planet(n) if n.info().goes) {
+            return;
+        }
+        let was = first.motion.clone().unwrap_or(STILL);
+        let mut m = was.clone();
+        goes_fields(ui, &mut m, "Goes there and back");
+        if m != was {
+            things.iter().for_each(|&k| now.things[k].motion = Some(m.clone()).filter(Motion::moves));
+            *name = "movement";
+        }
+    }
+
     /// How the things move. What is changed is changed on all of them; shown is the first's.
     fn own_motion(&mut self, ui: &mut egui::Ui, things: &[usize], now: &mut Recipe, name: &mut &'static str) {
         const NAME: &str = "movement";
         let first = now.things[things[0]].clone();
-        if self.shelf.prop(&self.game, &first.source).is_ok_and(|p| p.moves()) {
+        if self.shelf.prop(&self.game, &first.source, 0).is_ok_and(|p| p.moves()) {
             let mut on = !first.still;
             if ui.checkbox(&mut on, "Moves as it does there").on_hover_text("In the original it is from. Seen in the game; here it stands where it begins.").changed() {
                 things.iter().for_each(|&k| now.things[k].still = !on);
                 *name = NAME;
             }
         }
-        let was = first.motion.unwrap_or(Motion { turns: 0.0, about: About::Upright, goes: [0.0; 3], seconds: 6.0 });
+        let once = first.happens.is_some_and(|h| h.what == Event::SetsOff);
+        let was = first.motion.unwrap_or(STILL);
         let mut m = was.clone();
         let mut on = m.turns != 0.0;
         if ui.checkbox(&mut on, "Turns").on_hover_text("On and on. Seen in the game; here it stands where it begins.").changed() {
@@ -270,20 +372,7 @@ impl App {
                 });
             });
         }
-        let mut on = m.goes != [0.0; 3];
-        if ui.checkbox(&mut on, "Goes there and back").on_hover_text("Again and again. Pods run into it wherever it is.").changed() {
-            m.goes = if on { [0.0, 0.0, 60.0] } else { [0.0; 3] };
-        }
-        if on && m.goes != [0.0; 3] {
-            ui.indent("goes", |ui| {
-                ui.horizontal(|ui| {
-                    for (v, (text, hint)) in m.goes.iter_mut().zip([("right ", "So far to its right (as it is turned)"), ("ahead ", "So far ahead"), ("up ", "So far up")]) {
-                        ui.add(DragValue::new(v).speed(1.0).max_decimals(0).range(-5000.0..=5000.0).prefix(text)).on_hover_text(hint);
-                    }
-                });
-                ui.add(DragValue::new(&mut m.seconds).speed(0.1).max_decimals(1).range(TAKES[0]..=TAKES[1]).prefix("there and back in ").suffix(" s"));
-            });
-        }
+        goes_fields(ui, &mut m, if once { "Goes there" } else { "Goes there and back" });
         if m != was {
             things.iter().for_each(|&k| now.things[k].motion = Some(m.clone()).filter(Motion::moves));
             *name = NAME;
@@ -308,5 +397,25 @@ impl App {
         if let Some(new) = new {
             self.choose(new.map(What::Thing).collect());
         }
+    }
+}
+
+const STILL: Motion = Motion { turns: 0.0, about: About::Upright, goes: [0.0; 3], seconds: 6.0 };
+
+/// Where something goes, and how long that takes.
+fn goes_fields(ui: &mut egui::Ui, m: &mut Motion, text: &str) {
+    let mut on = m.goes != [0.0; 3];
+    if ui.checkbox(&mut on, text).on_hover_text("Seen in the game; here it stands where it begins.").changed() {
+        m.goes = if on { [0.0, 0.0, 60.0] } else { [0.0; 3] };
+    }
+    if on && m.goes != [0.0; 3] {
+        ui.indent("goes", |ui| {
+            ui.horizontal(|ui| {
+                for (v, (text, hint)) in m.goes.iter_mut().zip([("right ", "So far to its right (as it is turned)"), ("ahead ", "So far ahead"), ("up ", "So far up")]) {
+                    ui.add(DragValue::new(v).speed(1.0).max_decimals(0).range(-5000.0..=5000.0).prefix(text)).on_hover_text(hint);
+                }
+            });
+            ui.add(DragValue::new(&mut m.seconds).speed(0.1).max_decimals(1).range(TAKES[0]..=TAKES[1]).prefix("there and back in ").suffix(" s"));
+        });
     }
 }

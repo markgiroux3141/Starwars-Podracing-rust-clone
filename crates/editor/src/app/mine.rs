@@ -76,7 +76,7 @@ impl App {
     /// The view gets what was made last.
     pub(super) fn show_own(&mut self) {
         if let Some(o) = &self.own {
-            self.doc = Document::new(o.doc.place, State::made(o.baked.track.clone(), o.baked.path.clone()));
+            self.doc = Document::new(o.doc.place, State::made(o.baked.to_look_at().clone(), o.baked.path.clone()));
             self.changed();
         }
     }

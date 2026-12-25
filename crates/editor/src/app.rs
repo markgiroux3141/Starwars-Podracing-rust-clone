@@ -1323,7 +1323,7 @@ mod tests {
         std::fs::write(to.join("hut.glb"), &hut).unwrap();
         desk.app.new_track();
         desk.app.open_store();
-        desk.app.store.as_mut().unwrap().track = None;
+        desk.app.store.as_mut().unwrap().from = things::From::Mine;
         (0..3).for_each(|_| desk.picture(vec![]));
         assert_eq!(desk.app.small_things.len(), 1, "the model isn't shown");
         let p = desk.app.shelf.file(&desk.app.game, "hut.glb").unwrap();
@@ -1388,6 +1388,49 @@ mod tests {
         desk.app.own_put(&p);
         (0..3).for_each(|_| desk.picture(vec![]));
         assert!(!desk.words.iter().any(|w| w.0 == "Moves as it does there") && desk.words.iter().any(|w| w.0 == "Turns"));
+    }
+
+    /// The planet's own things from the store, and what happens to a thing, chosen in the panel.
+    #[test]
+    fn events_by_hand() {
+        use editor::recipe::Event;
+        let Some(mut desk) = Desk::new("window-events") else { return };
+        desk.size = vec2(1500.0, 1400.0);
+        desk.app.new_track();
+        let thing = |d: &Desk, k: usize| d.app.own.as_ref().unwrap().doc.now.things[k].clone();
+        desk.app.open_store();
+        desk.app.store.as_mut().unwrap().from = things::From::Planet;
+        (0..3).for_each(|_| desk.picture(vec![]));
+        assert_eq!(desk.app.small_things.len(), 1, "Tatooine's balloon isn't shown");
+        let p = desk.app.shelf.native(&desk.app.game, editor::native::Native::Balloon, 0).unwrap();
+        desk.app.store = None;
+        desk.app.own_put(&p);
+        (0..3).for_each(|_| desk.picture(vec![]));
+        assert!(desk.words.iter().any(|w| w.0 == "Goes there and back") && !desk.words.iter().any(|w| w.0 == "Turns" || w.0 == "Nothing happens to it"));
+        desk.press("Goes there and back");
+        assert!(thing(&desk, 0).motion.is_some_and(|m| m.goes != [0.0; 3]));
+
+        let p = desk.app.shelf.props(&desk.app.game, 0).unwrap().iter().find(|p| !p.moves()).unwrap().clone();
+        desk.app.own_put(&p);
+        let plain = thing(&desk, 1);
+        for (was, text, what) in [
+            ("Nothing happens to it", "It bursts when a pod hits it", Event::Bursts),
+            ("It bursts when a pod hits it", "It topples over", Event::Topples),
+            ("It topples over", "It blows up", Event::BlowsUp),
+            ("It blows up", "It begins to move", Event::SetsOff),
+        ] {
+            desk.press(was);
+            desk.press(text);
+            let now = thing(&desk, 1);
+            assert_eq!(now.happens.map(|h| (h.what, h.lap)), Some((what, what.first())));
+            assert_eq!(now.motion.is_some(), what == Event::SetsOff);
+        }
+        (0..3).for_each(|_| desk.picture(vec![]));
+        let lap = desk.words.iter().find(|w| w.0 == "From lap").expect("the lap").1;
+        desk.drag(lap.right_center() + vec2(20.0, 0.0), vec2(60.0, 0.0));
+        assert!(thing(&desk, 1).happens.is_some_and(|h| h.lap > 1 && h.what == Event::SetsOff));
+        (0..5).for_each(|_| desk.key(Key::Z, Modifiers::COMMAND));
+        assert_eq!(thing(&desk, 1), plain);
     }
 
     /// A side road: made, one of its points dragged, a point more in it, and gone again.

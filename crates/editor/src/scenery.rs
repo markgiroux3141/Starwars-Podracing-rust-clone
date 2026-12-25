@@ -11,10 +11,11 @@ use crate::bake::{copied_part, group_node, light, material_of, seen};
 use crate::change::{fit_mesh, reshape, Move, State};
 use crate::draw::{self, Camera, Canvas, Layers};
 use crate::game::Game;
-use crate::maths::{add, bounds, cross, length, placed, sub, times, undone, unit, within, Pose, HERE, V3};
+use crate::maths::{add, bounds, cross, dot, length, placed, sub, times, undone, unit, within, Pose, HERE, V3};
 use crate::model::{self, Dress, Model};
-use crate::moving::{kept_from, moved_nodes, Chain};
-use crate::recipe::{Outcome, Source, Thing, GROUNDS};
+use crate::moving::{kept_from, moved_nodes, toppling, Chain};
+use crate::native::Native;
+use crate::recipe::{Event, Outcome, Source, Thing, GROUNDS};
 use crate::scene::{corners, footprint, Scene, What};
 
 /// Something that can be put beside a road.
@@ -37,6 +38,8 @@ enum Body {
     /// Pieces of an original track.
     Original(Arc<Track>, Vec<Part>),
     File(Model),
+    /// The game's own model of it, only to be shown here.
+    Native(Arc<Track>),
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +60,15 @@ pub struct Made {
     pub nodes: Vec<Id>,
     /// Its pieces, each with the pose of the nodes above it at the start.
     pub pieces: Vec<(Id, Pose)>,
+}
+
+impl Made {
+    /// All of it hangs in a node at this place now.
+    fn is_kept_from(&mut self, place: V3) {
+        let mut out = HERE;
+        out[9..].copy_from_slice(&place);
+        self.pieces.iter_mut().for_each(|p| p.1 = within(&out, &p.1));
+    }
 }
 
 /// Wider than this is a part of the landscape.
@@ -135,7 +147,7 @@ fn foot_of(places: &[V3], low: V3, high: V3) -> Vec<V3> {
     if line.is_empty() { lowest.iter().map(|&c| sub(c, foot)).collect() } else { line.into_iter().filter_map(of).collect() }
 }
 
-fn triangles(s: &assets::track::Seen) -> usize {
+pub(crate) fn triangles(s: &assets::track::Seen) -> usize {
     let mut n = 0;
     corners(&s.vertices, &s.list, |_| n += 1);
     n
@@ -173,6 +185,15 @@ pub fn of_file(game: &Game, name: &str) -> Outcome<Arc<Prop>> {
     let faces = model.parts.iter().map(|p| p.faces.len()).sum();
     // (The floor there is the ground here: what is below it goes into the ground.)
     Ok(Arc::new(Prop { source: Source::File(name.into()), stands: foot_of(&places, low, high), body: Body::File(model), low, high, up: low[2].round(), faces }))
+}
+
+/// One of the planet's own things, as it is on that planet.
+pub fn of_planet(game: &Game, native: Native, planet: u8) -> Outcome<Arc<Prop>> {
+    let (track, [low, high], faces) = native.model(game, planet)?;
+    // (Fire comes from below.)
+    let low = if native == Native::Fire { [low[0], low[1], low[2].max(0.0)] } else { low };
+    let up = if native == Native::Balloon { 300.0 } else { 0.0 };
+    Ok(Arc::new(Prop { source: Source::Planet(native), body: Body::Native(track), low, high, up, faces, stands: vec![] }))
 }
 
 /// Faces in one piece at the most (the originals' largest have a few hundred).
@@ -286,12 +307,18 @@ impl Prop {
         match &self.body {
             Body::Original(_, parts) => parts.iter().any(|p| p.solid),
             Body::File(_) => true,
+            Body::Native(_) => false,
         }
     }
 
     /// Something of it moves in the original it is from.
     pub fn moves(&self) -> bool {
         matches!(&self.body, Body::Original(_, parts) if parts.iter().any(|p| p.chain.is_some()))
+    }
+
+    /// The game's own model of it, if it has one.
+    pub fn native(&self) -> Option<&Arc<Track>> {
+        if let Body::Native(track) = &self.body { Some(track) } else { None }
     }
 
     /// The original it is from.
@@ -305,10 +332,23 @@ impl Prop {
         let Some(motion) = t.motion.as_ref().filter(|m| m.moves()) else { return self.put(to, &m, t.solid, t.still, shared) };
         let middle = m.place(times(add(self.low, self.high), 0.5));
         let mut made = self.put(to, &kept_from(&m, middle), t.solid, t.still, shared)?;
-        made.nodes = vec![motion.put(to, middle, t.turn, made.nodes)];
-        let mut out = HERE;
-        out[9..].copy_from_slice(&middle);
-        made.pieces.iter_mut().for_each(|p| p.1 = within(&out, &p.1));
+        let once = t.happens.is_some_and(|h| h.what == Event::SetsOff);
+        made.nodes = vec![motion.put(to, middle, t.turn, once, made.nodes)];
+        made.is_kept_from(middle);
+        Ok(made)
+    }
+
+    /// The same for a thing that is to topple towards a side, by the longest way it can: `room` says how far something may be turned
+    /// about a place, so and so high.
+    pub fn topple(&self, to: &mut Track, t: &Thing, foot: V3, side: V3, room: impl Fn(V3, f32) -> f32, shared: &mut Shared) -> Outcome<Made> {
+        let m = self.moved_to(foot, t.turn, t.size);
+        // (About the edge of its foot.)
+        let edge = self.stands.iter().map(|&p| dot(m.way(p), side) * t.size).fold(0.0, f32::max);
+        let about = add(foot, times(side, edge));
+        let high = (self.high[2] - self.low[2]) * t.size;
+        let mut made = self.put(to, &kept_from(&m, about), t.solid, true, shared)?;
+        made.nodes = vec![toppling(to, about, side, room(about, high), high, made.nodes)];
+        made.is_kept_from(about);
         Ok(made)
     }
 
@@ -327,6 +367,7 @@ impl Prop {
         };
         let (track, parts) = match &self.body {
             Body::Original(track, parts) => (track, parts),
+            Body::Native(_) => return Ok(made),
             Body::File(model) => {
                 let meshes = put_model(model, to, m, solid, shared)?;
                 hang(to, None, meshes);
@@ -396,10 +437,14 @@ impl Prop {
         // (Small things keep whole numbers, so this one is made larger.)
         let tall = self.high[2] - self.low[2];
         let size = (1500.0 / self.wide().max(tall).max(1.0)).min(20.0);
-        let made = self.put(&mut t, &self.moved_to([0.0; 3], 0.0, size), false, true, &mut Shared::new()).unwrap_or_default();
-        let children = made.nodes.into_iter().map(Some).collect();
-        let whole = t.add(Item::Node(Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children, shape: Shape::Plain }));
-        t.heads = vec![Some(whole)];
+        if let Body::Native(track) = &self.body {
+            t = Track::clone(track);
+        } else {
+            let made = self.put(&mut t, &self.moved_to([0.0; 3], 0.0, size), false, true, &mut Shared::new()).unwrap_or_default();
+            let children = made.nodes.into_iter().map(Some).collect();
+            let whole = t.add(Item::Node(Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children, shape: Shape::Plain }));
+            t.heads = vec![Some(whole)];
+        }
         let scene = Scene::new(&t, &Spline { unknown: 0, segments: 0, points: vec![] }, 0, game);
         let (low, high) = scene.bounds;
         let middle = times(add(low, high), 0.5);

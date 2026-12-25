@@ -130,19 +130,25 @@ impl Motion {
         times(m.way(self.goes), (1.0 - (t * std::f32::consts::TAU).cos()) / 2.0)
     }
 
-    /// The node that moves these, which are kept from `middle` on; `turn`: as the thing stands, in degrees.
-    pub fn put(&self, to: &mut Track, middle: V3, turn: f32, children: Vec<Id>) -> Id {
-        /// Places and turns there are on the way round.
+    /// Once: half of the way round, so as far as it goes, and it stays there. (The game starts what happens once at 0.6 of its speed,
+    /// `func_8007CD50`.)
+    fn half(&self) -> f32 {
+        self.seconds / 2.0 * AT_ONCE
+    }
+
+    fn goes_on(&self, to: &mut Track, node: Id, from: V3, turn: f32, once: bool) {
+        /// Places there are on the way there and back.
         const GONE: usize = 16;
+        let (many, long) = if once { (GONE / 2, self.half()) } else { (GONE, self.seconds) };
+        let values = (0..=many).flat_map(|k| add(from, self.gone(k as f32 / GONE as f32, turn))).collect();
+        animate(to, node, GOES, long, many, values);
+    }
+
+    /// The node that moves these, which are kept from `middle` on; `turn`: as the thing stands, in degrees.
+    pub fn put(&self, to: &mut Track, middle: V3, turn: f32, once: bool, children: Vec<Id>) -> Id {
+        /// Turns there are on the way round.
         const TURNED: usize = 8;
-        let mut pose = HERE;
-        pose[9..].copy_from_slice(&middle);
-        let node = to.add(Item::Node(hanging(pose, children)));
-        let mut add_anim = |kind: u32, long: f32, many: usize, values: Vec<f32>| {
-            let times = (0..=many).map(|k| long * k as f32 / many as f32).collect();
-            let anim = to.add(Item::Anim(Anim { words: repeating(kind, long), times, values: Values::Numbers(values), target: Some(node.into()) }));
-            to.anims.get_or_insert_default().push(anim);
-        };
+        let node = to.add(Item::Node(hanging(at(middle), children)));
         if self.turns != 0.0 {
             let m = Move { turn: turn.to_radians(), ..Move::about([0.0; 3]) };
             let axis = m.way(match self.about {
@@ -150,14 +156,60 @@ impl Motion {
                 About::Across => [1.0, 0.0, 0.0],
                 About::Ahead => [0.0, 1.0, 0.0],
             });
-            let step = 360.0 / TURNED as f32 * self.turns.signum();
-            add_anim(TURNS, 360.0 / self.turns.abs(), TURNED, (0..=TURNED).flat_map(|k| [axis[0], axis[1], axis[2], step * k as f32]).collect());
+            // (Once: as many degrees as in the time it goes.)
+            let whole = if once { self.turns * self.seconds / 2.0 } else { 360.0 * self.turns.signum() };
+            let many = ((whole.abs() / 360.0 * TURNED as f32).ceil() as usize).max(1);
+            let long = if once { self.half() } else { 360.0 / self.turns.abs() };
+            let values = (0..=many).flat_map(|k| [axis[0], axis[1], axis[2], whole * k as f32 / many as f32]).collect();
+            animate(to, node, TURNS, long, many, values);
         }
         if self.goes != [0.0; 3] {
-            add_anim(GOES, self.seconds, GONE, (0..=GONE).flat_map(|k| add(middle, self.gone(k as f32 / GONE as f32, turn))).collect());
+            self.goes_on(to, node, middle, turn, once);
         }
         node
     }
+}
+
+/// How fast the game goes with what happens once.
+const AT_ONCE: f32 = 0.6;
+
+fn at(place: V3) -> Pose {
+    let mut pose = HERE;
+    pose[9..].copy_from_slice(&place);
+    pose
+}
+
+fn animate(to: &mut Track, node: Id, kind: u32, long: f32, many: usize, values: Vec<f32>) {
+    let times = (0..=many).map(|k| long * k as f32 / many as f32).collect();
+    let anim = to.add(Item::Anim(Anim { words: repeating(kind, long), times, values: Values::Numbers(values), target: Some(node.into()) }));
+    to.anims.get_or_insert_default().push(anim);
+}
+
+/// The node of something that topples: about a place, towards `to_side`, until it has turned by so many degrees. What stands on it is
+/// kept from that place on; it is so high.
+pub fn toppling(to: &mut Track, about: V3, to_side: V3, degrees: f32, high: f32, children: Vec<Id>) -> Id {
+    const STEPS: usize = 8;
+    let node = to.add(Item::Node(hanging(at(about), children)));
+    // (A higher one falls more slowly. It falls faster and faster.)
+    let long = (1.5 * (high / 150.0).sqrt()).clamp(0.8, 3.0);
+    let axis = [-to_side[1], to_side[0], 0.0];
+    let turn = |k: usize| degrees * (k as f32 / STEPS as f32).powi(2);
+    animate(to, node, TURNS, long * AT_ONCE, STEPS, (0..=STEPS).flat_map(|k| [axis[0], axis[1], axis[2], turn(k)]).collect());
+    node
+}
+
+/// The node where one of the planet's own things is, and what moves it.
+pub fn native(to: &mut Track, place: V3, turn: f32, motion: Option<&Motion>) -> (Id, Pose) {
+    let mut pose = at(place);
+    let m = Move { turn: turn.to_radians(), ..Move::about([0.0; 3]) };
+    for (row, way) in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into_iter().enumerate() {
+        pose[3 * row..3 * row + 3].copy_from_slice(&m.way(way));
+    }
+    let node = to.add(Item::Node(hanging(pose, vec![])));
+    if let Some(motion) = motion.filter(|m| m.goes != [0.0; 3]) {
+        motion.goes_on(to, node, place, turn, false);
+    }
+    (node, pose)
 }
 
 /// The move that puts things where `m` does, but kept from `middle` on.
