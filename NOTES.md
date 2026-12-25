@@ -703,6 +703,14 @@ Read with a throwaway reader over the 25 tracks: 93 to 99.9% of each file's byte
 - `own.rs` gives the textures numbers when the track is saved, the same picture the same number in all tracks; ones that no track needs go to `custom/before`.
 - The tests' model, `crates/editor/tests/data/hut.glb`, is our own: `hut.py` beside it makes it in Blender.
 
+**Strips, tunnels, light, running textures (after stage 6).** Each stretch has a `Bed` in the recipe: ground, strips (from where to where across and along, ground and texture of their own), a roof, light and fog. The road's rows are cut where strips begin and end, and the rows beside them too, so nothing gapes (tests in `own.rs`). Facts they stand on:
+- **The ground's record** (`func_80040CE8`, `func_800408D0`, `func_80066A80`): byte `+2` bit 0 fog, bit 1 a far distance of its own; bytes `+3..5` the fog's colour; `h[+6]` where fog begins, of 1000 (996 as a rule); `h[+8]` how far one sees (1000 in a tunnel, up to 5000); `h[+0xA]` how the light is meant (1, 2: the first and second light; 4, 8: their vectors are places, not directions; 0x10: all at once, on the start line of nearly every original); bytes `+0xC..E` shade, `+0xF..0x11` light; floats `+0x14..`, `+0x20..` the two vectors; `h[+0x30]` bit 0 echo. **It all lasts until other ground says something else**; a piece without a record changes nothing. Light goes over slowly unless 0x10. The first halfword's bits 0x10 and 0x20 go to `[pod + 0x64]` bits 7 and 10; what for isn't known.
+- **Running textures:** an animation of kind 11 (across) or 12 (along) with the material as its target, from 0 to 1 or back in the time one picture takes (`func_8000651C`: the texture's halfwords `+4`, `+6`). One run is one picture, so the mirror bit of that direction must be off. Measured in a race: 0 to 1 runs to the right, or ahead.
+- **A lost pod** looks a tenth of a stretch at a time for ground without kinds 13, 14, 16, with nobody within 900 (`func_80070BBC`).
+- **Clear dots:** only a material whose drawing word 7 has 0x4000 leaves them out; the others paint them in their colour. (The "light dots" and "holes" in walls were only a fault of the editor's own view.)
+- **Side roads and tunnels:** no roof where two roads are one; the editor says so. A road over a tunnel must be higher.
+- **Raced:** twelve pods over strips, two tunnels and a pool of lava: all go round.
+
 The design:
 
 A program of its own, `cargo run --release -p editor`: opens the 25 tracks and makes new ones. It writes what the game reads already (a `Trak` model, splines, `tracks.json`, textures) into `custom/`, so **the ported code isn't touched**.
@@ -751,18 +759,18 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 | Feature | In the originals | New track |
 |---|---|---|
 | A closed way with bends, slopes, banks, walls, any width | all | yes |
-| Fast, slow, slippery, rough, dust, snow behind the pod, water, swamp, lava, falling, soft, not put back here | Fast 10 tracks, Slow 14, Slip 3, Ruff 13, Dust 14, Snow 4, Wet 8, Swmp 7, Lava 2, Fall 15, Soft 5, NRSp 16 | yes, a stretch at a time, over the whole width (not a strip or a patch) |
+| Fast, slow, slippery, rough, dust, snow behind the pod, water, swamp, lava, falling, soft, not put back here | Fast 10 tracks, Slow 14, Slip 3, Ruff 13, Dust 14, Snow 4, Wet 8, Swmp 7, Lava 2, Fall 15, Soft 5, NRSp 16 | yes, for a whole stretch, or in strips and patches with a texture of their own |
 | Very slow (Swst), level (Flat) | 1 track, 11 | yes |
 | A bridge over the way itself | many (**guess**) | yes, by crossing it |
 | Textures and sky of any track | all | yes; colours of the vertices only from light and height |
 | Forks and short cuts | 22 tracks, 1 to 12 each; none in 0, 9, 19 | yes; not at the start, and a side road has none of its own |
 | Scenery: rocks, buildings, stands, arches | all | yes: any thing of the 25 tracks, parts of the landscape too, and models from Blender |
-| Tunnels and roofs | not counted | no |
+| Tunnels and roofs | not counted | yes: a stretch from wall to wall, with light, fog and echo of its own |
 | No weight (ZOn, ZOff) | 19, 20, 21 | no: needs a tube to fly in, and what the path does there |
-| Snow or rain not falling in a place (NSnw), mirrors (Mirr), Side | 7, 9, 5 tracks | no: easy ones to add; mirrors need a look at what is drawn twice |
-| Light and fog of a place's own, echo | all; echo 16 | no |
+| Snow or rain not falling in a place (NSnw), mirrors (Mirr), Side | 7, 9, 5 tracks | yes; whether one sees anything in a mirror isn't looked at yet |
+| Light and fog of a place's own, echo | all; echo 16 | yes, for the whole track and by stretch |
 | Zones: parts of a track that are only there from some places | all | no: all of a new track is always there, and that is what sets its size |
-| Textures that run (water, lava) | 20 tracks | no |
+| Textures that run (water, lava) | 20 tracks | yes, on the road, strips, walls, banks and land; not on scenery |
 | Things that move and turn | all move something, 23 turn something | no |
 | Triggers | 21 (all but 9, 10, 11, 16) | no; can be copied and moved in an original |
 | Light streaks (`"Data"`, **guess**) | 12 | no |
@@ -779,7 +787,7 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 - *A model of the planet's put there, nothing else found:* 208 (0, 1), 211 (13, 14, 15, 17, 18), 308 (6, 7, 8), 310 (17, 18).
 - *Not known:* 107 (20), 301 (22), 503 (15).
 
-**The order that seems best** for the rest: ground in strips and patches; running textures; NSnw, light, fog and echo by stretch; tunnels; zones made by the program itself (larger tracks); triggers from a list of ready ones, each seen in a race first; things that move; no weight last.
+**The order that seems best** for the rest: zones made by the program itself (larger tracks); triggers from a list of ready ones, each seen in a race first; things that move; no weight last.
 
 ## Upstream projects (checked 2026-09-28)
 
