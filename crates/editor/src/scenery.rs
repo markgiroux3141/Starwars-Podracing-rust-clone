@@ -192,8 +192,22 @@ pub fn of_planet(game: &Game, native: Native, planet: u8) -> Outcome<Arc<Prop>> 
     let (track, [low, high], faces) = native.model(game, planet)?;
     // (Fire comes from below.)
     let low = if native == Native::Fire { [low[0], low[1], low[2].max(0.0)] } else { low };
-    let up = if native == Native::Balloon { 300.0 } else { 0.0 };
+    let up = match native {
+        Native::Balloon => 300.0,
+        Native::Light => 60.0,
+        _ => 0.0,
+    };
     Ok(Arc::new(Prop { source: Source::Planet(native), body: Body::Native(track), low, high, up, faces, stands: vec![] }))
+}
+
+/// What shows a light: it, the box around it, how many faces it has.
+pub(crate) fn star() -> Outcome<(Arc<Track>, [V3; 2], usize)> {
+    const SIZE: f32 = 12.0;
+    let (model, mut track) = (model::star(SIZE), Track::default());
+    let meshes = put_model(&model, &mut track, &Move::about([0.0; 3]), false, &mut Shared::default())?;
+    let whole = group_node(&mut track, &meshes);
+    track.heads = vec![Some(whole)];
+    Ok((Arc::new(track), [[-SIZE; 3], [SIZE; 3]], model.parts[0].faces.len()))
 }
 
 /// Faces in one piece at the most (the originals' largest have a few hundred).

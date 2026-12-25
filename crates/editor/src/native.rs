@@ -26,6 +26,8 @@ pub enum Native {
     Flame,
     /// Out of the ground when pods come, again and again: Baroonda's and Malastare's.
     Fire,
+    /// What shines: a lamp's light, on every planet. It is no model and has no trigger: the track has a list of the places.
+    Light,
 }
 
 pub struct Info {
@@ -34,22 +36,26 @@ pub struct Info {
     pub key: &'static str,
     pub name: &'static str,
     pub hint: &'static str,
-    /// The planets that have it: the kind of trigger, the model, how much larger than that it is there.
+    /// The planets that have it: the kind of trigger, the model (0 and 0 for the light), how much larger than that it is there.
     planets: &'static [(u8, u16, usize, f32)],
     /// It can go along a way of its own.
     pub goes: bool,
 }
 
-pub const ALL: [Info; 6] = [
+/// The places where snow falls: the game has the pictures for that or those for lights (`func_8005D324`).
+pub const SNOWS: std::ops::RangeInclusive<usize> = 2..=4;
+/// So many lights the game can have in a track (`func_8000FF54`).
+pub const MOST_LIGHTS: usize = 40;
+
+pub const ALL: [Info; 7] = [
     Info { what: Native::Balloon, key: "balloon", name: "Balloon", hint: "Hangs in the air, or floats there and back. Pods go through it.", planets: &[(0, 208, 292, 1.0)], goes: true },
     Info { what: Native::Sign, key: "sign", name: "Arrow sign", hint: "A pod knocks it over.", planets: &[(1, 108, 191, 1.0)], goes: false },
     Info { what: Native::Swimmer, key: "swimmer", name: "Sea monster", hint: "Swims on the spot, or there and back.", planets: &[(2, 308, 151, 1.0)], goes: true },
     Info { what: Native::Digger, key: "digger", name: "Digging machine", hint: "Its arm works on and on; pods go through it.", planets: &[(5, 310, 296, 1.0)], goes: false },
     Info { what: Native::Flame, key: "flame", name: "Flame", hint: "As on a torch. It burns on and on; pods go through it.", planets: &[(4, 211, 301, 1.0), (5, 211, 301, 2.4)], goes: false },
     Info { what: Native::Fire, key: "fire", name: "Fire out of the ground", hint: "Shoots up when a pod comes near, again and again.", planets: &[(4, 501, 295, 1.0), (7, 314, 293, 1.0)], goes: false },
+    Info { what: Native::Light, key: "light", name: "Light", hint: "Shines like a lamp, from up to 1500 away and if nothing is before it; not on the three tracks where it snows. Put it on or beside something. (You see a star here.)", planets: &[(0, 0, 0, 1.0), (1, 0, 0, 1.0), (2, 0, 0, 1.0), (3, 0, 0, 1.0), (4, 0, 0, 1.0), (5, 0, 0, 1.0), (6, 0, 0, 1.0), (7, 0, 0, 1.0)], goes: false },
 ];
-
-pub const PLANETS: [&str; 8] = ["Tatooine", "Ando Prime", "Aquilaris", "Ord Ibanna", "Baroonda", "Mon Gazza", "Oovo IV", "Malastare"];
 
 /// A node's pose where its animation begins: 8 turns it, 9 moves it, 10 gives it a size.
 fn begin(pose: &mut Pose, kind: u32, v: &[f32]) {
@@ -113,6 +119,9 @@ impl Native {
 
     /// What it looks like on a planet (or on the first that has it), the box around it at rest, and how many faces it has.
     pub fn model(self, game: &Game, planet: u8) -> Outcome<(Arc<Track>, [V3; 2], usize)> {
+        if self == Native::Light {
+            return crate::scenery::star();
+        }
         let &(_, _, number, size) = self.on(planet).unwrap_or(&self.info().planets[0]);
         let read = |end: &str| {
             let file = game.assets.join(crate::game::model_name(number, end));

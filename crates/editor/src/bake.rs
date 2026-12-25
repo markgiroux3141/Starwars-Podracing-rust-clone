@@ -23,10 +23,10 @@ use assets::{Format, Spline, SplinePoint};
 use crate::change::Look;
 use crate::coats::{Coat, Coats, Role, ROLES};
 use crate::events::{coming, falling, hit, nearest, of_planet, put_triggers, Meant};
-use crate::game::Game;
+use crate::game::{Game, PLANETS};
 use crate::maths::{add, bounds, cross, dot, length, placed, sub, times, unit, Pose, HERE, V3};
 use crate::moving::{repeating, GOES};
-use crate::native::{Native, PLANETS};
+use crate::native::{Native, MOST_LIGHTS, SNOWS};
 use crate::recipe::{Air, Bed, Event, Knot, Motion, Named, Outcome, Recipe, Source, Stretch, Thing, ABOVE, BENT, FAR};
 use crate::scene::{along, solid_triangles};
 use crate::scenery::{self, Prop, Shared, Stamp};
@@ -1280,7 +1280,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
 
     let falls = |row: &Row| bed(row).falls;
     let mut events: Vec<Meant> = falling(rows, &falls).collect();
-    let (mut things, mut feet, mut poses, mut natives) = (HashMap::new(), vec![], HashMap::new(), vec![]);
+    let (mut things, mut feet, mut poses, mut natives, mut lights) = (HashMap::new(), vec![], HashMap::new(), vec![], vec![]);
     let planet = game.places[r.place].planet;
     if !r.things.is_empty() {
         let ground = Ground::of(&w.track, &paved);
@@ -1302,6 +1302,14 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                     Some(kind) => {
                         // (Its model's middle is where the game puts it.)
                         let place = prop.moved_to(feet[k], t.turn, 1.0).place([0.0; 3]);
+                        if native == Native::Light {
+                            if SNOWS.contains(&r.place) {
+                                say("The game shows no lights where it snows: choose another track whose place this one takes.".into());
+                            }
+                            lights.push(place);
+                            natives.push((k, prop, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, place[0], place[1], place[2]]));
+                            continue;
+                        }
                         let (node, pose) = crate::moving::native(&mut w.track, place, t.turn, t.motion.as_ref().filter(|_| native.info().goes));
                         w.root.push(Some(node));
                         events.push(Meant { trigger: of_planet(native, kind, feet[k], place, node, rows, round), thing: Some(k), anywhere: native != Native::Fire });
@@ -1366,6 +1374,13 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     }
 
     problems.extend(put_triggers(&mut w.track, events, &paved));
+    if lights.len() > MOST_LIGHTS {
+        problems.push(Problem { at: None, thing: None, text: format!("There are {} lights: the game shows the first {MOST_LIGHTS}.", lights.len()), stops: false });
+    }
+    if !lights.is_empty() {
+        const LIGHT: u32 = u32::from_be_bytes(*b"LStr");
+        w.track.data = Some(lights.iter().flat_map(|p| [LIGHT, p[0].to_bits(), p[1].to_bits(), p[2].to_bits()]).collect());
+    }
 
     let (flight, looked) = flight(&rows[0], &land);
     let target = looked_at(&mut w.track, looked);

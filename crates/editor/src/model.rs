@@ -58,6 +58,22 @@ const PICTURE: [u32; 13] = [0, 0x2011F, 0x41F_0707, 0x704_1F1F, 0x1F00_0707, 0x7
 const HOLES: [u32; 13] = [8, 0x2011F, 0x41F_0707, 0x701_1F1F, 0x1F00_0707, 0x700_0000, 0xC800_0000, 0x10_4979, 0, 0, 0, 0, 0];
 const COLOURS: [u32; 13] = [0, 0x2_1F1F, 0x1F04_0707, 0x704_1F1F, 0x1F04_0707, 0x704_0000, 0xC800_0000, 0x11_2038, 0, 0, 0, 0, 0];
 
+/// A bright star, to show where a light is: one of four points in each plane.
+pub fn star(size: f32) -> Model {
+    let mut faces = vec![];
+    for k in 0..3 {
+        let corner = |i: usize| {
+            let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            let far = if i % 2 == 0 { size } else { 0.2 * size };
+            let mut at = [0.0; 3];
+            (at[k], at[(k + 1) % 3]) = (c * far, s * far);
+            Corner { at, up: [0.0, 0.0, 1.0], dots: [0.0; 2], colour: if i % 2 == 0 { [1.0, 0.8, 0.3] } else { [1.0; 3] } }
+        };
+        faces.extend((0..8).map(|i| [Corner { at: [0.0; 3], colour: [1.0; 3], ..corner(1) }, corner(i), corner(i + 1)]));
+    }
+    Model { parts: vec![Part { look: Dress::Plain { words: MATERIAL, drawing: COLOURS }, faces }], solid: vec![] }
+}
+
 /// A picture as light as it can be, for the eye; the file has light as it is measured.
 fn seen(c: f32) -> f32 {
     let c = c.clamp(0.0, 1.0);

@@ -1401,7 +1401,7 @@ mod tests {
         desk.app.open_store();
         desk.app.store.as_mut().unwrap().from = things::From::Planet;
         (0..3).for_each(|_| desk.picture(vec![]));
-        assert_eq!(desk.app.small_things.len(), 1, "Tatooine's balloon isn't shown");
+        assert_eq!(desk.app.small_things.len(), 2, "Tatooine's balloon and the light aren't shown");
         let p = desk.app.shelf.native(&desk.app.game, editor::native::Native::Balloon, 0).unwrap();
         desk.app.store = None;
         desk.app.own_put(&p);

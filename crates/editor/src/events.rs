@@ -125,6 +125,7 @@ pub(crate) fn of_planet(native: Native, kind: u16, foot: V3, place: V3, node: Id
         Native::Sign => at(add(place, [-8.0, 0.0, 24.0]), [15.0, 51.0], None),
         Native::Flame => at(add(place, [0.0, 0.0, 57.5]), [36.0, 115.0], None),
         Native::Balloon | Native::Swimmer | Native::Digger => at(place, [6.0, 7.0], Some(node)),
+        Native::Light => unreachable!("the track has a list of its lights"),
     }
 }
 

@@ -761,3 +761,50 @@ fn what_a_planet_has_of_its_own() {
         }
     });
 }
+
+/// A light shines in the game on every planet; one behind the wall doesn't, and none does where it snows (the editor says so).
+#[test]
+fn lights_shine() {
+    // The picture's dots, three bytes each, and where the game has the first light in it.
+    let picture = |place: usize, name: &str, things: Vec<Thing>| {
+        let (custom, own) = own_track(&format!("own-light-{place}-{name}"), place, |r| r.things = things)?;
+        assert_eq!(own.baked.problems.is_empty(), place != 2 || name == "dark", "{:?}", own.baked.problems);
+        let machine: Arc<Machine> = racer::machine(assets::folder::cartridge(&root().join("assets"), Some(&custom)).unwrap().into(), None);
+        racer::race::to_the_line(&machine, place).unwrap();
+        let painter = Arc::new(Mutex::new(gfx::Painter::default()));
+        racer::draw(&machine, Some(&painter));
+        // (What is before a light it takes from the picture before.)
+        machine.run(40).unwrap();
+        let at = machine.look(|r, _| {
+            let m = r.mem();
+            [m.read_u32(0x800D_5E40) as i32, m.read_u32(0x800D_5EE0) as i32]
+        });
+        let p = racer::screen(&machine, &painter).expect("a picture");
+        let screen = machine.look(|r, _| [0, 2].map(|k| i32::from(r.mem().read_u16(0x8011_4470 + k))));
+        let (w, h) = p_size(&p);
+        Some((p, [at[0] * w / screen[0], at[1] * h / screen[1]]))
+    };
+    fn p_size(p: &gfx::vi::Picture) -> (i32, i32) {
+        (p.width as i32, p.height as i32)
+    }
+    std::thread::scope(|s| {
+        for place in [0, 2, 5, 6, 9, 12, 17, 19, 22] {
+            s.spawn(move || {
+                let light = |x: f32, up: f32| vec![Thing { source: Source::Planet(Native::Light), up, solid: false, ..hut([x, 400.0], 1.0) }];
+                let Some((dark, _)) = picture(place, "dark", vec![]) else { return };
+                let [(free, at), (hidden, _)] = [("free", light(40.0, 60.0)), ("hidden", light(400.0, 0.0))].map(|(name, l)| picture(place, name, l).unwrap());
+                // How many dots around there are much lighter.
+                let lighter = |p: &gfx::vi::Picture| {
+                    let (w, h) = p_size(p);
+                    (0..w * h).filter(|k| {
+                        let near = (k % w - at[0]).abs() < w / 16 && (k / w - at[1]).abs() < h / 16;
+                        let sum = |p: &gfx::vi::Picture| p.rgb[3 * *k as usize..][..3].iter().map(|&b| i32::from(b)).sum::<i32>();
+                        near && sum(p) > sum(&dark) + 90
+                    }).count()
+                };
+                println!("{place}: at {at:?} {} dots lighter, {} with one behind the wall", lighter(&free), lighter(&hidden));
+                assert!((lighter(&free) >= 8) == (place != 2) && lighter(&hidden) == 0, "{place}");
+            });
+        }
+    });
+}

@@ -1183,7 +1183,16 @@ fn the_planets_own_things() {
                 assert_eq!(b.problems.iter().filter(|p| p.text.starts_with("Only ")).map(|p| p.thing).collect::<Vec<_>>(), [Some(0), Some(2)]);
                 continue;
             };
-            assert!(all.iter().all(|t| t.kind == kind) && !all.is_empty(), "{} on {planet}: {all:?}", info.name);
+            if info.what == Native::Light {
+                // No trigger, a list of places; and where it snows the game shows none.
+                let data = b.track.data.as_ref().unwrap();
+                assert!(all.is_empty() && data.len() == 8 && data[0] == 0x4C53_7472);
+                let off = sub([1, 2, 3].map(|k| f32::from_bits(data[k])), b.feet[0]);
+                assert!(off[0].abs() < 0.01 && off[1].abs() < 0.01 && (off[2] - 12.0).abs() < 0.01, "{off:?}");
+                assert_eq!(b.problems.iter().filter(|p| p.text.contains("snows")).count(), if native::SNOWS.contains(&r.place) { 2 } else { 0 });
+            } else {
+                assert!(all.iter().all(|t| t.kind == kind) && !all.is_empty() && b.track.data.is_none(), "{} on {planet}: {all:?}", info.name);
+            }
             assert_eq!(moved_nodes(&b.track).len(), moved_nodes(&bake(&whole, &game, &mut shelf).unwrap().track).len() + usize::from(info.goes));
             let of = |t: &Track, k: usize| b.things.iter().filter(|&(&id, &of)| of == k && (id.0 as usize) < t.items.len()).count();
             assert_eq!((of(&b.track, 0), of(&b.track, 2)), (0, 0));
@@ -1200,6 +1209,8 @@ fn the_planets_own_things() {
         let r = Recipe { place: place_on(planet), things: (0..many).map(|k| thing(n, k)).collect(), ..whole.clone() };
         bake(&r, &game, shelf).unwrap().problems.iter().any(|p| p.stops)
     };
+    let lights = |many: usize, shelf: &mut Shelf| bake(&Recipe { things: (0..many).map(|k| thing(Native::Light, k)).collect(), ..whole.clone() }, &game, shelf).unwrap().problems.len();
+    assert_eq!((lights(40, &mut shelf), lights(41, &mut shelf)), (0, 1));
     assert!(!stops(Native::Flame, 4, 50, &mut shelf) && stops(Native::Flame, 4, 51, &mut shelf));
     assert!(!stops(Native::Sign, 1, 30, &mut shelf) && stops(Native::Sign, 1, 31, &mut shelf));
 }

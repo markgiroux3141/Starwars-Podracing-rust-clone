@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ComboBox, DragValue, RichText, Sense, Vec2};
 
+use editor::game::PLANETS;
 use editor::maths::{add, times, V3};
 use editor::native;
 use editor::recipe::{About, Event, Happens, Motion, Recipe, Source, Thing, QUICKEST, TAKES};
@@ -56,7 +57,7 @@ impl App {
             return;
         };
         let planet = self.game.places[own.doc.now.place].planet;
-        let of_planet = format!("Only on {}", native::PLANETS[usize::from(planet)]);
+        let of_planet = format!("The game's own for {}", PLANETS[usize::from(planet)]);
         let (mut open, mut from, mut large, mut wanted) = (true, store.from, store.large, None);
         egui::Window::new("Put something beside the road").id("store".into()).open(&mut open).default_size([580.0, 520.0]).default_pos([260.0, 120.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -67,7 +68,7 @@ impl App {
                     From::Planet => &of_planet,
                 }).height(400.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut from, From::Mine, MINE);
-                    ui.selectable_value(&mut from, From::Planet, &of_planet).on_hover_text("Things the game has of its own there: they move, burn or fall over.");
+                    ui.selectable_value(&mut from, From::Planet, &of_planet).on_hover_text("Things the game has of its own there: they move, burn, shine or fall over.");
                     for (k, p) in self.game.places.iter().enumerate() {
                         ui.selectable_value(&mut from, From::Track(k), &p.first_name);
                     }
@@ -157,12 +158,8 @@ impl App {
     /// What the planet has of its own; the one clicked on.
     fn of_planet(&mut self, ui: &mut egui::Ui, planet: u8) -> Option<Arc<Prop>> {
         let there: Vec<_> = native::ALL.iter().filter(|i| i.what.kind(planet).is_some()).collect();
-        let name = native::PLANETS[usize::from(planet)];
-        ui.label(RichText::new(if there.is_empty() {
-            format!("The game has nothing of its own for {name}. Which planet it is depends on the track whose place this one takes.")
-        } else {
-            format!("The game has these for tracks on {name} only. Click on one: it is put on the ground in the middle of the view.")
-        }).weak());
+        let name = PLANETS[usize::from(planet)];
+        ui.label(RichText::new(format!("Click on one: it is put in the middle of the view. All but the light are there for tracks on {name} only: which planet it is depends on the track whose place this one takes.")).weak());
         let mut wanted = None;
         for i in there {
             ui.horizontal(|ui| match self.shelf.native(&self.game, i.what, planet) {
