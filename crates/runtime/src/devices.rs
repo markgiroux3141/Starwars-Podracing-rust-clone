@@ -24,13 +24,17 @@ const SP_INTERRUPTS: u32 = 0x40;
 const SP_YIELDED: u32 = 0x100;
 const SP_DONE: u32 = 0x200;
 
-/// How long things take, in ticks: estimates, as nothing is drawn or played yet. A register or a system call:
+/// How long things take, in ticks: estimates. A register or a system call:
 pub const STEP: u64 = 100;
 /// A picture's task on the RSP, and on the RDP after that; a sound's; giving way. The game doesn't wait for the screen: a round of
 /// its loop lasts as long as these, and its steps are as long as its rounds. So they set its frame rate, about the console's 30.
 const DRAW_SP: u64 = SECOND / 45;
 const DRAW_DP: u64 = SECOND / 100;
 const SOUND: u64 = SECOND / 1000;
+/// How long after a sound's task has started it is mixed. The game asks the cartridge for samples while it makes the list, and its
+/// making takes no time here: up to 1.5 ms after the start some are still on their way. (On the console they come while it is made.)
+/// For the game the task is done after [`SOUND`] all the same, so it goes the same way with a mixer and without.
+const MIXED: u64 = SECOND / 250;
 const YIELD: u64 = SECOND / 20_000;
 /// The PIF's 64 bytes.
 const SERIAL: u64 = SECOND / 2000;
@@ -46,6 +50,8 @@ enum Event {
     Cartridge,
     Serial,
     Sound,
+    /// Nothing for the game: the sound's list can be mixed now.
+    Mix,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -66,9 +72,22 @@ pub struct Tasks {
 /// Who draws: gets RDRAM and the address of a display list, when the RSP is started on one.
 pub type Painter = Box<dyn FnMut(&mut [u32], u32) + Send>;
 
+/// Who mixes: gets RDRAM and the task's record (`OSTask`, 16 words), a little after the RSP was started on a list of the sound's.
+pub type Mixer = Box<dyn FnMut(&mut [u32], &[u32; 16]) + Send>;
+
+/// Who hears: gets each buffer the game has played, a word for left (above) and right, and how many of them make a second.
+pub type Listener = Box<dyn FnMut(&[u32], f64) + Send>;
+
 pub struct Devices {
     /// None: display lists are taken and said to be done, nothing is drawn.
     pub painter: Option<Painter>,
+    /// None: the same for the sound's lists.
+    pub mixer: Option<Mixer>,
+    pub listener: Option<Listener>,
+    /// The record of the sound's task that is still to be mixed, and the buffers the game has given to play since (where, how many
+    /// words, how many a second).
+    to_mix: Option<[u32; 16]>,
+    to_hear: Vec<(usize, usize, f64)>,
     pub now: u64,
     rom: std::sync::Arc<[u8]>,
     events: Vec<(u64, Event)>,
@@ -117,6 +136,10 @@ impl Devices {
         (pi[5], pi[6], pi[7], pi[8]) = (0x40, 0x12, 7, 3);
         let mut d = Devices {
             painter: None,
+            mixer: None,
+            listener: None,
+            to_mix: None,
+            to_hear: vec![],
             now: 0,
             rom,
             events: vec![(period, Event::Picture)],
@@ -207,6 +230,7 @@ impl Devices {
                 self.drawing = false;
             }
             Event::Rdp => self.interrupts |= DP,
+            Event::Mix => self.mix(m),
             Event::Cartridge => {
                 let t = self.pi_transfer.take().expect("a transfer is on");
                 if t.to_ram {
@@ -319,7 +343,7 @@ impl Devices {
             }
             0xA440_0010 => self.interrupts &= !VI,
             0xA440_0000..=0xA440_0037 => self.vi[word & 15] = v,
-            0xA450_0004 => self.play(v),
+            0xA450_0004 => self.play(m, v),
             0xA450_000C => self.interrupts &= !AI,
             0xA450_0000..=0xA450_0017 => self.ai[word & 7] = v,
             0xA460_0008 | 0xA460_000C => self.cartridge(v, a == 0xA460_000C),
@@ -425,21 +449,50 @@ impl Devices {
             }
             2 => {
                 self.tasks.sounds += 1;
+                if self.cancel(|e| e == Event::Mix).is_some() {
+                    self.mix(m);
+                }
+                if self.mixer.is_some() {
+                    self.to_mix = Some(std::array::from_fn(|k| self.sp_memory[0x3F0 + k]));
+                    self.at(MIXED, Event::Mix);
+                }
                 self.at(SOUND, Event::Rsp(SP_DONE));
             }
             _ => panic!("the RSP is started with a task of the kind {kind:#x}"),
         }
     }
 
+    fn mix(&mut self, m: &mut Mem) {
+        if let (Some(task), Some(mix)) = (self.to_mix.take(), &mut self.mixer) {
+            mix(m.words_mut(), &task);
+        }
+        self.hear(m);
+    }
+
+    fn hear(&mut self, m: &mut Mem) {
+        for (from, n, rate) in self.to_hear.drain(..) {
+            if let Some(hear) = &mut self.listener {
+                hear(m.words_mut().get(from..from + n).unwrap_or(&[]), rate);
+            }
+        }
+    }
+
     /// A buffer to play, behind the one that plays.
-    fn play(&mut self, bytes: u32) {
+    fn play(&mut self, m: &mut Mem, bytes: u32) {
         let bytes = bytes & 0x3_FFF8;
         if bytes == 0 {
             return;
         }
         assert!(self.playing.len() < 2, "a third buffer of sound");
         // A sample (4 bytes) takes AI_DACRATE + 1 ticks of the picture's clock, 48.681812 MHz.
-        let ticks = (u64::from(bytes / 4) * u64::from((self.ai[4] & 0x3FFF) + 1) * SECOND / 48_681_812).max(1);
+        let clocks = (self.ai[4] & 0x3FFF) + 1;
+        let ticks = (u64::from(bytes / 4) * u64::from(clocks) * SECOND / 48_681_812).max(1);
+        // (All at once: the game leaves it alone until it has been played.)
+        let from = (self.ai[0] & 0xFF_FFF8) as usize / 4;
+        self.to_hear.push((from, bytes as usize / 4, 48_681_812.0 / f64::from(clocks)));
+        if self.to_mix.is_none() {
+            self.hear(m);
+        }
         let from = self.playing.last().map_or(self.now, |p| p.0);
         self.playing.push((from + ticks, ticks, bytes));
         if self.playing.len() == 1 {

@@ -1,0 +1,10 @@
+[package]
+name = "sound"
+version = "0.1.0"
+description = "The console's sound: what its microcode does with the game's lists of commands, in Rust, and the way to a loudspeaker's pace"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

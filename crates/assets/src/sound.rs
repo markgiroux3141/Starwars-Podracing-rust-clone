@@ -60,16 +60,7 @@ impl Wave {
         own.extend(u32::from(self.repeat.is_some()).to_be_bytes());
         own.extend(self.repeat.iter().flatten());
         own.extend(&self.data);
-        let mut out = b"RIFF\0\0\0\0WAVE".to_vec();
-        for (name, data) in [(b"fmt ", &format), (b"data", &samples), (CHUNK, &own)] {
-            out.extend(name);
-            out.extend((data.len() as u32).to_le_bytes());
-            out.extend(data);
-            out.resize(out.len().next_multiple_of(2), 0);
-        }
-        let size = out.len() as u32 - 8;
-        out[4..8].copy_from_slice(&size.to_le_bytes());
-        out
+        riff(&[(b"fmt ", &format), (b"data", &samples), (CHUNK, &own)])
     }
 
     /// A WAV file of ours that hasn't been changed. (None: another; it has to be encoded, which is still to be written.)
@@ -95,6 +86,28 @@ impl Wave {
         let same = w.decode().iter().flat_map(|s| s.to_le_bytes()).eq(samples.iter().copied());
         Ok(same.then_some(w))
     }
+}
+
+fn riff(parts: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let mut out = b"RIFF\0\0\0\0WAVE".to_vec();
+    for (name, data) in parts {
+        out.extend(*name);
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(*data);
+        out.resize(out.len().next_multiple_of(2), 0);
+    }
+    let size = out.len() as u32 - 8;
+    out[4..8].copy_from_slice(&size.to_le_bytes());
+    out
+}
+
+/// What the game plays as a WAV file: words with left above and right below, `rate` of them a second.
+pub fn stereo_wav(samples: &[u32], rate: u32) -> Vec<u8> {
+    let data: Vec<u8> = samples.iter().flat_map(|w| [(w >> 16) as u16, *w as u16]).flat_map(u16::to_le_bytes).collect();
+    let mut format = vec![1, 0, 2, 0];
+    [rate, 4 * rate].iter().for_each(|v| format.extend(v.to_le_bytes()));
+    format.extend([4, 0, 16, 0]);
+    riff(&[(b"fmt ", &format), (b"data", &data)])
 }
 
 /// One sound of a bank: which of its samples, and how long it takes to fade (`ALEnvelope.decayTime`, microseconds; -1 never).

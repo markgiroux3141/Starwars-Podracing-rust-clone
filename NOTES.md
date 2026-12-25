@@ -660,6 +660,15 @@ Read with a throwaway reader over the 25 tracks: 93 to 99.9% of each file's byte
 ### A race without the menus (session 19; `racer::race`, `racer --race TRACK`)
 `racer` is a library too. `race::to_the_line` taps A through the menus (6 pictures of 16) and writes the track's number into the menu's record while the game stands still: `[[0x800A2068] + 0x5D]`, which `func_8004F358` hands to the race; also no tournament, 12 racers, 3 laps. So locked tracks work too. The race's judge is at `[0x800A2090]`: state `+8 & 0xF` (4, 5 the views before, 0 the countdown, 1 the race, 2 over), time `+0xC`. The countdown is there after some 1130 pictures, 2 s of ours if nothing is drawn. The EEPROM is a fresh one and is never written. All 25 tracks: `cargo test --release -p racer --test race` (unoptimised it takes minutes).
 
+### The sound (crate `sound`, session 20)
+- **The way:** every 49 ms the game (libaudio, ported) makes a list of commands for the RSP, 1088 samples at 22,048 a second, 200 to 300 commands in a race. `sound::mixer` does what the microcode does with it, `racer::speaker` plays the buffers the game gives the AI (crate `cpal`, Apache-2.0). `racer::mixed` puts the mixer into the machine, best right after the switch on: a voice's state is kept from list to list.
+- **The microcode** (ROM `0x9A050`, data `0xAF1F0`, boot `0x98BF0`) is the audio library's first command set: 1 unpack, 2 clear, 3 envelope, 4 load, 5 resample, 6 save, 7 segment, 8 buffers, 9 volumes, 10 move, 11 factors, 12 mix, 13 interleave, 14 one pole, 15 loop. All appear in races but the one pole (14). `assets/` hasn't got it, and nothing of it is in the repository.
+- **Its table for changing pitch** (64 times 4 factors) follows a formula: a low pass at 192/255 in a Kaiser window of 256 points with 7, times 26287.41, rounded. All 256 numbers come out.
+- **Checked against the microcode itself:** `sound::chip` is the RSP, an instruction at a time, only for tests. The same RDRAM to the bit for 30,000 random sets of lists (1500 in the test) and for all lists of six races (5700). Both tests need `baserom.z64` and say so if it isn't there.
+- **When it is mixed:** 4 ms after the task's start (`MIXED` in `devices.rs`). The game asks the cartridge for samples while it makes the list, which takes no time here; in two lists of three some arrive after the start, at most 1.5 ms. Mixed at once, voices began with rubbish. For the game the task takes as long as before, so a race is the same with and without sound.
+- **Two clocks:** `sound::stream` keeps some 80 ms waiting, playing at most half a percent faster or slower for it.
+- `racer --pictures N --wav FILE` writes what is to be heard (for `dumps/`). F9 in the window: sound off and on.
+
 ### The track editor (design; stages 1 to 6 built)
 **As built:** crate `editor`. `scene.rs` takes a track apart, `draw.rs` draws it on the processor (so the window and `editor --png FILE --track N --view start|above --layers seen,solid,path,...` show the same), `describe.rs` says what a thing is, `app.rs` is the window (eframe 0.34, the last for Rust 1.92). It reads through `folder::cartridge`, as the game does, so `custom/` counts. "Play" starts the program itself with `--race N`.
 
@@ -1451,3 +1460,23 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 **Suggested next step**
 1. What the user finds when driving them, and in the editor.
 2. As before: what goes by the track's number (music, the others' skill, the flight's length; ask first), and tracks beside the 25.
+
+### 2026-12-25 — Session 20
+
+**Done**
+- **The game has its sound** (Facts: "The sound"): music, engines, voices, echo; in `racer` and in the editor's Play.
+- **Tests:** new `sound` 4, `racer` 8; `assets` 24, `editor` 108, `boot` 3; all pass. Half a minute in real time with drawing: no gap; the longest picture 43 ms.
+
+**Surprises**
+- The table of the microcode is a plain Kaiser window, so it needn't be taken out of the ROM.
+- The mixer was right at once; what was wrong in races was the time it ran at.
+
+**In progress / not done**
+- Nobody has listened yet: what is checked is that the samples are the console's, that nothing is missing between buffers and that none come too late.
+- No loudness of its own in the window (the game's options have one for music and one for effects).
+- Own sounds can't be put in yet: the encoder for WAVs is missing.
+- main is ahead of origin/main; push only when the user says so.
+
+**Suggested next step**
+1. What the user hears, and what they find on the five tracks.
+2. The encoder: one's own WAVs as the game's samples.

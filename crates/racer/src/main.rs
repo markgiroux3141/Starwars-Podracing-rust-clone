@@ -1,7 +1,7 @@
 //! The game as a program of its own. In a window ([`window`]), or without one, as fast as it can, for so many pictures:
 //!
 //!     racer [ROM] [--assets assets] [--custom custom] [--save save/racer.eep]
-//!     racer [ROM] [--assets assets] [--custom custom] --pictures N [--every N] [--watch ADDRESS,...] [--dump FILE] [--png DIRECTORY] [--press FROM-TO:BUTTONS[/EACH],...] [--reads FILE]
+//!     racer [ROM] [--assets assets] [--custom custom] --pictures N [--every N] [--watch ADDRESS,...] [--dump FILE] [--png DIRECTORY] [--press FROM-TO:BUTTONS[/EACH],...] [--reads FILE] [--wav FILE]
 //!
 //! With `--race TRACK` (its number from 0 on in `assets/tracks.json`, or a part of its name) it goes through the menus unseen, and the
 //! window opens at the start line. Any track, also one that isn't open in the player's game, which isn't touched. With `--pictures`
@@ -14,18 +14,18 @@
 //! `--watch` shows words of RDRAM (hexadecimal addresses) after every so many pictures. `--dump` writes RDRAM (8 MB, as the console has it) at the end; it has data of the ROM in it, so it belongs in `dumps/`. `--png` draws, and
 //! writes what the screen shows after every so many pictures (the game's pictures: also for `dumps/`). `--press` holds
 //! buttons (hexadecimal, as the console sends them: 8000 is A, 1000 Start) from one picture to another, or with `/EACH` for four
-//! pictures out of so many. `--reads` lists what was read of the cartridge: where and how many bytes, in order.
+//! pictures out of so many. `--wav` keeps what is to be heard (the game's sounds: for `dumps/`). `--reads` lists what was read of the cartridge: where and how many bytes, in order.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use racer::{drawn, from_folder, machine, race, read_rom, window, PAGE};
-use runtime::{Machine, Pad};
+use runtime::Pad;
 
 fn main() {
     let (mut rom, mut pictures, mut every, mut dump, mut png) = (None, None, 60u64, None, None);
     let (mut folder, mut custom, mut given) = (PathBuf::from("assets"), PathBuf::from("custom"), None);
-    let (mut reads, mut track): (Option<String>, _) = (None, None);
+    let (mut reads, mut wav, mut track): (Option<String>, Option<String>, _) = (None, None, None);
     let mut presses: Vec<(u64, u64, u16, u64)> = vec![];
     let mut save = "save/racer.eep".to_string();
     let mut watch: Vec<u32> = vec![PAGE];
@@ -49,6 +49,7 @@ fn main() {
                     std::process::exit(1)
                 }));
             }
+            "--wav" => wav = Some(value()),
             "--reads" => reads = Some(value()),
             "--press" => presses.extend(value().split(',').map(|p| press(p).unwrap_or_else(|| panic!("--press {p}: not FROM-TO:BUTTONS[/EACH]")))),
             _ if a.starts_with('-') => panic!("unknown argument {a}"),
@@ -63,24 +64,35 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(1)
     }).into();
-    let to_the_line = |machine: &Arc<Machine>, track| {
-        race::to_the_line(machine, track).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(1)
-        })
+    let stop = |e: String| -> ! {
+        eprintln!("{e}");
+        std::process::exit(1)
     };
     let Some(pictures) = pictures else {
-        if let Some(track) = track {
-            // (Not the player's saved game: everything here is made up for the one race, and forgotten.)
-            let machine = machine(bytes, None);
-            to_the_line(&machine, track);
-            window::run(machine, None)
+        match track {
+            Some(track) => match window::race(bytes, track) {
+                Err(e) => stop(e),
+            },
+            None => window::run(bytes, save.into()),
         }
-        window::run(machine(bytes, std::fs::read(&save).ok()), Some(save.into()))
     };
     let machine = machine(bytes, None);
+    if wav.is_some() {
+        racer::mixed(&machine);
+    }
     if let Some(track) = track {
-        to_the_line(&machine, track);
+        race::to_the_line(&machine, track).unwrap_or_else(|e| stop(e));
+    }
+    let heard: Arc<Mutex<(Vec<u32>, f64)>> = Default::default();
+    if wav.is_some() {
+        let to = Arc::clone(&heard);
+        machine.look(|_, d| {
+            d.listener = Some(Box::new(move |samples, rate| {
+                let mut to = to.lock().unwrap();
+                to.0.extend(samples);
+                to.1 = rate;
+            }))
+        });
     }
     let painter = png.as_ref().map(|_| drawn(&machine));
     if reads.is_some() {
@@ -119,6 +131,10 @@ fn main() {
     if let Some(file) = reads {
         let all: String = machine.look(|_, d| d.cartridge_reads.iter().flatten().map(|(at, n)| format!("{at:#x} {n:#x}\n")).collect());
         std::fs::write(&file, all).unwrap_or_else(|e| panic!("{file}: {e}"));
+    }
+    if let Some(file) = wav {
+        let heard = heard.lock().unwrap();
+        std::fs::write(&file, assets::sound::stereo_wav(&heard.0, heard.1.round() as u32)).unwrap_or_else(|e| panic!("{file}: {e}"));
     }
     if let Some(file) = dump {
         machine.look(|r, _| {

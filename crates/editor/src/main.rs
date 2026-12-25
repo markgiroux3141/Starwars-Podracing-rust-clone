@@ -51,9 +51,7 @@ fn run() -> Result<(), String> {
     }
     if let Some(track) = race {
         let n = racer::race::track(&w.assets, &w.custom, &track)?;
-        let machine = racer::machine(racer::from_folder(&w.assets, &w.custom, None)?.into(), None);
-        racer::race::to_the_line(&machine, n)?;
-        racer::window::run(machine, None)
+        match racer::window::race(racer::from_folder(&w.assets, &w.custom, None)?.into(), n)? {}
     }
     let game = Game::open(&w.assets, &w.custom)?;
     if w.track >= game.places.len() {

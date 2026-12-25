@@ -2,6 +2,7 @@
 //! made of the folders, the window ([`window`]) and the way to a track's start line ([`race`]).
 
 pub mod race;
+pub mod speaker;
 pub mod window;
 
 use std::ffi::{c_char, CStr};
@@ -118,6 +119,13 @@ pub fn draw(machine: &Arc<Machine>, painter: Option<&Arc<Mutex<gfx::Painter>>>) 
             })
         });
     });
+}
+
+/// Has the machine mix its sound (for a listener, [`runtime::Devices::listener`]). From the switch on: what a voice was at is kept
+/// from one list to the next, so one that began before would go on from nothing.
+pub fn mixed(machine: &Arc<Machine>) {
+    let mut mixer = sound::mixer::Mixer::default();
+    machine.look(|_, d| d.mixer = Some(Box::new(move |words, task| mixer.run(words, task))));
 }
 
 /// The console switched on with this cartridge. `eeprom`: what the player has saved; None: one fresh from the shop, all ones.

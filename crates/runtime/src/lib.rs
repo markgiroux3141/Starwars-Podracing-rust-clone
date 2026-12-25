@@ -12,7 +12,7 @@
 mod devices;
 mod pif;
 
-pub use devices::{Devices, Tasks, SECOND};
+pub use devices::{Devices, Listener, Mixer, Tasks, SECOND};
 pub use pif::{Pad, Pif};
 
 use std::cell::{RefCell, UnsafeCell};

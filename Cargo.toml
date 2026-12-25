@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rom", "crates/n64mem", "crates/oracle", "crates/game", "crates/difftest", "crates/assets", "crates/translate", "crates/runtime", "crates/racer", "crates/gfx", "crates/editor", "xtask"]
+members = ["crates/rom", "crates/n64mem", "crates/oracle", "crates/game", "crates/difftest", "crates/assets", "crates/translate", "crates/runtime", "crates/racer", "crates/gfx", "crates/sound", "crates/editor", "xtask"]
 
 [workspace.package]
 edition = "2021"
@@ -15,6 +15,7 @@ game = { path = "crates/game" }
 assets = { path = "crates/assets" }
 runtime = { path = "crates/runtime" }
 gfx = { path = "crates/gfx" }
+sound = { path = "crates/sound" }
 translate = { path = "crates/translate" }
 sha1 = "0.10"
 proptest = "1"
@@ -32,6 +33,9 @@ incremental = false
 opt-level = 3
 
 [profile.dev.package.gfx]
+opt-level = 3
+
+[profile.dev.package.sound]
 opt-level = 3
 
 [profile.dev.package.editor]

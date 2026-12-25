@@ -1,8 +1,8 @@
 //! The game in a window: its pictures at the pace of the clock on the wall, the keyboard and controllers of the computer as the
-//! console's, the cartridge's EEPROM in a file. No sound yet.
+//! console's, its sound on the loudspeaker, the cartridge's EEPROM in a file.
 //!
 //! Keys: the arrows are the stick, X is A, C is B, Z is Z, Return is Start, A and S are L and R, I J K L the yellow
-//! buttons, T F G H the cross, F10 the picture as
+//! buttons, T F G H the cross, F9 the sound off and on, F10 the picture as
 //! the console shows it or its bare pixels, F11 the whole screen, Escape ends.
 
 use std::collections::HashSet;
@@ -22,6 +22,8 @@ use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
+
+use crate::speaker::Speaker;
 
 /// NTSC: a picture each 1001/60000 of a second.
 const PICTURE: Duration = Duration::from_nanos(16_683_333);
@@ -95,19 +97,37 @@ struct Game {
     held: HashSet<KeyCode>,
     next: Instant,
     painter: Arc<Mutex<gfx::Painter>>,
+    speaker: Speaker,
     look: Look,
     shown: Option<gfx::vi::Picture>,
     /// Pictures run and the game's own drawn, since when: for the title.
     count: (u32, u64, Instant),
 }
 
+/// A race on the track of this number, from the start line on. (Not the player's saved game: everything here is made up for the one
+/// race, and forgotten.)
+pub fn race(cartridge: Arc<[u8]>, track: usize) -> Result<std::convert::Infallible, String> {
+    let machine = crate::machine(cartridge, None);
+    crate::mixed(&machine);
+    crate::race::to_the_line(&machine, track)?;
+    show(machine, None)
+}
+
+/// The game from the switch on. `save`: the file with what the player has saved.
+pub fn run(cartridge: Arc<[u8]>, save: PathBuf) -> ! {
+    let machine = crate::machine(cartridge, std::fs::read(&save).ok());
+    crate::mixed(&machine);
+    show(machine, Some(save))
+}
+
 /// Runs until the window is closed.
-pub fn run(machine: Arc<Machine>, save: Option<PathBuf>) -> ! {
+fn show(machine: Arc<Machine>, save: Option<PathBuf>) -> ! {
     let painter = crate::drawn(&machine);
+    let speaker = Speaker::new(&machine);
     let saved = machine.look(|_, d| d.pif.eeprom.clone());
     let pads = Gilrs::new().map_err(|e| eprintln!("no controllers: {e}")).ok();
     let now = Instant::now();
-    let mut game = Game { machine, save, saved, window: None, pads, held: HashSet::new(), next: now, painter, look: Look::Console, shown: None, count: (0, 0, now) };
+    let mut game = Game { machine, save, saved, window: None, pads, held: HashSet::new(), next: now, painter, speaker, look: Look::Console, shown: None, count: (0, 0, now) };
     let events = EventLoop::new().expect("a window system");
     events.run_app(&mut game).expect("the window's events");
     game.keep();
@@ -182,6 +202,7 @@ impl Game {
             }
             self.count = (0, drawn, Instant::now());
             self.keep();
+            self.speaker.look_after();
         }
         Ok(())
     }
@@ -231,6 +252,9 @@ impl ApplicationHandler for Game {
                 let PhysicalKey::Code(k) = event.physical_key else { return };
                 match (k, event.state) {
                     (KeyCode::Escape, ElementState::Pressed) => events.exit(),
+                    (KeyCode::F9, ElementState::Pressed) if !event.repeat => {
+                        self.speaker.switch();
+                    }
                     (KeyCode::F10, ElementState::Pressed) if !event.repeat => self.look = if self.look == Look::Raw { Look::Console } else { Look::Raw },
                     (KeyCode::F11, ElementState::Pressed) if !event.repeat => {
                         if let Some((w, _)) = &self.window {
