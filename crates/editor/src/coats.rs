@@ -39,9 +39,14 @@ pub struct Coat {
     area: [f32; 4],
 }
 
-/// The textures of a track that go on in both directions without an end, and aren't seen through.
+/// The textures of a track that go on in both directions without an end. (Those that are [`see_through`] are for strips only.)
 #[derive(Clone, Debug, Default)]
 pub struct Coats(pub Vec<Coat>);
+
+/// Something is seen through it: all of it a little (water, ice), or through its holes (a grate, snow that isn't everywhere).
+pub fn see_through(l: &Look) -> bool {
+    l.drawing.is_some_and(|d| d[7] & 0x4000 != 0)
+}
 
 /// The picture goes on and on, both ways.
 fn endless(l: &Look) -> bool {
@@ -98,7 +103,7 @@ impl Coats {
             }
             u.whole += area;
         }
-        let usable = |l: &Look| endless(l) && l.drawing.is_some_and(|d| d[7] & 0x4000 == 0) && game.picture_of(l).is_some();
+        let usable = |l: &Look| endless(l) && l.drawing.is_some() && game.picture_of(l).is_some();
         let mut out: Vec<Coat> = (all.into_iter())
             .filter(|(l, u)| usable(l) && !u.dots.is_empty())
             .map(|(l, mut u)| {
@@ -107,9 +112,9 @@ impl Coats {
             })
             .collect();
         // (Always in the same order.)
-        out.sort_by_key(|c| (c.look.texture.index, std::cmp::Reverse(c.area.iter().sum::<f32>() as u64), c.look.texture.words, c.look.words));
+        out.sort_by_key(|c| (c.look.texture.index, see_through(&c.look), std::cmp::Reverse(c.area.iter().sum::<f32>() as u64), c.look.texture.words, c.look.words));
         out.dedup_by_key(|c| c.look.texture.index);
-        if out.is_empty() {
+        if out.iter().all(|c| see_through(&c.look)) {
             return Err(format!("{} has no texture for a track of one's own", game.places[track].name));
         }
         Ok(Coats(out))
@@ -123,8 +128,9 @@ impl Coats {
     pub fn usual(&self) -> [u32; 4] {
         let mut taken: Vec<u32> = vec![];
         let mut most = |r: Role| {
+            let whole = || self.0.iter().filter(|c| !see_through(&c.look));
             let free = |c: &&Coat| !taken.contains(&c.look.texture.index);
-            let best = self.0.iter().filter(free).max_by(|a, b| a.area[r as usize].total_cmp(&b.area[r as usize])).or(self.0.first()).unwrap();
+            let best = whole().filter(free).max_by(|a, b| a.area[r as usize].total_cmp(&b.area[r as usize])).or(whole().next()).unwrap();
             taken.push(best.look.texture.index);
             best.look.texture.index
         };

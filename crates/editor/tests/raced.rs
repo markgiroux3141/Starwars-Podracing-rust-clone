@@ -288,7 +288,7 @@ fn a_track_with_scenery() {
 #[test]
 fn a_track_with_strips_and_tunnels() {
     goes_round("own-strips", |r| {
-        let strip = |across: [f32; 2], along: [f32; 2], bit: u32| Strip { across, along, ground: 1 << bit, coat: Some(Named { runs: [0.0, 0.7], ..r.coats[1] }) };
+        let strip = |across: [f32; 2], along: [f32; 2], bit: u32| Strip { across, along, ground: 1 << bit, coat: Some(Named { runs: [0.0, 0.7], ..r.coats[1] }), bare: false };
         r.points[1].bed.strips = vec![strip([-0.3, 0.3], [0.2, 0.8], 2), strip([-1.0, -0.7], [0.0, 1.0], 13)];
         r.points[2].bed.strips = vec![strip([0.5, 1.0], [0.0, 1.0], 3), strip([-1.0, -0.6], [0.3, 0.9], 5)];
         r.points[3].bed.strips = vec![strip([-0.9, 0.0], [0.25, 0.75], 12), strip([0.6, 1.0], [0.0, 0.5], 14)];
@@ -298,6 +298,9 @@ fn a_track_with_strips_and_tunnels() {
             r.points[k].bed.air = Some(dark.clone());
         }
         r.points[11].bed.ground = 1 << 8 | 1 << 16 | 1 << 29;
+        // Shallow water, and a grate.
+        r.points[5].bed.strips = vec![Strip { coat: Some(Named::new(13, 1328)), ..strip([-1.0, 0.4], [0.0, 1.0], 12) }];
+        r.points[12].bed.strips = vec![Strip { coat: Some(Named::new(10, 991)), bare: true, ..strip([-0.5, 0.5], [0.0, 1.0], 16) }];
         // Something falls there, and something that bursts stands on the seam of two pieces of the road.
         (9..12).for_each(|k| r.points[k].bed.falls = true);
         for (k, x) in [(4, 0.0), (9, 30.0), (10, -40.0)] {
@@ -322,7 +325,7 @@ fn a_patch_of_lava() {
     let (mut game, mut shelf) = (Game::open(&assets, &custom).unwrap(), Shelf::default());
     let mut own = Own::new(&game, &mut shelf, 0, 0).unwrap();
     let coat = own.doc.now.coats[1];
-    own.doc.now.points[0].bed.strips = vec![Strip { across: [-1.0, 1.0], along: [0.5, 0.8], ground: 1 << 13, coat: Some(coat) }];
+    own.doc.now.points[0].bed.strips = vec![Strip { across: [-1.0, 1.0], along: [0.5, 0.8], ground: 1 << 13, coat: Some(coat), bare: false }];
     assert!(matches!(own.save(&mut game, &mut shelf).unwrap(), Kept::InGame));
     let d = drive(&custom, 0, "own-lava", 6);
     // (The first stretch is straight: 700 ahead. On what ground a pod is it notices a moment later, some 60 at its fastest.)

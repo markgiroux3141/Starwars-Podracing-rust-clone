@@ -1504,6 +1504,14 @@ mod tests {
         (0..5).for_each(|_| desk.picture(vec![]));
         assert!(desk.words.iter().any(|w| w.0 == "Texture for the strip"), "the gallery");
         desk.app.role = None;
+        // (Grabvine's water: the road lies under it unless one says so.)
+        (0..3).for_each(|_| desk.picture(vec![]));
+        assert!(!desk.words.iter().any(|w| w.0 == "The road lies under it"));
+        let role = beds::Dress::Strip(vec![beds::Of::Point(3)], 0);
+        desk.app.own_step("texture", |r, _| Ok(role.put(r, editor::recipe::Named::new(13, 1328))));
+        desk.press("The road lies under it");
+        assert!(bed(&desk).strips[0].bare);
+        (0..2).for_each(|_| desk.key(Key::Z, Modifiers::COMMAND));
 
         let before = bed(&desk);
         desk.press("A tunnel");

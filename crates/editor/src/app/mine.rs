@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, ComboBox, DragValue, RichText, Sense, Slider, 
 
 use editor::bake::{Choice, Gauge};
 use editor::change::{Look, State};
-use editor::coats::ROLES;
+use editor::coats::{see_through, ROLES};
 use editor::document::Document;
 use editor::draw::Camera;
 use editor::maths::{add, bounds, V3};
@@ -544,14 +544,23 @@ impl App {
             });
             let coats: Vec<Choice> = if all { self.shelf.all(&self.game) } else { self.shelf.of(&self.game, track) };
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (track, look) in &coats {
-                        let t = &look.texture;
-                        if self.picture(ui, look, 72.0).on_hover_text(format!("number {}, {} by {}", t.index, t.width, t.height)).clicked() {
-                            wanted = Some(Named { runs: now.runs, ..Named::new(*track, t.index) });
+                let mut row = |ui: &mut egui::Ui, clear: bool| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (track, look) in coats.iter().filter(|c| see_through(&c.1) == clear) {
+                            let t = &look.texture;
+                            if self.picture(ui, look, 72.0).on_hover_text(format!("number {}, {} by {}", t.index, t.width, t.height)).clicked() {
+                                wanted = Some(Named { runs: now.runs, ..Named::new(*track, t.index) });
+                            }
                         }
-                    }
-                });
+                    });
+                };
+                row(ui, false);
+                // (The whole road would be an abyss.)
+                if matches!(role, Dress::Strip(..)) && coats.iter().any(|c| see_through(&c.1)) {
+                    ui.separator();
+                    ui.label("To be seen through: water, ice, grates");
+                    row(ui, true);
+                }
             });
         });
         self.all_coats = all;

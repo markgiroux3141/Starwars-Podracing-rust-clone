@@ -52,6 +52,8 @@ pub struct Strip {
     pub ground: u32,
     /// None: looks like the road.
     pub coat: Option<Named>,
+    /// Under one that can be seen through is only the land. Else the road is there too, a little lower: what is shallow water then.
+    pub bare: bool,
 }
 
 /// What the ground says of light and sight.
@@ -789,7 +791,7 @@ fn bed_text(b: &Bed) -> String {
     if !b.strips.is_empty() {
         let strip = |s: &Strip| {
             let coat = s.coat.as_ref().map_or(String::new(), |c| format!(", \"texture\": {}", coat_text(c)));
-            format!("{{\"across\": {:?}, \"along\": {:?}, {}{coat}}}", s.across, s.along, ground_text(s.ground))
+            format!("{{\"across\": {:?}, \"along\": {:?}, {}{coat}{}}}", s.across, s.along, ground_text(s.ground), if s.bare { ", \"bare\": true" } else { "" })
         };
         write!(t, ", \"strips\": [{}]", b.strips.iter().map(strip).collect::<Vec<_>>().join(", ")).unwrap();
     }
@@ -808,7 +810,7 @@ fn bed_text(b: &Bed) -> String {
 fn bed_of(v: &Value) -> Outcome<Bed> {
     let strip = |s: &Value| {
         let coat = if s["texture"].is_null() { None } else { Some(coat_of(&s["texture"])?) };
-        let mut strip = Strip { across: row(s, "across")?, along: row(s, "along")?, ground: ground_of(s)?, coat };
+        let mut strip = Strip { across: row(s, "across")?, along: row(s, "along")?, ground: ground_of(s)?, coat, bare: said(s, "bare")? };
         strip.tidy();
         Ok(strip)
     };
@@ -844,9 +846,9 @@ mod tests {
     fn kept_and_read_again() {
         let mut r = Recipe::new("A \"round\"", 0, 3, [1, 2, 3, 4]);
         r.points[2].bed.ground = 1 << 2 | 1 << 5;
-        let lava = Strip { across: [-0.5, 0.25], along: [0.0, 0.75], ground: 1 << 13, coat: Some(Named { runs: [0.0, -1.5], ..Named::new(15, 7) }) };
+        let lava = Strip { across: [-0.5, 0.25], along: [0.0, 0.75], ground: 1 << 13, coat: Some(Named { runs: [0.0, -1.5], ..Named::new(15, 7) }), bare: false };
         let air = Air { fog: Some([1, 2, 255]), far: 1500.0, light: [9, 8, 7], shade: [0; 3], echo: true };
-        r.points[4].bed = Bed { ground: 0, strips: vec![lava.clone(), Strip { coat: None, ..lava }], roof: 90.0, air: Some(air.clone()), falls: true };
+        r.points[4].bed = Bed { ground: 0, strips: vec![lava.clone(), Strip { coat: None, bare: true, ..lava }], roof: 90.0, air: Some(air.clone()), falls: true };
         r.air = Some(Air { fog: None, echo: false, ..air });
         r.coats[3].runs = [0.5, 0.0];
         r.points[3].at = [0.1, -1.0e-7, 12345.678];
@@ -881,7 +883,7 @@ mod tests {
     #[test]
     fn strips() {
         let mut r = Recipe::new("round", 0, 0, [0; 4]);
-        let strip = |a: f32, b: f32| Strip { across: [-1.0, 0.5], along: [a, b], ground: 4, coat: Some(Named { runs: [1.0, 0.0], ..Named::new(0, 1) }) };
+        let strip = |a: f32, b: f32| Strip { across: [-1.0, 0.5], along: [a, b], ground: 4, coat: Some(Named { runs: [1.0, 0.0], ..Named::new(0, 1) }), bare: false };
         r.points[3].bed.strips = vec![strip(0.0, 1.0), strip(0.25, 0.5), strip(0.4, 0.75)];
         r.points[3].bed.roof = 80.0;
         let was = r.clone();

@@ -781,13 +781,14 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 | Scenery: rocks, buildings, stands, arches | all | yes: any thing of the 25 tracks, parts of the landscape too, and models from Blender |
 | Tunnels and roofs | not counted | yes: a stretch from wall to wall, with light, fog and echo of its own |
 | No weight (ZOn, ZOff) | 19, 20, 21 | no: needs a tube to fly in, and what the path does there |
-| Snow or rain not falling in a place (NSnw), mirrors (Mirr), Side | 7, 9, 5 tracks | yes; whether one sees anything in a mirror isn't looked at yet |
+| Snow or rain not falling in a place (NSnw), mirrors (Mirr), Side | 7, 9, 5 tracks | yes (below, "Mirrors") |
 | Light and fog of a place's own, echo | all; echo 16 | yes, for the whole track and by stretch |
 | Zones: parts of a track that are only there from some places | all | not needed: all of a new track is always there, and it can be as long as the longest original |
 | Textures that run (water, lava) | 20 tracks | yes, on the road, strips, walls, banks and land; scenery keeps what runs on it |
 | Things that move and turn | all move something, 23 turn something | yes: 287 things of the originals keep their movement; and anything can turn, or go there and back |
 | Things that happen when a pod comes | 21 (all but 9, 10, 11, 16) | yes: things burst (four planets), topple over, begin to move, blow up (four planets), from the 1st, 2nd or 3rd lap on; doors open and shut; a trap costs an engine; things fall on the road. Not: 101 (turns another way round), 103 (hides something far off), 304 (as 105, for ever round) |
 | A planet's own things (balloon, arrow sign, sea monster, digging machine, flame, fire out of the ground) | 17 | yes, on the planet that has them |
+| Water, ice and grates one sees through | most | yes, as strips: with the road a little under them, or with nothing |
 | Lights that shine (`"Data"`) | 12 | yes, but where it snows |
 | Pieces shown by a trigger | 6, 7, 8, 17, 18 | these are the planets' own things (308, 310, 211) |
 
@@ -805,7 +806,11 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 
 **Lights** (`"LStr"` in `"Data"`, `func_8005EE18`, `func_800105DC`): places, 40 at most, where the game draws a lamp's shine: from less than 1500 away (`0x8009B8C8`), ten in a picture, and only if nothing was before it in the picture before (it reads the depth there, `func_8000F5A0`). The pictures for them (`0x7F`, `0x80`) are loaded by `func_8005D324` with every track but the three where snow falls (2, 3, 4), whatever the track's own file has. In the originals most are on walls and buildings, not on lamps that stand alone.
 
-**The order that seems best** for the rest: mirrors (does one see anything?); no weight last.
+**Mirrors** (Mirr): on such ground the game shows a second model of the player's pod, its height times -1 (`[pod+0x1994]`, a node of the group `0x8011AD10`, which is drawn before the track: `func_80073714`). It sits `2 [pod+0x188] - 3` below the pod, so from behind the pod itself hides nearly all of it (a few dozen dots of the picture change), and it takes ground one can see through. The other pods have none.
+
+**Ground one sees through** has a material drawn with `0x1049D8` (all of it a little: water, ice; it writes no depth, so it must be drawn after what lies behind it) or `0x104978`/`79` (holes: grates, snow in patches).
+
+**What is left:** no weight; the kinds 101, 103 and 304 of triggers.
 
 ## Upstream projects (checked 2026-09-28)
 
@@ -1368,8 +1373,8 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 - **New tracks from a path** (Facts: "A track of one's own" under "The track editor"): points, width, lean, walls, ground, textures, hills, limits; the first loop is raced a full lap by all twelve, and in all 25 places.
 - **The catalogue** of what the 25 tracks contain (Facts: "What the tracks contain"), the yardstick for the user's aim: a new track can have any feature of an original.
 - **Side roads, scenery of the originals, models from Blender** (Facts: under "The track editor").
-- **Then down the list** of "What the tracks contain": ground in strips and patches, tunnels, light and fog by stretch, running textures; tracks as long as the longest originals; scenery that bursts, things that fall; things that move, as in the originals or in a way of one's own; things that topple, begin to move or blow up, from a lap on; doors and traps; the planets' own things; lights.
-- **Tests**: `editor` 74 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
+- **Then down the list** of "What the tracks contain": ground in strips and patches, tunnels, light and fog by stretch, running textures; tracks as long as the longest originals; scenery that bursts, things that fall; things that move, as in the originals or in a way of one's own; things that topple, begin to move or blow up, from a lap on; doors and traps; the planets' own things; lights; water, ice and grates one sees through.
+- **Tests**: `editor` 75 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
 
 **Surprises**
 - Seen and solid pieces are apart, even for one and the same rock: the editor has a button that chooses both.

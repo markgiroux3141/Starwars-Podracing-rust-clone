@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use assets::track::{Id, Layout, Track};
 use editor::bake::{bake, weight, Baked, Shelf, ROOM};
+use editor::coats::see_through;
 use editor::game::Game;
 use editor::maths::{add, cross, dot, length, placed, sub, times, unit, V3, HERE};
 use editor::moving::moved_nodes;
@@ -431,7 +432,9 @@ fn no_gaps(b: &Baked) {
 fn gaps(b: &Baked) -> Vec<[[i16; 3]; 2]> {
     let mut edges: std::collections::HashMap<[[i16; 3]; 2], i32> = Default::default();
     for &m in b.stretch.keys() {
-        for t in b.track.mesh(m).unwrap().points.as_ref().unwrap().chunks(3) {
+        // (The road under water is only seen.)
+        let Some(points) = &b.track.mesh(m).unwrap().points else { continue };
+        for t in points.chunks(3) {
             for k in 0..3 {
                 let (from, to) = (t[k], t[(k + 1) % 3]);
                 *edges.entry(if from < to { [from, to] } else { [to, from] }).or_default() += if from < to { 1 } else { -1 };
@@ -463,7 +466,7 @@ fn strips_and_patches() {
     let Some(game) = game("strips") else { return };
     let mut shelf = Shelf::default();
     let mut r = round(&game, &mut shelf, 0);
-    let strip = |across: [f32; 2], along: [f32; 2], bit: u32| Strip { across, along, ground: 1 << bit, coat: None };
+    let strip = |across: [f32; 2], along: [f32; 2], bit: u32| Strip { across, along, ground: 1 << bit, coat: None, bare: false };
     let other = shelf.coats(&game, 15).unwrap().usual()[0];
     r.points[2].bed.strips = vec![strip([-0.5, 0.1], [0.0, 1.0], 2), strip([0.33, 1.0], [0.3, 0.62], 13)];
     // (The next stretch is cut elsewhere, and there one lies over the other; it is turned and leans.)
@@ -517,6 +520,74 @@ fn strips_and_patches() {
     r.points[6].bed.strips = vec![strip([-0.2, 0.7], [0.1, 0.9], 3)];
     let b = bake(&r, &game, &mut shelf).unwrap();
     road_lies_under(&r, &b, &scene(&game, &b));
+}
+
+/// What one sees through is ground as any other strip, has the road a little under it unless that is unwanted, and is drawn after
+/// all that lies behind it. The whole road can't be so.
+#[test]
+fn seen_through() {
+    let Some(game) = game("seen-through") else { return };
+    let mut shelf = Shelf::default();
+    let mut r = round(&game, &mut shelf, 0);
+    let clear = |shelf: &mut Shelf, track: usize| shelf.of(&game, track).into_iter().map(|c| c.1).filter(see_through).collect::<Vec<_>>();
+    let water = clear(&mut shelf, 13).iter().find(|l| l.texture.index == 1328).expect("the water of the Grabvine Gateway").clone();
+    assert!((0..25).all(|k| shelf.coats(&game, k).unwrap().usual().iter().all(|&u| !see_through(&shelf.coats(&game, k).unwrap().get(u).unwrap().look))));
+    let strip = |across: [f32; 2], bare: bool| Strip { across, along: [0.0, 1.0], ground: 1 << 8, coat: Some(Named::new(13, water.texture.index)), bare };
+    r.points[2].bed.strips = vec![strip([-0.5, 0.5], false)];
+    r.points[5].bed.strips = vec![strip([-0.5, 0.5], true)];
+    r.things = vec![some(&mut shelf, &game, 0, 100.0, [r.points[2].at[0] + 900.0, r.points[2].at[1]])];
+    let r = Recipe::of(&r.text()).unwrap();
+    assert_eq!([2, 5].map(|k| r.points[k].bed.strips[0].bare), [false, true]);
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    let s = scene(&game, &b);
+    road_lies_under(&r, &b, &s);
+    no_gaps(&b);
+    // In the order the game draws them.
+    let through = |p: &editor::scene::Piece| {
+        let m = b.track.mesh(p.mesh).unwrap();
+        m.seen.is_some() && m.material.and_then(|m| b.track.material(m)?.drawing).is_some_and(|d| matches!(b.track.item(d), assets::track::Item::Drawing(d) if d[7] & 0x4000 != 0))
+    };
+    let of_track: Vec<_> = s.pieces.iter().filter(|p| !p.backdrop && !b.things.contains_key(&p.mesh)).collect();
+    let first = of_track.iter().position(|p| through(p)).expect("the water");
+    assert!(of_track[first..].iter().all(|p| through(p)), "something is drawn after the water");
+    let last_thing = s.pieces.iter().rposition(|p| b.things.contains_key(&p.mesh)).unwrap();
+    assert!(last_thing < s.pieces.iter().position(through).unwrap());
+    // Under the one there is the road, only seen; under the other there isn't.
+    let seen_at = |p: V3| -> Vec<(f32, bool)> {
+        let mut out = vec![];
+        for f in s.seen.iter().filter(|f| of_track.iter().any(|q| q.mesh == s.pieces[f.piece as usize].mesh)) {
+            let [a, q, c] = f.places;
+            let part = |a: V3, b: V3| (a[0] - p[0]) * (b[1] - p[1]) - (b[0] - p[0]) * (a[1] - p[1]);
+            let (u, v, w) = (part(q, c), part(c, a), part(a, q));
+            let whole = u + v + w;
+            if whole.abs() > 1e-3 && (u >= 0.0 && v >= 0.0 && w >= 0.0 || u <= 0.0 && v <= 0.0 && w <= 0.0) {
+                out.push(((u * a[2] + v * q[2] + w * c[2]) / whole, through(&s.pieces[f.piece as usize])));
+            }
+        }
+        out.sort_by(|a, b| b.0.total_cmp(&a.0));
+        out
+    };
+    for (k, wet) in [(2, true), (5, false)] {
+        let at = along(&b.path, k, k + 1, 0.4);
+        let (seen, solid) = (seen_at(at), through_all(&s, at));
+        assert!(seen[0].1 && (seen[0].0 - solid[0]).abs() < 1.5, "{seen:?} {solid:?}");
+        assert_eq!(seen.get(1).is_some_and(|n| !n.1 && (1.0..4.0).contains(&(seen[0].0 - n.0))), wet, "{seen:?}");
+        assert!(solid.get(1).is_none_or(|z| solid[0] - z > 4.0), "the road under the water is solid: {solid:?}");
+    }
+    // Not the whole road, nor walls and land.
+    for role in 0..4 {
+        let mut r = r.clone();
+        r.coats[role] = Named::new(13, water.texture.index);
+        assert!(bake(&r, &game, &mut shelf).is_err());
+    }
+}
+
+/// How high the solid faces are at a place, the highest first.
+fn through_all(s: &Scene, p: V3) -> Vec<f32> {
+    let mut all: Vec<f32> = through(s, p).iter().map(|f| f.0).collect();
+    all.sort_by(|a, b| b.total_cmp(a));
+    all.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    all
 }
 
 /// A tunnel over three stretches, higher and lower: a roof over all of the road and none before and after it, seen from both sides,

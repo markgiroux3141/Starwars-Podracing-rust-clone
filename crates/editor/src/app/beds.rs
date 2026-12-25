@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, DragValue};
 
-use editor::coats::Role;
+use editor::coats::{see_through, Role};
 use editor::ground;
 use editor::recipe::{Air, Bed, Named, Recipe, Strip, FAR, FASTEST, GROUNDS, ROOF};
 
@@ -172,7 +172,7 @@ impl App {
             }
             if ui.button("+ Strip").on_hover_text("A part of the road that is something else: a fast lane, a river of lava, a pool, a hole").clicked() {
                 // (Seen at once: it looks like the walls.)
-                let strip = Strip { across: [0.2, 0.7], along: [0.0, 1.0], ground: 0, coat: Some(now.coats[Role::Wall as usize]) };
+                let strip = Strip { across: [0.2, 0.7], along: [0.0, 1.0], ground: 0, coat: Some(now.coats[Role::Wall as usize]), bare: false };
                 for o in of {
                     if let Some(b) = o.bed_mut(now) {
                         b.strips.push(strip.clone());
@@ -264,6 +264,14 @@ impl App {
                 runs(ui, &mut c.runs, &mut said);
                 if !said.is_empty() {
                     change = Some(said);
+                }
+            }
+            let clear = strip.coat.is_some_and(|c| self.shelf.coats(&self.game, c.track).ok().and_then(|all| all.get(c.texture).map(|c| see_through(&c.look))) == Some(true));
+            if clear {
+                let mut under = !strip.bare;
+                if ui.checkbox(&mut under, "The road lies under it").on_hover_text("As under shallow water. Without it one sees the land through it, or under a bridge what is below that.").changed() {
+                    strip.bare = !under;
+                    change = Some("what lies under a strip");
                 }
             }
             egui::CollapsingHeader::new(format!("Its ground: {}", said(strip.ground))).id_salt("its ground").show(ui, |ui| {

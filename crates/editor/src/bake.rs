@@ -21,7 +21,7 @@ use assets::track::{Anim, Draw, Faces, Id, Item, Layout, Material, Mesh, Node, S
 use assets::{Format, Spline, SplinePoint};
 
 use crate::change::Look;
-use crate::coats::{Coat, Coats, Role, ROLES};
+use crate::coats::{see_through, Coat, Coats, Role, ROLES};
 use crate::events::{coming, falling, hit, nearest, of_planet, put_triggers, Meant};
 use crate::game::{Game, PLANETS};
 use crate::maths::{add, bounds, cross, dot, length, placed, sub, times, unit, Pose, HERE, V3};
@@ -711,6 +711,14 @@ struct Work {
 }
 
 impl Work {
+    /// The same, but only seen.
+    fn seen(&mut self, faces: &Faces4, cloth: &Cloth) -> Option<Id> {
+        let id = self.mesh(faces, cloth, PLAIN)?;
+        let Item::Mesh(m) = self.track.item_mut(id) else { unreachable!() };
+        (m.points, m.groups) = (None, 0);
+        Some(id)
+    }
+
     /// A piece that is seen and solid.
     fn mesh(&mut self, faces: &Faces4, cloth: &Cloth, ground: [u32; 15]) -> Option<Id> {
         // (Of the picture's repeats the ones around 0, since the numbers of a vertex don't go far.)
@@ -1053,7 +1061,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     }
     let mut coats = vec![];
     for (k, c) in named.iter().enumerate() {
-        let coat = shelf.coats(game, c.track)?.get(c.texture).cloned();
+        let coat = shelf.coats(game, c.track)?.get(c.texture).cloned().filter(|coat| k >= ROLES.len() || !see_through(&coat.look));
         coats.push(coat.ok_or_else(|| format!("There is no texture {} for the {} in track {}.", c.texture, ROLES.get(k).map_or("strip", |r| r.name()), c.track))?);
     }
     let (mut cloths, mut anims): (Vec<Cloth>, Vec<Id>) = (vec![], vec![]);
@@ -1110,6 +1118,8 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
         .collect();
 
     let (mut stretch, mut paved) = (HashMap::new(), HashSet::new());
+    // What is seen through is drawn after all that is behind it.
+    let mut last_of_all: Vec<Vec<Id>> = vec![];
     let mut from = 0;
     while from < rows.len() {
         let (k, way) = (rows[from].stretch, rows[from].way);
@@ -1159,6 +1169,8 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
         };
         // The road first, then the strips that show.
         let mut road: Vec<Faces4> = std::iter::repeat_with(Faces4::default).take(1 + here.strips.len()).collect();
+        // (The road under what is seen through.)
+        let mut below = Faces4::default();
         let cut = cuts(&rows[from]);
         let of_strip = |s: Option<usize>| s.and_then(|s| here.strips[s].coat.as_ref()).map_or(Role::Road as usize, |c| named.iter().skip(ROLES.len()).position(|n| n == c).unwrap() + ROLES.len());
         for i in from..last {
@@ -1177,13 +1189,19 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                 // Both rows may be cut more often than this stretch wants it: for the stretches before and after it.
                 let row = |i: usize| of_row[i].iter().copied().filter(|x| (u[0]..=u[1]).contains(x)).collect::<Vec<_>>();
                 let (a, b) = (row(i), row(n));
-                let near = |x: usize| { let (at, light, across) = on_road(&rows[i], k, a[x]); corner(c, i, (at, light * dim[i], across)) };
-                let away = |x: usize| { let (at, light, across) = on_road(next, k, b[x]); corner(c, i + 1, (at, light * dim[n], across)) };
+                let near = |c: usize, x: usize| { let (at, light, across) = on_road(&rows[i], k, a[x]); corner(c, i, (at, light * dim[i], across)) };
+                let away = |c: usize, x: usize| { let (at, light, across) = on_road(next, k, b[x]); corner(c, i + 1, (at, light * dim[n], across)) };
+                let wet = strip.is_some_and(|s| !here.strips[s].bare) && see_through(&cloths[c].coat.look);
                 let (mut x, mut y) = (0, 0);
                 while x + 1 < a.len() || y + 1 < b.len() {
                     let ahead = [a.get(x + 1), b.get(y + 1)].map(|v| v.copied().unwrap_or(f32::MAX));
                     let (x1, y1) = (x + usize::from(ahead[0] <= ahead[1]), y + usize::from(ahead[1] <= ahead[0]));
-                    road[strip.map_or(0, |s| s + 1)].0.push([near(x), near(x1), away(y1), away(y)]);
+                    road[strip.map_or(0, |s| s + 1)].0.push([near(c, x), near(c, x1), away(c, y1), away(c, y)]);
+                    if wet {
+                        const LOWER: f32 = 2.0;
+                        let c = Role::Road as usize;
+                        below.0.push([near(c, x), near(c, x1), away(c, y1), away(c, y)].map(|c| Corner { at: sub(c.at, [0.0, 0.0, LOWER]), ..c }));
+                    }
                     (x, y) = (x1, y1);
                 }
             }
@@ -1246,17 +1264,21 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
         // (The pods wait on the last stretch of the round.)
         let start = way == 0 && (rows[from].part == 0 || rows[from].part + 1 == ways[0].len());
         let ground = |kinds: u32| weather.ground(kinds, air, start);
-        let mut made: Vec<Id> = vec![];
+        let (mut made, mut clear): (Vec<Id>, Vec<Id>) = (vec![], vec![]);
         for (s, faces) in road.iter().enumerate() {
             let strip = s.checked_sub(1);
-            made.extend(w.mesh(faces, &cloths[of_strip(strip)], ground(strip.map_or(here.ground, |s| here.strips[s].ground))));
+            let cloth = &cloths[of_strip(strip)];
+            let to = if see_through(&cloth.coat.look) { &mut clear } else { &mut made };
+            to.extend(w.mesh(faces, cloth, ground(strip.map_or(here.ground, |s| here.strips[s].ground))));
         }
-        paved.extend(made.iter().copied());
+        paved.extend(made.iter().chain(&clear).copied());
+        made.extend(w.seen(&below, &cloths[Role::Road as usize]));
         for (faces, role) in [(walls, Role::Wall), (banks, Role::Bank), (inside, Role::Wall), (outside, Role::Bank)] {
             made.extend(w.mesh(&faces, &cloths[role as usize], PLAIN));
         }
-        stretch.extend(made.iter().map(|&m| (m, k)));
+        stretch.extend(made.iter().chain(&clear).map(|&m| (m, k)));
         w.group(&made);
+        last_of_all.push(clear);
         from = to;
     }
 
@@ -1386,6 +1408,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     let target = looked_at(&mut w.track, looked);
     w.track.anims.get_or_insert_default().extend(anims);
     w.root.insert(0, Some(target));
+    last_of_all.iter().for_each(|pieces| w.group(pieces));
     let root = Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children: std::mem::take(&mut w.root), shape: Shape::Plain };
     let root = w.track.add(Item::Node(root));
     let sky = shelf.sky(game, r.sky)?;
