@@ -786,22 +786,24 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 | Zones: parts of a track that are only there from some places | all | not needed: all of a new track is always there, and it can be as long as the longest original |
 | Textures that run (water, lava) | 20 tracks | yes, on the road, strips, walls, banks and land; scenery keeps what runs on it |
 | Things that move and turn | all move something, 23 turn something | yes: 287 things of the originals keep their movement; and anything can turn, or go there and back |
-| Triggers | 21 (all but 9, 10, 11, 16) | things that burst (four planets) and things that fall: yes. The others no; they can be copied and moved in an original |
+| Things that happen when a pod comes | 21 (all but 9, 10, 11, 16) | yes: things burst (four planets), topple over, begin to move, blow up (four planets), from the 1st, 2nd or 3rd lap on; things fall on the road. Not: a pod losing an engine (104), doors that open again and again (307), 101, 103, 107, 301, 503 |
+| A planet's own things (balloon, arrow sign, sea monster, digging machine, flame, fire out of the ground) | 17 | yes, on the planet that has them |
 | Light streaks (`"Data"`, **guess**) | 12 | no |
-| Pieces shown by a trigger | 6, 7, 8, 17, 18 | no |
+| Pieces shown by a trigger | 6, 7, 8, 17, 18 | these are the planets' own things (308, 310, 211) |
 
-**Triggers by kind** (what they do from `func_8007D3CC`, `func_8007CD50` and what these call; mostly **guess** until seen in a race):
-- *A thing that bursts when a pod runs into it, and slows it down:* 100 (tracks 2 to 5), 102 (19, 20, 21), 202 (0 to 4, 15), 212 (12, 13); 314 (22, 23, 24) and 501 (15) burst without being hit.
-- *Something in the pod's way or thrown up by it:* 108 (2, 3).
-- *The camera shakes, something starts to move:* 105 (4), 312 (23), 213 (13, 14), 306 (8).
-- *Something whistles, bangs and smokes ahead of the pod:* 106 (21), 203 (1).
-- *Something is started or turned round:* 101 (19, 20), 304 (6, 7), 307 (6, 7, 8).
-- *A pod loses an engine:* 104 (19).
-- *Something is hidden:* 103 (2, 3, 4).
-- *A model of the planet's put there, nothing else found:* 208 (0, 1), 211 (13, 14, 15, 17, 18), 308 (6, 7, 8), 310 (17, 18).
-- *Not known:* 107 (20), 301 (22), 503 (15).
+**Triggers by kind** (from `func_8007D3CC`, `func_8007CD50` and what these call; those marked * were also seen in a race on a new track, in `raced.rs`):
+- **Flags `h[+0x26]`** (`trigger_waits`): 1 never; 2 not for a pod slower than 150; 4, 8, 0x10 not in the first, second, third lap (`[[pod+0x1E70]+0x78]` is the lap); 0x20 the player's pod only.
+- *A thing that bursts when a pod runs into it, and slows it down:* 100 (tracks 2 to 5), 102* (19, 20, 21), 202* (0 to 4, 15), 212 (12, 13).
+- *Shakes for 4 s and starts once, at 0.6 of its speed, what moves under the trigger's node; the player only:* 105* (4), 312 (23). In the originals pillars topple: a node with its pivot in the middle of the foot, two keys 1.6 s apart.
+- *Shakes for 1.5 s, then the node's thing blows up and is hidden; the player only, not in the first lap:* 213* (13, 14: explosion 3), 306* (8: explosion 1, and by chance, one in two, not in the second lap either). It opens a new way. Explosion 1 is also there on Tatooine and Ando Prime*, where no original uses it so.
+- *Whistles, bangs and smokes ahead of the pod:* 106 (21), 203* (1).
+- *Starts animations:* 304 (6, 7) at rate 1; 307 (6, 7, 8) again every 3 s: doors.
+- *Turns something round at 20 or -20:* 101 (19, 20). *Hides something:* 103 (2, 3, 4). *A pod loses an engine:* 104 (19). *Not known:* 107 (20), 301 (22), 503 (15).
+- *One of the planet's own things*, whose models the game loads with every track there (`func_8007E0EC`): 208* Tatooine's balloon (model 292), 308* the sea monster of Aquilaris (151) and 310* Mon Gazza's digging machine (296) go where the trigger's node is, and with it if that moves. 108* Ando Prime's arrow sign (191; 192 as it falls) stands 8 to the right of the trigger and 24 below it, always looking the same way. 211* a flame (301, ten pictures; Baroonda and Mon Gazza, 2.4 times as large there), half the trigger's height below it. 501* (295, Baroonda) and 314* (293, Malastare, green, the player only) shoot fire out of the ground at the node's place. Pods go through all but the sign.
+- **Room:** 30 triggers under way or over (the pool "Trig", `func_8005EA70`; 211 and 310 take none), 50 places of the planets' own things (`func_8007BB28`).
+- **These models** are laid out as tracks are, but for the name ("Part", "Modl", "Pupp"); their masks also mark words that are 0. In a skin over joints a mesh's first corners belong to another node (`other`) and go with that one's matrix.
 
-**The order that seems best** for the rest: more triggers, each seen in a race first; light streaks; no weight last.
+**The order that seems best** for the rest: light streaks; what is left of the triggers (104, 307, 101); no weight last.
 
 ## Upstream projects (checked 2026-09-28)
 
@@ -1364,20 +1366,23 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 - **New tracks from a path** (Facts: "A track of one's own" under "The track editor"): points, width, lean, walls, ground, textures, hills, limits; the first loop is raced a full lap by all twelve, and in all 25 places.
 - **The catalogue** of what the 25 tracks contain (Facts: "What the tracks contain"), the yardstick for the user's aim: a new track can have any feature of an original.
 - **Side roads, scenery of the originals, models from Blender** (Facts: under "The track editor").
-- **Tests**: `editor` 50 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
+- **Then down the list** of "What the tracks contain": ground in strips and patches, tunnels, light and fog by stretch, running textures; tracks as long as the longest originals; scenery that bursts, things that fall; things that move, as in the originals or in a way of one's own; things that topple, begin to move or blow up, from a lap on; the planets' own things.
+- **Tests**: `editor` 71 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
 
 **Surprises**
 - Seen and solid pieces are apart, even for one and the same rock: the editor has a button that chooses both.
 - A race that loads for a few ticks longer slowly becomes another race.
 - Marks along the walls of the first loop weren't holes: a light dot in the corner of the original's wall texture.
+- What happens within 900 after the line has to be set off after the line: a trigger on it goes off in the countdown, one before it never in the first lap.
+- A thing behind the wall of a road can't topple onto it: the wall holds it up. The editor says so.
 - A hole in the wall where a side road leaves a leaning bend was real: seen in a picture first, then made into a test. A thin crack at the tips of the walls there is only checked by eye.
 
 **In progress / not done**
 - The user tries stage 6.
 - A changed texture of an original doesn't keep a movement the old one had (its animation belongs to the old material). Points of an original's path can be moved, not added.
-- What most kinds of triggers do is read from the code, not seen.
+- What some kinds of triggers do is read from the code, not seen (those without a * under "Triggers by kind").
 - main is ahead of origin/main; push only when the user says so.
 
 **Suggested next step**
 1. What the user finds in stage 6.
-2. Then the rows with "no" in "What the tracks contain", in the order given below that table: ground in strips and patches first.
+2. Then the rows with "no" in "What the tracks contain", in the order given below that table.
