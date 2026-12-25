@@ -1420,3 +1420,34 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 1. What the user finds in stage 6 and in the list since then.
 2. What goes by the track's number and so is still the replaced original's (Facts, "A track of one's own"): music, how good the other racers are, the flight's length. That needs the ported code's tables, so ask first.
 3. Tracks beside the 25 instead of in their place.
+
+### 2026-12-25 — Session 19, second part
+
+**Done**
+- **Five new tracks**, asked for by the user ("make some new tracks yourself using the toolkit"). `cargo run --release -p editor --example new_tracks [-- FOLDER [NAME]]` makes them, as recipes like the window's, and puts them into `custom/`; one that is there already is left alone (so to have one made anew, take it out of the game and delete its folder first). In the example there are only numbers: which texture, which thing of which track.
+
+| Track | In the place of | Lap | Best and middle lap of the computer's pods | In it |
+|---|---|---|---|---|
+| Krayt Canyon | 0 Boonta Training Course | 43,486 | 122 s, 128 s | a figure of eight with a bridge over its own canyon, tunnel, dunes, short cut, falling rocks, sandcrawler |
+| Icefall Plunge | 4 Andobi Mountain Run | 46,716 | 96 s, 111 s | 1100 down a ravine, a lake of ice, ice tunnel, short cut |
+| Furnace | 15 Inferno | 35,478 | 77 s, 85 s | dark and narrow, lava beside the road, a pool in the lava tunnel, short cut |
+| Reactor Run | 20 Executioner | 44,819 | 96 s, 111 s | 450 degrees down round a reactor, two tubes without weight, pistons, a harmful current |
+| Gazza Nights | 16 Mon Gazza Speedway | 21,178 | 64 s, 75 s | short, wide, leaning bends |
+
+- **Raced** by all twelve pods, from `custom/`: every point of every track is come by, short cuts too; at most some 5900 of 10,000 commands a picture. Three-lap races end as on the originals.
+- **Tests:** `editor` 108, `racer` 7, `assets` 24, all pass, with the five in `custom/`. The library wasn't changed.
+
+**Surprises**
+- **Pods wreck each other in bunches, by chance:** the same track from another start has none or 4 to 16. Krayt Canyon: none in 10 of 12 starts, 6 and 8 in the others. So one race says little about a track; take several starts.
+- **The place decides how well the others drive:** Icefall Plunge in place 2 had 15 to 29 wrecks a lap whatever was taken away (boosts, ice, snow, side road, things), in place 4 mostly none to 6.
+- A pillar that is to topple onto the road must stand on its edge (half the width less some 15), not down the bank.
+- A race ends when the player's pod has its three laps; the others needn't have.
+- A round of straights and bends closes if two of the straights are left open and worked out (`closed` in the example); the two mustn't be parallel, and the drawing must leave room for them.
+
+**In progress / not done**
+- Nobody has driven the five yet: they are only tried with the computer's pods. How they feel (too narrow, too fast, too dark) is for the user to say.
+- main is ahead of origin/main; push only when the user says so.
+
+**Suggested next step**
+1. What the user finds when driving them, and in the editor.
+2. As before: what goes by the track's number (music, the others' skill, the flight's length; ask first), and tracks beside the 25.
