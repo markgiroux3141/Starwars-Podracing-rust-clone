@@ -808,3 +808,64 @@ fn lights_shine() {
         }
     });
 }
+
+/// A door goes up when the first pod comes and down again for a later one; a trap takes one of the player's engines, and nobody else's.
+#[test]
+fn a_door_and_a_trap() {
+    let up = Some(Motion { turns: 0.0, about: About::Upright, goes: [0.0, 0.0, 150.0], seconds: 2.0 });
+    let door = |happens| Thing { happens, motion: up.clone(), ..hut([0.0, 700.0], 5.0) };
+    // (A trap to go through: nothing of it is solid.)
+    let trap = Thing { solid: false, happens: Some(Happens::new(Event::CostsEngine)), ..hut([0.0, 700.0], 3.0) };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let Some((custom, own)) = own_track("own-door", 0, |r| r.things.push(door(Some(Happens::new(Event::OpensAndShuts))))) else { return };
+            // (It says that it is in the way: it is, when it is shut.)
+            assert_eq!(own.baked.problems.len(), 1, "{:?}", own.baked.problems);
+            let machine: Arc<Machine> = racer::machine(assets::folder::cartridge(&root().join("assets"), Some(&custom)).unwrap().into(), None);
+            racer::race::to_the_line(&machine, 0).unwrap();
+            racer::draw(&machine, None);
+            machine.look(|_, d| d.pif.pads[0] = Some(Pad { buttons: 0x8000, across: 0, up: 0 }));
+            let mut high = vec![];
+            for _ in 0..140 {
+                machine.run(30).unwrap();
+                machine.look(|r, _| {
+                    let m = r.mem();
+                    let mut anims = (0..m.read_u32(0x8009_A2A0)).map(|k| m.read_u32(0x800A_F4C0 + 4 * k)).filter(|&a| a != 0);
+                    // (The only one that moves something and stops at its end.)
+                    let door = anims.find(|&a| m.read_u32(a + 0x100) & 0x1F == 9).expect("the door's movement");
+                    high.push(m.read_f32(door + 0x114));
+                });
+            }
+            // When it has begun to go up or down, in half seconds: up first, then down, and never within 3 seconds.
+            let begins: Vec<(usize, bool)> = (1..high.len()).filter(|&k| high[k] != high[k - 1] && (k == 1 || high[k - 1] == high[k - 2])).map(|k| (k, high[k] > high[k - 1])).collect();
+            println!("{begins:?}");
+            assert!(begins.len() >= 4 && begins.iter().enumerate().all(|(k, b)| b.1 == (k % 2 == 0)), "{high:?}");
+            assert!(begins.windows(2).all(|w| w[1].0 - w[0].0 >= 6), "{begins:?}");
+            assert!(high.iter().all(|h| (0.0..=1.0).contains(h)) && high.contains(&1.0));
+        });
+        s.spawn(|| {
+            let Some((custom, own)) = own_track("own-trap", 0, |r| r.things.push(trap)) else { return };
+            assert!(own.baked.problems.is_empty(), "{:?}", own.baked.problems);
+            let machine: Arc<Machine> = racer::machine(assets::folder::cartridge(&root().join("assets"), Some(&custom)).unwrap().into(), None);
+            racer::race::to_the_line(&machine, 0).unwrap();
+            racer::draw(&machine, None);
+            machine.look(|_, d| d.pif.pads[0] = Some(Pad { buttons: 0x8000, across: 0, up: 0 }));
+            let mut lost = 0;
+            for _ in 0..90 {
+                machine.run(8).unwrap();
+                machine.look(|r, _| {
+                    let m = r.mem();
+                    let first = m.read_u32(0x800A_1FF0);
+                    for p in (0..12).map(|k| first + 0x1EE8 * k) {
+                        let (mine, far) = (m.read_u32(p + 0x60) & 0x20 != 0, m.read_f32(p + 0x54));
+                        if m.read_u32(p + 0x64) >> 15 & 3 != 0 {
+                            assert!(mine && far > 670.0, "a pod at {far} has lost an engine, the player's: {mine}");
+                            lost += 1;
+                        }
+                    }
+                });
+            }
+            assert!(lost > 5, "nobody has lost an engine");
+        });
+    });
+}

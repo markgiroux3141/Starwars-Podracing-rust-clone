@@ -10,7 +10,7 @@ use assets::track::{Anim, Id, Item, Node, Shape, Track, Values};
 
 use crate::change::Move;
 use crate::maths::{add, sub, times, within, Pose, HERE, V3};
-use crate::recipe::{About, Motion};
+use crate::recipe::{About, Event, Motion};
 use crate::scene::Piece;
 
 /// The words of an animation that repeats for ever, `long` seconds each time. (As all but a few of the originals'.)
@@ -130,22 +130,17 @@ impl Motion {
         times(m.way(self.goes), (1.0 - (t * std::f32::consts::TAU).cos()) / 2.0)
     }
 
-    /// Once: half of the way round, so as far as it goes, and it stays there. (The game starts what happens once at 0.6 of its speed,
-    /// `func_8007CD50`.)
-    fn half(&self) -> f32 {
-        self.seconds / 2.0 * AT_ONCE
-    }
-
-    fn goes_on(&self, to: &mut Track, node: Id, from: V3, turn: f32, once: bool) {
+    /// `once`: only there (half of the way round), at this speed of the game's.
+    fn goes_on(&self, to: &mut Track, node: Id, from: V3, turn: f32, once: Option<f32>) {
         /// Places there are on the way there and back.
         const GONE: usize = 16;
-        let (many, long) = if once { (GONE / 2, self.half()) } else { (GONE, self.seconds) };
+        let (many, long) = once.map_or((GONE, self.seconds), |speed| (GONE / 2, self.seconds / 2.0 * speed));
         let values = (0..=many).flat_map(|k| add(from, self.gone(k as f32 / GONE as f32, turn))).collect();
         animate(to, node, GOES, long, many, values);
     }
 
     /// The node that moves these, which are kept from `middle` on; `turn`: as the thing stands, in degrees.
-    pub fn put(&self, to: &mut Track, middle: V3, turn: f32, once: bool, children: Vec<Id>) -> Id {
+    pub fn put(&self, to: &mut Track, middle: V3, turn: f32, once: Option<f32>, children: Vec<Id>) -> Id {
         /// Turns there are on the way round.
         const TURNED: usize = 8;
         let node = to.add(Item::Node(hanging(at(middle), children)));
@@ -157,9 +152,9 @@ impl Motion {
                 About::Ahead => [0.0, 1.0, 0.0],
             });
             // (Once: as many degrees as in the time it goes.)
-            let whole = if once { self.turns * self.seconds / 2.0 } else { 360.0 * self.turns.signum() };
+            let whole = if once.is_some() { self.turns * self.seconds / 2.0 } else { 360.0 * self.turns.signum() };
             let many = ((whole.abs() / 360.0 * TURNED as f32).ceil() as usize).max(1);
-            let long = if once { self.half() } else { 360.0 / self.turns.abs() };
+            let long = once.map_or(360.0 / self.turns.abs(), |speed| self.seconds / 2.0 * speed);
             let values = (0..=many).flat_map(|k| [axis[0], axis[1], axis[2], whole * k as f32 / many as f32]).collect();
             animate(to, node, TURNS, long, many, values);
         }
@@ -170,8 +165,17 @@ impl Motion {
     }
 }
 
-/// How fast the game goes with what happens once.
+/// How fast the game goes with what happens once, which then stays so (`func_8007CD50`).
 const AT_ONCE: f32 = 0.6;
+
+/// How fast it is with the movement that an event begins; None if that begins none.
+pub fn speed_of(what: Event) -> Option<f32> {
+    match what {
+        Event::SetsOff => Some(AT_ONCE),
+        Event::OpensAndShuts => Some(1.0),
+        _ => None,
+    }
+}
 
 fn at(place: V3) -> Pose {
     let mut pose = HERE;
@@ -207,7 +211,7 @@ pub fn native(to: &mut Track, place: V3, turn: f32, motion: Option<&Motion>) -> 
     }
     let node = to.add(Item::Node(hanging(pose, vec![])));
     if let Some(motion) = motion.filter(|m| m.goes != [0.0; 3]) {
-        motion.goes_on(to, node, place, turn, false);
+        motion.goes_on(to, node, place, turn, None);
     }
     (node, pose)
 }

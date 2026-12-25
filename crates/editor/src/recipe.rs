@@ -162,7 +162,7 @@ pub enum Source {
     Planet(Native),
 }
 
-/// What can happen to a thing, once in a race.
+/// What can happen to a thing in a race, once if nothing else is said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// When a pod hits it.
@@ -173,10 +173,31 @@ pub enum Event {
     SetsOff,
     /// The ground shakes, then it bursts, before the player's pod is there. Not in the first lap: the game has it so.
     BlowsUp,
+    /// Its movement: there when a pod comes, back when the next one does, and so on; again after 3 seconds at the soonest.
+    OpensAndShuts,
+    /// A pod of a player that goes through it loses an engine, each time. (The others' don't.)
+    CostsEngine,
 }
 
 impl Event {
-    pub const ALL: [(Event, &str); 4] = [(Event::Bursts, "bursts"), (Event::Topples, "topples"), (Event::SetsOff, "sets off"), (Event::BlowsUp, "blows up")];
+    pub const ALL: [(Event, &str); 6] = [
+        (Event::Bursts, "bursts"),
+        (Event::Topples, "topples"),
+        (Event::SetsOff, "sets off"),
+        (Event::BlowsUp, "blows up"),
+        (Event::OpensAndShuts, "opens and shuts"),
+        (Event::CostsEngine, "costs an engine"),
+    ];
+
+    /// It is the thing's movement that begins.
+    pub fn moves(self) -> bool {
+        matches!(self, Event::SetsOff | Event::OpensAndShuts)
+    }
+
+    /// When a pod is at the thing itself, not before it.
+    pub fn at_hit(self) -> bool {
+        matches!(self, Event::Bursts | Event::CostsEngine)
+    }
 
     /// The first lap it can be in.
     pub fn first(self) -> u8 {

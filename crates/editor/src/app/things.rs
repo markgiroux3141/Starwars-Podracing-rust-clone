@@ -280,11 +280,13 @@ impl App {
 
     /// What happens to the things in a race. Shown is the first's.
     fn own_event(&mut self, ui: &mut egui::Ui, things: &[usize], now: &mut Recipe, name: &mut &'static str) {
-        const TEXTS: [(Event, &str, &str); 4] = [
+        const TEXTS: [(Event, &str, &str); 6] = [
             (Event::Bursts, "It bursts when a pod hits it", "For pods that are fast enough. It slows them down. It has to stand on the road or at its edge."),
             (Event::Topples, "It topples over", "Towards the road, or ahead if it stands on it. The ground shakes, and pods run into it where it lies."),
             (Event::SetsOff, "It begins to move", "It goes where you say below, and stays there: a gate that opens, a bridge that comes down."),
             (Event::BlowsUp, "It blows up", "The ground shakes, then it is gone: a wall that opens a new way. The game does it from the second lap on."),
+            (Event::OpensAndShuts, "It opens and shuts", "A door: it goes where you say below when a pod comes, and back when the next one does (after 3 seconds at the soonest)."),
+            (Event::CostsEngine, "It costs an engine", "A trap: your pod loses an engine when it goes through, and is wrecked a moment later. Something that isn't solid, or an arch, with a way round it."),
         ];
         let planet = self.game.places[now.place].planet;
         let was = now.things[things[0]].happens;
@@ -302,10 +304,13 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label("From lap");
                     ui.add(DragValue::new(&mut h.lap).speed(0.05).range(h.what.first()..=3));
-                    ui.label("on, once in a race");
+                    ui.label(if matches!(h.what, Event::OpensAndShuts | Event::CostsEngine) { "on" } else { "on, once in a race" });
                 });
-                if h.what != Event::Bursts {
-                    ui.label(RichText::new("When you come by; the others don't set it off.").weak());
+                match h.what {
+                    Event::Bursts => {}
+                    Event::OpensAndShuts => drop(ui.label(RichText::new("Every pod that comes by does it, not only yours.").weak())),
+                    Event::CostsEngine => drop(ui.label(RichText::new("The others go through it unharmed.").weak())),
+                    _ => drop(ui.label(RichText::new("When you come by; the others don't set it off.").weak())),
                 }
             });
         }
@@ -313,7 +318,7 @@ impl App {
             for &k in things {
                 now.things[k].happens = now_so;
                 // (It needs a movement to begin.)
-                if now_so.is_some_and(|h| h.what == Event::SetsOff) && now.things[k].motion.is_none() {
+                if now_so.is_some_and(|h| h.what.moves()) && now.things[k].motion.is_none() {
                     now.things[k].motion = Some(Motion { goes: [0.0, 0.0, 100.0], ..STILL });
                 }
             }
@@ -347,7 +352,7 @@ impl App {
                 *name = NAME;
             }
         }
-        let once = first.happens.is_some_and(|h| h.what == Event::SetsOff);
+        let once = first.happens.is_some_and(|h| h.what.moves());
         let was = first.motion.unwrap_or(STILL);
         let mut m = was.clone();
         let mut on = m.turns != 0.0;

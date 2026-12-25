@@ -43,6 +43,8 @@ impl Event {
             (Event::Topples | Event::SetsOff, _) => Some(105),
             (Event::BlowsUp, 0..=2) => Some(306),
             (Event::BlowsUp, 4) => Some(213),
+            (Event::OpensAndShuts, _) => Some(307),
+            (Event::CostsEngine, _) => Some(LINE),
             _ => None,
         }
     }
@@ -55,7 +57,9 @@ impl Happens {
     }
 }
 
+/// These two are lines: they go off as a pod comes through.
 const GATE: u16 = 102;
+const LINE: u16 = 104;
 
 /// So far before a thing the pod is when it happens: that takes a moment.
 const BEFORE: f32 = 900.0;
@@ -72,8 +76,11 @@ pub(crate) fn hit((low, high): (V3, V3), node: Id, kind: u16, happens: &Happens,
     let (deep, wide) = (size(direction[0], direction[1]), size(direction[1], direction[0]));
     // A pod is stopped some 5 before a wall. A gate goes off as a pod comes through its line: that is a little before the thing. The
     // others go off half their width from any place of their line, so a whole width beside their middle (`func_800665A4`).
-    let width = if kind == GATE {
-        place = sub(place, times(direction, deep / 2.0 + 15.0));
+    let width = if matches!(kind, GATE | LINE) {
+        // (Through a trap one goes: its line is in the middle.)
+        if kind == GATE {
+            place = sub(place, times(direction, deep / 2.0 + 15.0));
+        }
         wide + 30.0
     } else {
         (deep + 30.0).max(wide / 2.0 + 15.0)

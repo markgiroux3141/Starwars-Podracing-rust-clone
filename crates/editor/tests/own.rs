@@ -1087,7 +1087,7 @@ fn what_happens_to_things() {
         if !seen.insert(p.planet) {
             continue;
         }
-        for what in [Event::Bursts, Event::Topples, Event::SetsOff, Event::BlowsUp] {
+        for (what, _) in Event::ALL {
             for lap in what.first()..=3 {
                 let at = add(one, times(side, whole.points[7].width / 2.0 - 30.0));
                 let thing = Thing { happens: Some(Happens { what, lap }), motion: up.clone(), size: 2.0, ..hut([at[0], at[1]]) };
@@ -1105,7 +1105,7 @@ fn what_happens_to_things() {
                 let node = all[0].node.unwrap().item;
                 let under: std::collections::HashSet<_> = s.pieces.iter().filter(|q| q.way.iter().any(|w| w.0 == node)).map(|q| q.mesh).collect();
                 assert_eq!(under, b.things.keys().copied().collect(), "{what:?}");
-                if what != Event::Bursts {
+                if !what.at_hit() {
                     let far = dot(sub(b.feet[0], all[0].place), ahead);
                     assert!(far > 400.0 && far < 1100.0, "{what:?}: {far} before it");
                 }

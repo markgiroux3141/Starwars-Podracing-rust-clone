@@ -1335,7 +1335,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                 prop.stand(&mut w.track, t, feet[k], &mut shared)?
             };
             let goes = t.motion.as_ref().filter(|m| m.goes != [0.0; 3] && t.happens.is_none_or(|h| h.what != Event::Topples));
-            if !t.happens.is_some_and(|h| h.what == Event::Bursts) {
+            if t.happens.is_none_or(|h| h.what != Event::Bursts) {
                 // (Of something that goes there and back some places of its way.)
                 let ways = goes.map_or(vec![[0.0; 3]], |m| (0..=8).map(|k| m.gone(k as f32 / 16.0, t.turn)).collect());
                 if ways.iter().any(|&by| in_the_way(&w.track, &made.pieces, by, &roads)) {
@@ -1345,7 +1345,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             }
             let mut nodes = made.nodes;
             if let Some((h, kind)) = happens {
-                let nothing = h.what == Event::SetsOff && !t.motion.as_ref().is_some_and(Motion::moves);
+                let nothing = h.what.moves() && !t.motion.as_ref().is_some_and(Motion::moves);
                 let boxes = made.pieces.iter().filter_map(|(id, p)| Some(corners_of(&w.track.mesh(*id)?.bounds).map(|c| placed(p, c)))).flatten();
                 let around = bounds(boxes);
                 match (kind, around) {
@@ -1356,10 +1356,10 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                         let node = Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children: nodes.into_iter().map(Some).collect(), shape: Shape::Plain };
                         let node = w.track.add(Item::Node(node));
                         nodes = vec![node];
-                        let trigger = if h.what == Event::Bursts { hit(around, node, kind, &h, rows) } else { coming(feet[k], node, kind, &h, rows, round) };
+                        let trigger = if h.what.at_hit() { hit(around, node, kind, &h, rows) } else { coming(feet[k], node, kind, &h, rows, round) };
                         events.push(Meant::new(trigger, Some(k)));
-                        if goes.is_some() && h.what == Event::Bursts {
-                            say("It only bursts where it is at the start of its way.".into());
+                        if goes.is_some() && h.what.at_hit() {
+                            say("It only does that where it is at the start of its way.".into());
                         }
                     }
                     (_, None) => {}

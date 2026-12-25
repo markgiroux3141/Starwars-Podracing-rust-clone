@@ -15,7 +15,7 @@ use crate::maths::{add, bounds, cross, dot, length, placed, sub, times, undone, 
 use crate::model::{self, Dress, Model};
 use crate::moving::{kept_from, moved_nodes, toppling, Chain};
 use crate::native::Native;
-use crate::recipe::{Event, Outcome, Source, Thing, GROUNDS};
+use crate::recipe::{Outcome, Source, Thing, GROUNDS};
 use crate::scene::{corners, footprint, Scene, What};
 
 /// Something that can be put beside a road.
@@ -346,7 +346,7 @@ impl Prop {
         let Some(motion) = t.motion.as_ref().filter(|m| m.moves()) else { return self.put(to, &m, t.solid, t.still, shared) };
         let middle = m.place(times(add(self.low, self.high), 0.5));
         let mut made = self.put(to, &kept_from(&m, middle), t.solid, t.still, shared)?;
-        let once = t.happens.is_some_and(|h| h.what == Event::SetsOff);
+        let once = t.happens.and_then(|h| crate::moving::speed_of(h.what));
         made.nodes = vec![motion.put(to, middle, t.turn, once, made.nodes)];
         made.is_kept_from(middle);
         Ok(made)
