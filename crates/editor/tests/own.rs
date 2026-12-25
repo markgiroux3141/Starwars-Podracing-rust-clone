@@ -646,6 +646,62 @@ fn a_stretch_that_looks_different() {
     }
 }
 
+/// A stretch's light of its own: halfway along it all colours are so many times what they were, two stretches away none has changed, and
+/// between it goes over bit by bit. A tunnel is as bright as is said, not dark.
+#[test]
+fn light_on_a_stretch() {
+    let Some(game) = game("tint") else { return };
+    let mut shelf = Shelf::default();
+    let mut plain = round(&game, &mut shelf, 0);
+    let tint = [1.0f32, 0.5, 0.1];
+    // The colours of each stretch by how far along it they are, in tenths: added up, and how many. Those no farther from the path.
+    let colours = |b: &Baked, near: f32| {
+        let pieces = editor::scene::pieces(&b.track, 0);
+        let mut all = std::collections::BTreeMap::<(usize, usize), ([f32; 3], usize)>::new();
+        for f in &scene(&game, b).seen {
+            let Some(&k) = b.stretch.get(&pieces[f.piece as usize].mesh) else { continue };
+            for (p, c) in f.places.iter().zip(f.colours) {
+                let far = |i: usize| length(sub(along(&b.path, k, (k + 1) % b.path.points.len(), i as f32 / 10.0), *p));
+                let t = (0..=10).min_by(|&i, &j| far(i).total_cmp(&far(j))).unwrap();
+                if far(t) > near {
+                    continue;
+                }
+                let e = all.entry((k, t)).or_default();
+                (e.0, e.1) = (add(e.0, [c[0], c[1], c[2]]), e.1 + 1);
+            }
+        }
+        all
+    };
+    for roof in [0.0, 110.0] {
+        plain.points[4].bed.roof = 0.0;
+        let was = colours(&bake(&plain, &game, &mut shelf).unwrap(), f32::MAX);
+        let mut r = plain.clone();
+        (r.points[4].bed.roof, r.points[4].bed.tint) = (roof, Some(tint));
+        let r = Recipe::of(&r.text()).unwrap();
+        let b = bake(&r, &game, &mut shelf).unwrap();
+        let now = colours(&b, f32::MAX);
+        for k in [0, 1, 2, 6, 7, 8] {
+            (0..=10).for_each(|t| assert_eq!(was.get(&(k, t)), now.get(&(k, t)), "{k} {t}"));
+        }
+        if roof == 0.0 {
+            let part = |t: usize| {
+                let ((a, n), (b, m)) = (was[&(4, t)], now[&(4, t)]);
+                assert_eq!(n, m);
+                [0, 1, 2].map(|k| b[k] / a[k])
+            };
+            assert!(part(5).iter().zip(tint).all(|(a, b)| (a - b).abs() < 0.08), "{:?}", part(5));
+            assert!((1..5).all(|t| part(t)[2] > part(t + 1)[2]) && part(0)[2] < 0.7, "{:?}", part(0));
+        } else {
+            // (On the road: outside a tunnel is as bright as anything.)
+            let bright = |b: &Baked| colours(b, 60.0)[&(4, 5)].0[0];
+            let mut dark = r.clone();
+            dark.points[4].bed.tint = None;
+            let dark = bake(&dark, &game, &mut shelf).unwrap();
+            assert!((bright(&b) / bright(&dark) - 2.0).abs() < 0.05, "{} {}", bright(&b), bright(&dark));
+        }
+    }
+}
+
 /// How high the solid faces are at a place, the highest first.
 fn through_all(s: &Scene, p: V3) -> Vec<f32> {
     let mut all: Vec<f32> = through(s, p).iter().map(|f| f.0).collect();
@@ -1499,6 +1555,8 @@ fn the_planets_own_things() {
 #[test]
 fn along_the_originals() {
     let Some(game) = game("own-along") else { return };
+    // Stretches with a roof, those of them with an echo, and the same without a roof.
+    let roofs: [std::sync::atomic::AtomicUsize; 4] = Default::default();
     let one = |n: usize| {
         let mut shelf = Shelf::default();
         let r = Recipe::along(&game, &mut shelf, n, "Along", 0).unwrap();
@@ -1523,9 +1581,24 @@ fn along_the_originals() {
         let long = |way: &[V3]| (0..way.len()).map(|i| length(sub(way[(i + 1) % way.len()], way[i]))).sum::<f32>();
         // What it looks like: most of the original's road has the texture that is there.
         assert!(r.beds().any(|b| b.coats.iter().any(Option::is_some)) && r.named().all(|c| c.track == n), "{n}");
+        // Light and fog: with a tunnel's of its own in most tunnels, and echo there.
+        let echoes = |b: &editor::recipe::Bed| b.air.as_ref().or(r.air.as_ref()).is_some_and(|a| a.echo);
+        roofs[0].fetch_add(r.beds().filter(|b| b.roof > 0.0).count(), std::sync::atomic::Ordering::Relaxed);
+        roofs[1].fetch_add(r.beds().filter(|b| b.roof > 0.0 && echoes(b)).count(), std::sync::atomic::Ordering::Relaxed);
+        roofs[2].fetch_add(r.beds().filter(|b| b.roof == 0.0).count(), std::sync::atomic::Ordering::Relaxed);
+        roofs[3].fetch_add(r.beds().filter(|b| b.roof == 0.0 && echoes(b)).count(), std::sync::atomic::Ordering::Relaxed);
+        // (None where the original's road is of single plates, as on Ord Ibanna, or one flies: there is nothing to compare it with.)
+        let tints: Vec<[f32; 3]> = r.beds().filter_map(|b| b.tint).collect();
+        assert!(2 * tints.len() > r.beds().count() && tints.iter().flatten().all(|v| (0.1..=3.0).contains(v)), "{n}: {}", tints.len());
         // With its things: none has a problem, the road is the same, and there is room left.
         let with = r.clone().with_scenery(&game, &mut shelf, n).unwrap();
-        assert_eq!(Recipe { things: vec![], air: None, ..with.clone() }, Recipe { air: None, ..r.clone() });
+        // (One may see less far.)
+        let [a, b] = [&with, &r].map(|r| {
+            let mut r = Recipe { things: vec![], air: None, ..r.clone() };
+            r.each_bed(|b| b.air = None);
+            r
+        });
+        assert_eq!(a, b);
         let c = bake(&with, &game, &mut shelf).unwrap();
         assert!(!with.things.is_empty() && !c.problems.iter().any(|p| p.stops || p.thing.is_some()), "{n}: {:?}", c.problems);
         assert!(c.gauges.iter().all(|g| g.used <= 0.9 * g.room), "{n}: {:?}", c.gauges);
@@ -1541,6 +1614,9 @@ fn along_the_originals() {
     let sides: usize = std::thread::scope(|s| (0..5).map(|p| s.spawn(move || (p..25).step_by(5).map(one).sum::<usize>())).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).sum());
     println!("{sides} side roads in all");
     assert!(sides > 40);
+    // There is an echo in tunnels above all.
+    let [roofed, echo, open, echo_too] = roofs.map(|r| r.into_inner() as f32);
+    assert!(roofed > 500.0 && echo / roofed > 3.0 * echo_too / open, "{echo} of {roofed} and {echo_too} of {open}");
 }
 
 /// Some things of the originals have a material without a picture (the number 0xFFFFFF for its texture): they are no textures of one's

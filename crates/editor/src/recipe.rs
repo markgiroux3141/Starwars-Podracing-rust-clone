@@ -43,6 +43,9 @@ pub struct Bed {
     pub falls: bool,
     /// Its road, walls and banks look different ([`crate::coats::Role`]); none: as on the whole track.
     pub coats: [Option<Named>; 3],
+    /// The light on it is of another colour, or brighter or darker: so many times its red, green and blue. None: as usual, and dark in
+    /// a tunnel.
+    pub tint: Option<[f32; 3]>,
 }
 
 /// A strip or a patch of the road.
@@ -114,6 +117,8 @@ pub const FASTEST: f32 = 8.0;
 
 /// As narrow and as short as a strip can be, in parts of the road.
 pub const THINNEST: f32 = 0.02;
+/// As dark and as bright as the light on a stretch can be.
+pub const TINT: [f32; 2] = [0.1, 3.0];
 /// As high and as low as a tunnel can be.
 pub const ROOF: [f32; 2] = [50.0, 600.0];
 
@@ -408,6 +413,11 @@ impl Recipe {
 
     pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Knot> {
         self.points.iter_mut().chain(self.sides.iter_mut().flat_map(|s| &mut s.points))
+    }
+
+    pub fn each_bed(&mut self, mut change: impl FnMut(&mut Bed)) {
+        self.sides.iter_mut().for_each(|s| change(&mut s.bed));
+        self.all_mut().for_each(|p| change(&mut p.bed));
     }
 
     /// The point before and the one after, along its own way (of the round's points: along the round).
@@ -852,6 +862,9 @@ fn bed_text(b: &Bed) -> String {
         t += ", \"falls\": true";
     }
     let coats: Vec<String> = ROLES.iter().zip(&b.coats).filter_map(|(role, c)| Some(format!("\"{}\": {}", role.name(), coat_text(c.as_ref()?)))).collect();
+    if let Some(c) = b.tint {
+        write!(t, ", \"tint\": {c:?}").unwrap();
+    }
     if !coats.is_empty() {
         write!(t, ", \"textures\": {{{}}}", coats.join(", ")).unwrap();
     }
@@ -867,12 +880,13 @@ fn bed_of(v: &Value) -> Outcome<Bed> {
     };
     let strips = v["strips"].as_array().into_iter().flatten().map(strip).collect::<Outcome<Vec<_>>>()?;
     let roof = if v["roof"].is_null() { 0.0 } else { number(v, "roof")?.clamp(ROOF[0], ROOF[1]) };
+    let tint = if v["tint"].is_null() { None } else { Some(row::<3>(v, "tint")?.map(|c| c.clamp(0.0, TINT[1]))) };
     let mut coats = [None; 3];
     for (role, coat) in ROLES.iter().zip(&mut coats) {
         let c = &v["textures"][role.name()];
         *coat = if c.is_null() { None } else { Some(coat_of(c)?) };
     }
-    Ok(Bed { ground: ground_of(v)?, strips, roof, flies: said(v, "flies")?, air: air_of(&v["air"])?, falls: said(v, "falls")?, coats })
+    Ok(Bed { ground: ground_of(v)?, strips, roof, flies: said(v, "flies")?, air: air_of(&v["air"])?, falls: said(v, "falls")?, coats, tint })
 }
 
 fn air_text(a: &Air) -> String {
@@ -904,7 +918,7 @@ mod tests {
         r.points[2].bed.ground = 1 << 2 | 1 << 5;
         let lava = Strip { across: [-0.5, 0.25], along: [0.0, 0.75], ground: 1 << 13, coat: Some(Named { runs: [0.0, -1.5], ..Named::new(15, 7) }), bare: false };
         let air = Air { fog: Some([1, 2, 255]), far: 1500.0, light: [9, 8, 7], shade: [0; 3], echo: true };
-        r.points[4].bed = Bed { ground: 0, strips: vec![lava.clone(), Strip { coat: None, bare: true, ..lava }], roof: 90.0, flies: true, air: Some(air.clone()), falls: true, coats: [Some(Named::new(7, 5)), None, Some(Named { size: 2.0, runs: [0.25, 1.0], turns: 3, ..Named::new(0, 9) })] };
+        r.points[4].bed = Bed { ground: 0, strips: vec![lava.clone(), Strip { coat: None, bare: true, ..lava }], roof: 90.0, flies: true, air: Some(air.clone()), falls: true, coats: [Some(Named::new(7, 5)), None, Some(Named { size: 2.0, runs: [0.25, 1.0], turns: 3, ..Named::new(0, 9) })], tint: Some([1.0, 0.25, 0.0]) };
         r.air = Some(Air { fog: None, echo: false, ..air });
         r.coats[3].runs = [0.5, 0.0];
         r.points[3].at = [0.1, -1.0e-7, 12345.678];

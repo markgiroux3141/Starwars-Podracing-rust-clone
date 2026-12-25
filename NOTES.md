@@ -706,7 +706,7 @@ Read with a throwaway reader over the 25 tracks: 93 to 99.9% of each file's byte
 
 **Strips, tunnels, light, running textures (after stage 6).** Each stretch has a `Bed` in the recipe: ground, strips (from where to where across and along, ground and texture of their own), a roof, light and fog. The road's rows are cut where strips begin and end, and the rows beside them too, so nothing gapes (tests in `own.rs`). Facts they stand on:
 - **The ground's record** (`func_80040CE8`, `func_800408D0`, `func_80066A80`): byte `+2` bit 0 fog, bit 1 a far distance of its own; bytes `+3..5` the fog's colour; `h[+6]` where fog begins, of 1000 (996 as a rule); `h[+8]` how far one sees (1000 in a tunnel, up to 5000); `h[+0xA]` how the light is meant (1, 2: the first and second light; 4, 8: their vectors are places, not directions; 0x10: all at once, on the start line of nearly every original); bytes `+0xC..E` shade, `+0xF..0x11` light; floats `+0x14..`, `+0x20..` the two vectors; `h[+0x30]` bit 0 echo. **It all lasts until other ground says something else**; a piece without a record changes nothing. Light goes over slowly unless 0x10. The first halfword's bits 0x10 and 0x20 go to `[pod + 0x64]` bits 7 and 10; what for isn't known.
-- **A stretch's own road, walls and banks** (`Bed::coats`), and any texture turned by quarters (`Named::turns`): with 0 its left to right goes across the road or down the wall, its top to bottom ahead. Both walls hang from their top.
+- **A stretch's own road, walls and banks** (`Bed::coats`), and any texture turned by quarters (`Named::turns`): with 0 its left to right goes across the road or down the wall, its top to bottom ahead. Both walls hang from their top. **`Bed::tint`**: the light on a stretch, so many times red, green and blue; it goes over halfway from one stretch to the next, and a tunnel that has one isn't dark besides.
 - **How long a piece can be** depends on its textures' numbers (`st` goes to 32767): counted by stretch, or one fine texture cuts up the whole track and there is far more to draw.
 - **Running textures:** an animation of kind 11 (across) or 12 (along) with the material as its target, from 0 to 1 or back in the time one picture takes (`func_8000651C`: the texture's halfwords `+4`, `+6`). One run is one picture, so the mirror bit of that direction must be off. Measured in a race: 0 to 1 runs to the right, or ahead.
 - **A lost pod** looks a tenth of a stretch at a time for ground without kinds 13, 14, 16, with nobody within 900 (`func_80070BBC`).
@@ -801,6 +801,7 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 - **A side road right under the round was left out as if it were one with it:** the baker only asked whether two roads part on the map. Now also whether one is 60 over the other (`PARTED`), in any track. Test `a_side_road_under_the_round`.
 - **What it looks like** is measured too: the texture under the path and beside it (level lines to both sides, 15, 35 and 60 above the road) that most of a stretch has, and by how many quarters the picture is turned. What most stretches have the whole track has. The land gets what lies beside the road, not what the original has most of (Baroo Coast: the sea).
 - **Its scenery** ("with its scenery", `Recipe::with_scenery`): what stands on its own, on the ground or moving, up to 1500 beside the road and not on it, 5 to 94 things a track. One sees up to 30% less far, and then those in view at the fullest place go one by one, until all is at most 90% of the room. Raced, all 25: as many wrecks as without.
+- **Light, fog and echo** as the game would have them there: what each piece of ground says, which lasts until another says something else (`Weather::after`). Outside tunnels one sees 2000 far at least: the original's gorges hide where its land ends, the new land doesn't. **The light on the ground** (`Bed::tint`): the colours of the original's corners there, compared with those of the same textures elsewhere in it.
 - **A texture's number `0xFFFFFF`** (tracks 6, 7, 8, 19, 20, 21, one each) is no texture: the game draws without a picture.
 - `seats + 0x88 k` and the pods' array `[0x800A1FF0] + 0x1EE8 k` are in different orders: a racer's pod is `[seat + 0x84]`.
 
@@ -1392,7 +1393,7 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 - **Side roads, scenery of the originals, models from Blender** (Facts: under "The track editor").
 - **Then down the list** of "What the tracks contain": ground in strips and patches, tunnels, light and fog by stretch, running textures; tracks as long as the longest originals; scenery that bursts, things that fall; things that move, as in the originals or in a way of one's own; things that topple, begin to move or blow up, from a lap on; doors and traps; the planets' own things; lights; water, ice and grates one sees through; tubes to fly in without weight; things that go away, or start over. That table has no "no" left.
 - **A new track along any of the 25 ways**, with the original's looks and scenery at the same places if wished (Facts: "Along an original's way"). Each stretch can have its own road, walls and banks.
-- **Tests**: `editor` 103 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
+- **Tests**: `editor` 104 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
 
 **Surprises**
 - Seen and solid pieces are apart, even for one and the same rock: the editor has a button that chooses both.
@@ -1407,6 +1408,8 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 - A changed texture of an original doesn't keep a movement the old one had (its animation belongs to the old material). Points of an original's path can be moved, not added.
 - What some kinds of triggers do is read from the code, not seen (those without a * under "Triggers by kind").
 - main is ahead of origin/main; push only when the user says so.
+
+**Checking**: `cargo clippy` stops at two remarks in the ported crate `game` before it comes to the editor; `--no-deps` looks at the editor alone (only matters of style there).
 
 **Suggested next step**
 1. What the user finds in stage 6 and in the list since then.

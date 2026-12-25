@@ -807,6 +807,8 @@ struct Corner {
     at: V3,
     dots: [f32; 2],
     light: f32,
+    /// So many times the red, green and blue the texture has elsewhere.
+    tint: V3,
 }
 
 /// How much light falls on something that looks this way; 1 on level ground.
@@ -928,7 +930,7 @@ impl Work {
         let (mut points, mut corners): (Vec<[i16; 3]>, Vec<[Vertex; 3]>) = (vec![], vec![]);
         for f in &faces.0 {
             let v = f.map(|c| {
-                let colour = cloth.coat.colour.map(|k| (k * c.light * 255.0).round().clamp(0.0, 255.0) as u8);
+                let colour = std::array::from_fn::<_, 3, _>(|k| (cloth.coat.colour[k] * c.tint[k] * c.light * 255.0).round().clamp(0.0, 255.0) as u8);
                 let st = cloth.named.lies(std::array::from_fn(|k| (c.dots[k] - shift[k]) * cloth.st[k]));
                 Vertex {
                     place: whole(c.at),
@@ -1108,6 +1110,24 @@ impl Weather {
         let fog = (half(s.words[1]) > 0.0).then(|| bytes(s, 3));
         let air = Air { fog, far: farthest, light: bytes(s, 0xF), shade: bytes(s, 0xC), echo: false };
         Ok(Weather { air, sun: std::array::from_fn(|k| s.words[5 + k]), bits: s.words[2] & 0xF })
+    }
+
+    /// Light, fog and echo after ground that says this: what it doesn't speak of stays as it was (`func_80040CE8`, `func_80066A80`).
+    pub fn after(air: &Air, s: &Surface) -> Air {
+        let half = |w: u32| (w as u16 as i16) as f32;
+        let bytes = |at: usize| [0, 1, 2].map(|k| (s.words[(at + k) / 4] >> (24 - 8 * ((at + k) % 4))) as u8);
+        let mut a = air.clone();
+        if s.words[0] & 0x100 != 0 {
+            a.fog = (half(s.words[1]) > 0.0).then(|| bytes(3));
+        }
+        if s.words[0] & 0x200 != 0 {
+            a.far = half(s.words[2] >> 16).clamp(FAR[0], FAR[1]);
+        }
+        if s.words[2] & 0xF != 0 {
+            (a.shade, a.light) = (bytes(0xC), bytes(0xF));
+        }
+        a.echo = s.words[0x30 / 4] >> 16 & 1 != 0;
+        a
     }
 
     /// What ground says that has these kinds and this air; at the start all of it holds at once.
@@ -1294,11 +1314,25 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
         .collect();
     problems.extend(without.into_iter().map(|k| Problem { at: Some(k), thing: None, text: "Where a side road leaves or comes back there can't be a tunnel: it is left out there.".into(), stops: false, fault: Fault::NoTunnel }));
     let before: Vec<Option<usize>> = (0..rows.len()).map(|i| if i > roads.ways[rows[i].way].start { Some(i - 1) } else { (rows[i].way == 0).then(|| roads.ways[0].end - 1) }).collect();
-    // It is dark in there.
+    // It is dark in there, unless its light is said.
     let dim: Vec<f32> = (0..rows.len()).map(|i| match (roofed[i], before[i].is_some_and(|b| roofed[b])) {
+        _ if bed(&rows[i]).tint.is_some() => 1.0,
         (true, true) => 0.5,
         (false, false) => 1.0,
         _ => 0.8,
+    }).collect();
+    // The light of a stretch is its own halfway, and goes over into the next one's.
+    let tint: Vec<V3> = rows.iter().map(|row| {
+        let (way, many) = (&ways[row.way], ways[row.way].len());
+        let of = |k: usize| r.bed(&way[k]).tint.unwrap_or([1.0; 3]);
+        let beside = match (row.t < 0.5, row.way) {
+            (true, 0) => (row.part + many - 1) % many,
+            (false, 0) => (row.part + 1) % many,
+            (true, _) => row.part.saturating_sub(1),
+            (false, _) => (row.part + 1).min(many - 1),
+        };
+        let much = (row.t - 0.5).abs();
+        add(times(of(row.part), 1.0 - much), times(of(beside), much))
     }).collect();
     // Where a row is cut across: at the strips' edges of the stretches before and after it.
     let cuts = |row: &Row| {
@@ -1344,7 +1378,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             // (The third span of a bank is the face below a bridge.)
             _ => n > 1 || !(a.open[n] || b.open[n]),
         };
-        let corner = |c: usize, i: usize, (at, light, across): (V3, f32, f32)| Corner { at, dots: [across / cloths[c].dot, far(i) / along[c]], light };
+        let corner = |c: usize, i: usize, (at, light, across): (V3, f32, f32)| Corner { at, dots: [across / cloths[c].dot, far(i) / along[c]], light, tint: tint[if i < end { i } else { roads.ways[way].start }] };
         let part = |role: Role, spans: &dyn Fn(&Row) -> Vec<Across>| {
             let cloth = if role == Role::Wall { walls_in } else { banks_in };
             let corner = |i: usize, (at, light, across): (V3, f32, f32)| corner(cloth, i, (at, light * if role == Role::Wall { dim[if i < end { i } else { 0 }] } else { 1.0 }, across));
@@ -1466,7 +1500,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             let shown = |(at, across): (V3, f32), e: usize, light: f32| corner(wall, ends[e].1, (at, light * dim[ends[e].0], across));
             // A face at a mouth, between the inside and the outside: from there one looks at it.
             let mut mouth = |e: usize, low: [V3; 2], high: [V3; 2]| {
-                let f = [low[0], low[1], high[1], high[0]].map(|at| Corner { at, dots: [dot(at, rows[i].out) / cloths[bank].dot, at[2] / cloths[bank].dot], light: 0.8 });
+                let f = [low[0], low[1], high[1], high[0]].map(|at| Corner { at, dots: [dot(at, rows[i].out) / cloths[bank].dot, at[2] / cloths[bank].dot], light: 0.8, tint: tint[i] });
                 outside.0.push(if e == 0 { f } else { [f[1], f[0], f[3], f[2]] });
             };
             if tube {
@@ -1504,7 +1538,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                 for (e, open) in [!before[i].is_some_and(|b| roofed[b]), !roofed[n]].into_iter().enumerate().filter(|m| m.1) {
                     let (low, high) = if e == 0 { (a, over_a) } else { (b, over_b) };
                     debug_assert!(open);
-                    let face = |(at, across): (V3, f32)| Corner { at, dots: [across / cloths[bank].dot, at[2] / cloths[bank].dot], light: 0.8 };
+                    let face = |(at, across): (V3, f32)| Corner { at, dots: [across / cloths[bank].dot, at[2] / cloths[bank].dot], light: 0.8, tint: tint[i] };
                     let f = [low[k], low[k + 1], high[k + 1], high[k]].map(face);
                     outside.0.push(if e == 0 { f } else { [f[1], f[0], f[3], f[2]] });
                 }
@@ -1544,7 +1578,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                 for i in i0..(i0 + block).min(land.many[0]) {
                     faces.0.push([(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(i, j)| {
                         let at = land.corner(i, j);
-                        Corner { at, dots: [at[0] / c.dot, at[1] / c.dot], light: light(land.up(i, j)) }
+                        Corner { at, dots: [at[0] / c.dot, at[1] / c.dot], light: light(land.up(i, j)), tint: [1.0; 3] }
                     }));
                 }
             }

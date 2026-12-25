@@ -3,14 +3,14 @@
 
 use std::collections::HashMap;
 
-use assets::track::Track;
+use assets::track::{Id, Track};
 use assets::Spline;
 
-use crate::bake::{bake, Fault, Shelf, BELOW};
+use crate::bake::{bake, Fault, Shelf, Weather, BELOW};
 use crate::coats::{see_through, Role};
 use crate::game::Game;
 use crate::maths::{add, bounds, cross, dot, length, sub, times, unit, V3};
-use crate::recipe::{bent, Air, Bed, Knot, Named, Outcome, Recipe, Side, Thing, ABOVE, FAR, FEWEST, GROUNDS, MOST_LEAN, ROOF};
+use crate::recipe::{bent, Air, Bed, Knot, Named, Outcome, Recipe, Side, Thing, ABOVE, FAR, FEWEST, GROUNDS, MOST_LEAN, ROOF, TINT};
 use crate::scenery::{all_of_track, LARGE};
 use crate::scene::{along, height, Scene, Triangle};
 
@@ -37,6 +37,8 @@ const LOOKS: usize = 9;
 const TUBE: f32 = 200.0;
 /// As wide as the road has to be where the racers wait.
 const GRID: f32 = 140.0;
+/// One sees as far at least but in a tunnel.
+const OPEN: f32 = 2000.0;
 /// Those of [`GROUNDS`] that only mean something where the original has them: shiny, lava, a fall, "a pod isn't put back here".
 const NOT_TAKEN: [u32; 4] = [12, 13, 14, 16];
 
@@ -50,6 +52,8 @@ struct Follow<'a> {
     seen: Squares,
     /// The texture of each piece, if a road or a wall can have it.
     paints: Vec<Option<u32>>,
+    /// The light on each of them there, on average.
+    colours: HashMap<u32, V3>,
 }
 
 type Squares = HashMap<[i32; 2], Vec<u32>>;
@@ -82,6 +86,8 @@ struct Look {
     width: f32,
     lean: f32,
     kinds: u32,
+    /// The record of the ground.
+    says: Option<Id>,
     /// How high something is above it.
     over: Option<f32>,
 }
@@ -132,7 +138,7 @@ impl Follow<'_> {
         let over = |z: f32| self.heights(&self.scene.seen, &self.seen, p).map(|h| h.1).filter(|&h| h > p[2].max(z) + 20.0).min_by(f32::total_cmp).map(|o| o - z);
         let Some((on, z)) = ground(0.0) else {
             let z = p[2] - ABOVE;
-            return Look { at: [p[0], p[1], z], width: 0.0, lean: 0.0, kinds: 0, over: over(z) };
+            return Look { at: [p[0], p[1], z], width: 0.0, lean: 0.0, kinds: 0, says: None, over: over(z) };
         };
         let edge = |s: f32| {
             let (mut x, mut last) = (0.0, z);
@@ -146,9 +152,10 @@ impl Follow<'_> {
         // (Across the inner half of it: what goes up at its edges is no lean.)
         let far = ((l + r) / 4.0).max(5.0);
         let [a, m, b] = [middle - far, middle, middle + far].map(|x| ground(x).map_or(z, |g| g.1));
-        let kinds = self.track.mesh(self.scene.pieces[on.piece as usize].mesh).and_then(|m| m.surface).and_then(|s| self.track.surface(s)).map_or(0, |s| s.kinds());
+        let says = self.track.mesh(self.scene.pieces[on.piece as usize].mesh).and_then(|m| m.surface);
+        let kinds = says.and_then(|s| self.track.surface(s)).map_or(0, |s| s.kinds());
         let at = add(p, times(right, middle));
-        Look { at: [at[0], at[1], m], width: l + r, lean: ((a - b) / (2.0 * far)).atan().to_degrees(), kinds, over: over(z) }
+        Look { at: [at[0], at[1], m], width: l + r, lean: ((a - b) / (2.0 * far)).atan().to_degrees(), kinds, says, over: over(z) }
     }
 
     /// The road at a place: of what is there and a little before and behind it, the middle one each time.
@@ -175,17 +182,23 @@ impl Follow<'_> {
         let mut over: Vec<f32> = looks.iter().filter_map(|l| l.over).filter(|&o| o < HALL).collect();
         over.sort_by(f32::total_cmp);
         let roof = if 5 * over.len() > 4 * looks.len() { over[over.len() / 2].max(ROOF[0]).round() } else { 0.0 };
-        let [road, wall] = self.paint(way, from, to).map(|t| t.map(|(t, turns)| Named { turns, ..Named::new(self.like, t) }));
-        Bed { ground, roof, coats: [road, wall, None], ..Bed::default() }
+        let (coats, tint) = self.paint(way, from, to);
+        let [road, wall] = coats.map(|t| t.map(|(t, turns)| Named { turns, ..Named::new(self.like, t) }));
+        Bed { ground, roof, coats: [road, wall, None], tint, ..Bed::default() }
     }
 
     /// The textures the road and its walls have from one place to another, and by how many quarters they are turned: those most of it
-    /// has.
-    fn paint(&self, way: &[usize], from: f32, to: f32) -> [Option<(u32, u8)>; 2] {
+    /// has. And the light on them, compared with that on the same textures elsewhere.
+    fn paint(&self, way: &[usize], from: f32, to: f32) -> ([Option<(u32, u8)>; 2], Option<V3>) {
         /// Walls are looked for so far from the middle, and so high above the road.
         const FAR: f32 = 400.0;
         const HIGH: [f32; 3] = [15.0, 35.0, 60.0];
         let (mut roads, mut walls) = (vec![], vec![]);
+        let mut lights: [Vec<V3>; 2] = Default::default();
+        let light = |t: &Triangle| {
+            let elsewhere = self.colours[&self.paints[t.piece as usize]?];
+            Some(std::array::from_fn(|k| t.colours.iter().map(|c| c[k]).sum::<f32>() / 3.0 / elsewhere[k].max(0.02)))
+        };
         for i in 0..LOOKS {
             let x = from + (to - from) * (i as f32 + 0.5) / LOOKS as f32;
             let look = self.look(way, x);
@@ -199,7 +212,9 @@ impl Follow<'_> {
             for s in [-0.3, 0.0, 0.3] {
                 let p = add(look.at, times(right, s * look.width));
                 let there = self.heights(&self.scene.seen, &self.seen, p).filter(|h| (h.1 - p[2]).abs() < 12.0);
-                roads.extend(there.filter_map(|(t, h)| Some((h, it(t, right, [0.5, 1.0])?))).max_by(|a, b| a.0.total_cmp(&b.0)).map(|p| p.1));
+                let top = there.filter(|t| self.paints[t.0.piece as usize].is_some()).max_by(|a, b| a.1.total_cmp(&b.1)).map(|t| t.0);
+                roads.extend(top.and_then(|t| it(t, right, [0.5, 1.0])));
+                lights[0].extend(top.and_then(light));
             }
             for way in [right, times(right, -1.0)] {
                 for high in HIGH {
@@ -209,11 +224,35 @@ impl Follow<'_> {
                     near.dedup();
                     let met = near.iter().map(|&k| &self.scene.seen[k as usize]).filter_map(|t| Some((meets(t, from, way).filter(|&far| far < FAR)?, t)));
                     // (Where there is nothing endless first, there is no wall.)
-                    walls.extend(met.min_by(|a, b| a.0.total_cmp(&b.0)).and_then(|(_, t)| it(t, [0.0, 0.0, -1.0], [1.0, 0.5])));
+                    let first = met.min_by(|a, b| a.0.total_cmp(&b.0)).map(|t| t.1);
+                    walls.extend(first.and_then(|t| it(t, [0.0, 0.0, -1.0], [1.0, 0.5])));
+                    lights[1].extend(first.and_then(light));
                 }
             }
         }
-        [roads, walls].map(most)
+        let lights: Vec<V3> = lights.iter().filter(|l| !l.is_empty()).map(|l| times(l.iter().fold([0.0; 3], |a, &b| add(a, b)), 1.0 / l.len() as f32)).collect();
+        // (In steps of a twentieth.)
+        let tint = lights.iter().fold([0.0; 3], |a, &b| add(a, b)).map(|v| ((20.0 * v / lights.len() as f32).round() / 20.0).clamp(TINT[0], TINT[1]));
+        ([roads, walls].map(most), (!lights.is_empty()).then_some(tint))
+    }
+
+    /// Light, fog and echo on each stretch between these places, as the game has them who comes with `air`: those halfway. And with what
+    /// one leaves.
+    fn airs(&self, way: &[usize], places: &[f32], mut air: Air) -> (Vec<Air>, Air) {
+        let mut out = vec![];
+        for w in places.windows(2) {
+            // (No less often than the pieces of the original are long.)
+            let many = LOOKS * ((w[1] - w[0]).ceil() as usize).max(1);
+            for i in 0..many {
+                if let Some(s) = self.look(way, w[0] + (w[1] - w[0]) * (i as f32 + 0.5) / many as f32).says.and_then(|s| self.track.surface(s)) {
+                    air = Weather::after(&air, s);
+                }
+                if i == many / 2 {
+                    out.push(air.clone());
+                }
+            }
+        }
+        (out, air)
     }
 
     /// The textures of what lies beside the road at a place.
@@ -333,7 +372,7 @@ impl Recipe {
         let coats = shelf.coats(game, like)?;
         let whole = |index: &u32| coats.get(*index).is_some_and(|c| !see_through(&c.look));
         let paints = scene.pieces.iter().map(|p| track.texture(track.mesh(p.mesh)?.material.and_then(|m| track.material(m))?.texture?).map(|t| t.index).filter(whole)).collect();
-        let f = Follow { like, track: &track, path: &path, solid, seen, scene, paints };
+        let f = Follow { like, track: &track, path: &path, solid, seen, scene, paints, colours: coats.0.iter().map(|c| (c.look.texture.index, c.colour)).collect() };
         let mut r = Recipe::new(name, place, like, coats.usual());
         let (mut round, mut sides) = f.ways();
         round.push(0);
@@ -353,7 +392,7 @@ impl Recipe {
                 let (p, bed) = (f.knot(&round, w[0]), f.bed(&round, w[0], w[1]));
                 if flights.iter().any(|[from, to]| *from < w[1] && w[0] < *to) {
                     let at = add(f.place(&round, w[0]), [0.0, 0.0, -ABOVE]).map(f32::round);
-                    return Knot { at, width: TUBE, lean: 0.0, bed: Bed { roof: TUBE, flies: true, coats: bed.coats, ..Bed::default() }, ..p };
+                    return Knot { at, width: TUBE, lean: 0.0, bed: Bed { roof: TUBE, flies: true, coats: bed.coats, tint: bed.tint, ..Bed::default() }, ..p };
                 }
                 Knot { bed, ..p }
             })
@@ -361,6 +400,9 @@ impl Recipe {
         for k in [0, r.points.len() - 1] {
             r.points[k].width = r.points[k].width.max(GRID);
         }
+        let weather = shelf.weather(game, like)?.air;
+        let (airs, _) = f.airs(&round, &taken, weather.clone());
+        r.points.iter_mut().zip(&airs).for_each(|(p, a)| p.bed.air = Some(a.clone()));
         // The middle of the road on each stretch.
         let middles: Vec<Vec<V3>> = taken.windows(2).map(|w| (0..10).map(|i| f.place(&round, w[0] + (w[1] - w[0]) * i as f32 / 10.0)).collect()).collect();
         for (from, way, to) in sides {
@@ -385,7 +427,10 @@ impl Recipe {
                 its.pop();
             }
             let points = its.windows(2).skip(1).map(|w| Knot { bed: f.bed(&way, w[0], w[1]), ..f.knot(&way, w[0]) }).collect::<Vec<_>>();
-            r.sides.push(Side { from, to, bed: f.bed(&way, its[0], its[1]), points });
+            let mut side = Side { from, to, bed: f.bed(&way, its[0], its[1]), points };
+            let (its_airs, _) = f.airs(&way, &its, airs[from - 1].clone());
+            [&mut side.bed].into_iter().chain(side.points.iter_mut().map(|p| &mut p.bed)).zip(its_airs).for_each(|(b, a)| b.air = Some(a));
+            r.sides.push(side);
             // (Forks that have come to one place now.)
             if r.check().is_err() {
                 r.sides.pop();
@@ -402,9 +447,18 @@ impl Recipe {
         if let Some(t) = most(beside) {
             r.coats[Role::Land as usize] = Named::new(like, t);
         }
+        // (In a gorge the original shows little of what is far. The new land is open there: one would see where it ends.)
+        r.each_bed(|b| if let Some(a) = b.air.as_mut().filter(|_| b.roof == 0.0) {
+            a.far = a.far.max(OPEN.min(weather.far));
+        });
         let whole = r.coats;
-        r.all_mut().map(|p| &mut p.bed).for_each(|b| b.coats.iter_mut().zip(whole).for_each(|(c, w)| *c = c.filter(|c| *c != w)));
-        r.sides.iter_mut().for_each(|s| s.bed.coats.iter_mut().zip(whole).for_each(|(c, w)| *c = c.filter(|c| *c != w)));
+        let many = |a: &Air| r.beds().filter(|b| b.air.as_ref() == Some(a)).count();
+        let air = r.beds().filter_map(|b| b.air.as_ref()).max_by_key(|a| many(a)).cloned().unwrap();
+        r.each_bed(|b| {
+            b.coats.iter_mut().zip(whole).for_each(|(c, w)| *c = c.filter(|c| *c != w));
+            b.air = b.air.take().filter(|a| *a != air);
+        });
+        r.air = (air != weather).then_some(air);
         r.settled(game, shelf)
     }
 
@@ -475,11 +529,7 @@ impl Recipe {
             }
             // (Room is left for what is added by hand.)
             if b.gauges.iter().any(|g| g.name == "Picture" && g.used > 0.85 * g.room) {
-                let air = match &self.air {
-                    Some(a) => a.clone(),
-                    None => shelf.weather(game, self.sky)?.air,
-                };
-                self.air = Some(Air { far: (air.far * LESS).max(FAR[0]).round(), ..air });
+                self.see_less(LESS, &shelf.weather(game, self.sky)?.air);
             }
             far.sort();
             for k in far.into_iter().rev() {
@@ -541,12 +591,8 @@ impl Recipe {
             !b.problems.iter().any(|p| p.thing == Some(k - 1))
         });
         self.things = all;
-        let air = match &self.air {
-            Some(a) => a.clone(),
-            None => shelf.weather(game, self.sky)?.air,
-        };
-        let least = (NEARER * air.far).max(FAR[0]);
-        let mut sees = air.far;
+        let weather = shelf.weather(game, self.sky)?.air;
+        let mut nearer = 1.0;
         loop {
             let b = bake(&self, game, shelf)?;
             let over = |name: &str| b.gauges.iter().any(|g| g.name == name && g.used > FULL * g.room);
@@ -557,9 +603,9 @@ impl Recipe {
             if which.is_empty() || !picture && !over("Memory") && !over("Distance") {
                 break;
             }
-            if picture && sees > least {
-                sees = (0.93 * sees).max(least).round();
-                self.air = Some(Air { far: sees, ..air.clone() });
+            if picture && nearer > NEARER {
+                nearer *= 0.93;
+                self.see_less(0.93, &weather);
                 continue;
             }
             for &k in which.iter().rev().take(which.len().div_ceil(8)) {
@@ -567,6 +613,21 @@ impl Recipe {
             }
         }
         Ok(self)
+    }
+
+    /// One sees less far, everywhere where it was farthest: so much of that.
+    fn see_less(&mut self, part: f32, weather: &Air) {
+        let mut whole = self.air.clone().unwrap_or_else(|| weather.clone());
+        let farthest = self.beds().filter_map(|b| Some(b.air.as_ref()?.far)).fold(whole.far, f32::max);
+        let most = (part * farthest).max(FAR[0]).round();
+        whole.far = whole.far.min(most);
+        self.each_bed(|b| {
+            if let Some(a) = &mut b.air {
+                a.far = a.far.min(most);
+            }
+            b.air = b.air.take().filter(|a| *a != whole);
+        });
+        self.air = Some(whole);
     }
 
     /// The way comes straight and level to the start, as far back as the racers wait.

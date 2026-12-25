@@ -4,7 +4,7 @@ use eframe::egui::{self, DragValue};
 
 use editor::coats::{see_through, Role};
 use editor::ground;
-use editor::recipe::{Air, Bed, Named, Recipe, Strip, FAR, FASTEST, GROUNDS, ROOF};
+use editor::recipe::{Air, Bed, Named, Recipe, Strip, FAR, FASTEST, GROUNDS, ROOF, TINT};
 
 use super::App;
 
@@ -110,6 +110,26 @@ pub(super) fn laid(ui: &mut egui::Ui, c: &mut Named, name: &mut &'static str) {
     });
 }
 
+/// The light on the road and all beside it: its colour and how bright it is.
+fn lit(ui: &mut egui::Ui, tint: &mut Option<[f32; 3]>) {
+    ui.horizontal(|ui| {
+        let mut own = tint.is_some();
+        if ui.checkbox(&mut own, "Light on it").on_hover_text("On the road, its walls and banks from here to the next point: like the glow of a lamp, or dark as in a cave. It goes over into the next stretch's. (Pods have theirs under \"Light and fog\".)").changed() {
+            *tint = own.then_some([1.0; 3]);
+        }
+        let Some(t) = tint else { return };
+        let bright = t.iter().copied().fold(TINT[0], f32::max);
+        let mut colour = t.map(|c| (c / bright * 255.0).round() as u8);
+        let mut much = bright * 100.0;
+        let changed = ui.color_edit_button_srgb(&mut colour).changed() | ui.add(percent(&mut much).range(100.0 * TINT[0]..=100.0 * TINT[1])).on_hover_text("How bright").changed();
+        if changed {
+            // (Of black nothing would be left to make brighter.)
+            let most = f32::from(colour.into_iter().max().unwrap().max(1));
+            *t = colour.map(|c| f32::from(c.max(1)) / most * much / 100.0);
+        }
+    });
+}
+
 /// Light and fog, if there are any of its own; `else_`: what holds without.
 pub(super) fn air(ui: &mut egui::Ui, title: &str, hint: &str, a: &mut Option<Air>, else_: &Air, name: &mut &'static str) {
     const NAME: &str = "light and fog";
@@ -204,10 +224,16 @@ impl App {
             }
         });
 
-        let many = first.coats.iter().flatten().count();
-        egui::CollapsingHeader::new(if many == 0 { "Looks like the whole track".into() } else { format!("Textures of its own ({many})") }).id_salt("looks").show(ui, |ui| {
+        let many = first.coats.iter().flatten().count() + usize::from(first.tint.is_some());
+        egui::CollapsingHeader::new(if many == 0 { "Looks like the whole track".into() } else { format!("Looks of its own ({many})") }).id_salt("looks").show(ui, |ui| {
             for role in [Role::Road, Role::Wall, Role::Bank] {
                 self.own_look(ui, of, role, first.coats[role as usize], now, name);
+            }
+            let mut tint = first.tint;
+            lit(ui, &mut tint);
+            if tint != first.tint {
+                of.iter().for_each(|o| if let Some(b) = o.bed_mut(now) { b.tint = tint });
+                *name = "colour of the light";
             }
         });
 
@@ -345,7 +371,9 @@ impl App {
                     change = Some("strip's texture");
                 }
                 if ui.button("Delete the strip").clicked() {
-                    of.iter().for_each(|o| if let Some(b) = o.bed_mut(now).filter(|b| s < b.strips.len()) { drop(b.strips.remove(s)) });
+                    of.iter().for_each(|o| if let Some(b) = o.bed_mut(now).filter(|b| s < b.strips.len()) {
+                        b.strips.remove(s);
+                    });
                     *name = "delete a strip";
                     self.role = None;
                 }

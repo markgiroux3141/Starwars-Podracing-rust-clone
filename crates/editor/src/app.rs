@@ -1568,7 +1568,9 @@ mod tests {
         assert_eq!(bed(&desk).coats[0].unwrap().turns, 1);
         desk.press("As the whole track");
         assert_eq!(bed(&desk).coats, [None; 3]);
-        (0..3).for_each(|_| desk.key(Key::Z, Modifiers::COMMAND));
+        desk.press("Light on it");
+        assert_eq!(bed(&desk).tint, Some([1.0; 3]));
+        (0..4).for_each(|_| desk.key(Key::Z, Modifiers::COMMAND));
 
         let before = bed(&desk);
         desk.press("A tunnel");
