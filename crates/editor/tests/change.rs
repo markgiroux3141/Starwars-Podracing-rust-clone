@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use assets::track::{Id, Shape};
+use assets::track::{Id, Item, Shape, Track};
 use editor::change::{self, Move, State};
 use editor::document::{Document, Saved};
 use editor::draw::{self, Camera, Layers};
@@ -179,6 +179,85 @@ fn textures() {
         assert!(v.iter().any(|a| a.st != v[0].st));
     }
     assert_eq!(d.save_into(&game), Saved::Changed);
+}
+
+/// A piece whose texture runs keeps running with another one, at the same pace, and nothing else begins to.
+#[test]
+fn a_texture_that_runs() {
+    let Some(game) = game("runs") else { return };
+    let mut tried = 0;
+    for n in 0..25 {
+        let mut d = Document::open(&game, n).unwrap();
+        let runs = |t: &Track| -> Vec<(Id, u32, Vec<f32>)> {
+            let of = |&id: &Id| if let Item::Anim(a) = t.item(id) { Some((a.target?.item, a.words[0x100 / 4] & 0xF, a.times.clone())) } else { None };
+            t.anims.iter().flatten().filter_map(of).filter(|a| [11, 12].contains(&a.1)).collect()
+        };
+        let before = runs(&d.now.track);
+        let t = &d.now.track;
+        let material = |t: &Track, id: Id| t.mesh(id).unwrap().material;
+        let seen: Vec<Id> = t.reached().into_iter().filter(|&id| t.mesh(id).is_some_and(|m| m.seen.is_some())).collect();
+        let Some(one) = seen.iter().copied().find(|&id| before.iter().any(|r| Some(r.0) == material(t, id))) else { continue };
+        let still = seen.iter().copied().find(|&id| material(t, id).is_some_and(|m| before.iter().all(|r| r.0 != m))).unwrap();
+        tried += 1;
+        let was: Vec<_> = before.iter().filter(|r| Some(r.0) == material(t, one)).map(|r| (r.1, r.2.clone())).collect();
+        // (What ran the old texture goes if no other piece has it.)
+        let left = seen.iter().filter(|&&id| material(t, id) == material(t, one)).count() > 1;
+        // One that nothing makes run, and turned over every other time if there is such a one.
+        let all = game.looks(&[n]);
+        let turned = |l: &&change::Look| l.texture.tiles.iter().flatten().any(|t| t[0] & 0x11 != 0);
+        let look = all.iter().filter(turned).chain(&all).find(|l| t.reached().into_iter().chain(before.iter().map(|r| r.0)).all(|m| change::Look::of(t, m).as_ref() != Some(l))).or(all.iter().find(turned)).unwrap_or(&all[0]);
+        d.change("texture", |s| change::texture(s, &[What::Piece(one), What::Piece(still)], look)).unwrap();
+        let now = runs(&d.now.track);
+        let of = |id: Id| now.iter().filter(|r| Some(r.0) == material(&d.now.track, id)).map(|r| (r.1, r.2.clone())).collect::<Vec<_>>();
+        assert_eq!(of(one), was, "{n}");
+        assert_ne!(material(&d.now.track, one), material(&d.now.track, still), "{n}");
+        assert_eq!(now.len(), before.len() + if left { was.len() } else { 0 }, "{n}");
+        // Not turned over the way it runs.
+        let kept = change::Look::of(&d.now.track, material(&d.now.track, one).unwrap()).unwrap();
+        for (kind, _) in &was {
+            assert!(kept.texture.tiles.iter().flatten().all(|t| t[0] & (if *kind == 11 { 0x10 } else { 1 }) == 0), "{n}");
+        }
+        // The same again: nothing new is needed.
+        d.change("texture", |s| change::texture(s, &[What::Piece(one)], look)).unwrap();
+        assert_eq!(runs(&d.now.track).len(), now.len(), "{n}");
+        // And it is so in the file.
+        let (bytes, mask) = packed(&d.now.model());
+        let again = Track::read(&bytes, &mask).unwrap_or_else(|e| panic!("{n}: {e}"));
+        assert_eq!(runs(&again).iter().map(|r| (r.1, r.2.clone())).collect::<Vec<_>>(), now.iter().map(|r| (r.1, r.2.clone())).collect::<Vec<_>>(), "{n}");
+    }
+    println!("tried on {tried} tracks");
+    assert!(tried > 5);
+}
+
+/// All pieces with a texture that runs deleted, or all with another texture: the track can still be written and read.
+#[test]
+fn the_last_with_a_texture_that_runs() {
+    let Some(game) = game("last-running") else { return };
+    let one = |n: usize| {
+        let whole = Document::open(&game, n).unwrap();
+        let t = &whole.now.track;
+        let look = &game.looks(&[n])[0];
+        let mut run: Vec<Id> = t.anims.iter().flatten().filter_map(|&a| if let Item::Anim(a) = t.item(a) { Some(a.target?.item) } else { None }).filter(|&m| t.material(m).is_some()).collect();
+        run.sort();
+        run.dedup();
+        for &m in &run {
+            let its: Vec<What> = t.reached().into_iter().filter(|&id| t.mesh(id).is_some_and(|x| x.material == Some(m))).map(What::Piece).collect();
+            assert!(!its.is_empty(), "{n}, {m:?}: nothing has it");
+            // (Some are only for hitting, and still have a material.)
+            let seen = its.iter().any(|w| matches!(w, What::Piece(id) if t.mesh(*id).unwrap().seen.is_some()));
+            for delete in [true, false].into_iter().filter(|&d| d || seen) {
+                let mut d = Document::open(&game, n).unwrap();
+                d.change("away", |s| if delete { change::deleted(s, &its) } else { change::texture(s, &its, look) }).unwrap();
+                let (bytes, mask) = packed(&d.now.model());
+                let again = Track::read(&bytes, &mask).unwrap_or_else(|e| panic!("{n}, {m:?}, deleted: {delete}: {e}"));
+                assert!(packed(&again) == (bytes, mask), "{n}");
+            }
+        }
+        run.len()
+    };
+    let all: usize = (0..25).map(one).sum();
+    println!("{all} textures that run");
+    assert!(all > 20);
 }
 
 /// Triggers: moved, copied, put on other ground, deleted, and no more than the game has room for.

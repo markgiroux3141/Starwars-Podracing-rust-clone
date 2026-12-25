@@ -1,10 +1,10 @@
 //! What can be changed in a track. Each is a function on a [`State`]; on an error the state isn't to be used any more
 //! ([`crate::document::Document`] keeps the one before).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use assets::track::{Id, Item, Material, Mesh, Node, Shape, Surface, Texture, Track, Trigger};
+use assets::track::{Anim, Id, Item, Material, Mesh, Node, Shape, Surface, Texture, Track, Trigger};
 use assets::Spline;
 
 use crate::apart::{put_together, take_apart, Apart};
@@ -253,6 +253,7 @@ pub fn deleted(s: &mut State, what: &[What]) -> Outcome<()> {
             What::Thing(_) => return Err(OF_OWN.into()),
         }
     }
+    stop_unused(&mut s.track);
     fit_groups(&mut s.track, groups)
 }
 
@@ -397,7 +398,27 @@ fn once(track: &mut Track, item: Item) -> Id {
 const LIT: u32 = 1;
 const ONE_SIDE: u32 = 8;
 
-/// Gives pieces another texture. It lies as the old one did: as many times across.
+/// What moves a material that no piece has any more goes: alone it can't be written so that it is read again.
+fn stop_unused(track: &mut Track) {
+    let used: HashSet<Id> = track.reached().into_iter().filter_map(|id| track.mesh(id)?.material).collect();
+    if let Some(mut anims) = track.anims.take() {
+        let alone = |id: Id| matches!(track.item(id), Item::Anim(a) if a.target.is_some_and(|t| track.material(t.item).is_some() && !used.contains(&t.item)));
+        anims.retain(|&id| !alone(id));
+        track.anims = Some(anims);
+    }
+}
+
+/// The kinds of an animation that makes a texture run: across and along.
+const RUNS: [u32; 2] = [11, 12];
+
+/// What makes a material's texture run, each as if it ran nothing yet; and which of [`RUNS`].
+fn running(track: &Track, material: Id) -> Vec<(usize, Anim)> {
+    let its = |&id: &Id| if let Item::Anim(a) = track.item(id) { Some(a).filter(|a| a.target.is_some_and(|t| t.item == material)) } else { None };
+    let run = |a: &Anim| Some((RUNS.iter().position(|&k| k == a.words[0x100 / 4] & 0xF)?, Anim { target: None, ..a.clone() }));
+    track.anims.iter().flatten().filter_map(its).filter_map(run).collect()
+}
+
+/// Gives pieces another texture. It lies as the old one did, as many times across, and runs if that one did.
 pub fn texture(s: &mut State, what: &[What], look: &Look) -> Outcome<()> {
     let mut made: HashMap<Option<Id>, Id> = HashMap::new();
     let mut any = false;
@@ -407,6 +428,7 @@ pub fn texture(s: &mut State, what: &[What], look: &Look) -> Outcome<()> {
         any = true;
         let old = mesh.material;
         let before = old.and_then(|m| Look::of(&s.track, m));
+        let runs = old.map_or(vec![], |m| running(&s.track, m));
         let new = *made.entry(old).or_insert_with(|| {
             let t = &look.texture;
             let mut words = t.words;
@@ -414,7 +436,12 @@ pub fn texture(s: &mut State, what: &[What], look: &Look) -> Outcome<()> {
                 let part = |shift: u32, now: u16, was: u16| ((b.texture.words[0] >> shift & 0xFFFF) * now as u32 / (was as u32).max(1)).clamp(1, 0xFFFF);
                 words[0] = part(16, t.width, b.texture.width) << 16 | part(0, t.height, b.texture.height);
             }
-            let tiles = t.tiles.map(|w| w.map(|w| once(&mut s.track, Item::Tile(w))));
+            // (One run is one picture: what runs can't be turned over every other time.)
+            let turned = runs.iter().fold(0, |all, (k, _)| all | 1u32 << (4 - 4 * k));
+            let tiles = t.tiles.map(|w| w.map(|mut w| {
+                w[0] &= !turned;
+                once(&mut s.track, Item::Tile(w))
+            }));
             let texture = Texture {
                 flags: t.flags,
                 size4: t.size4,
@@ -434,7 +461,17 @@ pub fn texture(s: &mut State, what: &[What], look: &Look) -> Outcome<()> {
             let own = LIT | ONE_SIDE;
             let drawing = look.drawing.map(|d| once(&mut s.track, Item::Drawing(d)));
             let material = Material { words: [look.words & !own | was & own, 0], texture: Some(texture), drawing };
-            once(&mut s.track, Item::Material(material))
+            // (The same may be there and run, or not.)
+            let (material, all) = (Item::Material(material), 0..s.track.items.len());
+            if let Some(same) = all.map(|k| Id(k as u32)).find(|&id| *s.track.item(id) == material && running(&s.track, id) == runs) {
+                return same;
+            }
+            let id = s.track.add(material);
+            for (_, a) in &runs {
+                let anim = s.track.add(Item::Anim(Anim { target: Some(id.into()), ..a.clone() }));
+                s.track.anims.get_or_insert_default().push(anim);
+            }
+            id
         });
         let mesh = mesh_mut(&mut s.track, id)?;
         mesh.material = Some(new);
@@ -442,7 +479,11 @@ pub fn texture(s: &mut State, what: &[What], look: &Look) -> Outcome<()> {
             lay(mesh, look);
         }
     }
-    if any { Ok(()) } else { Err("None of these pieces is seen: they can't have a texture.".into()) }
+    if !any {
+        return Err("None of these pieces is seen: they can't have a texture.".into());
+    }
+    stop_unused(&mut s.track);
+    Ok(())
 }
 
 /// Texture coordinates for a mesh that had none: laid on from the side it shows most of, a dot for each unit.

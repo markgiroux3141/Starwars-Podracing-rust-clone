@@ -1397,7 +1397,8 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 - **Side roads, scenery of the originals, models from Blender** (Facts: under "The track editor").
 - **Then down the list** of "What the tracks contain": ground in strips and patches, tunnels, light and fog by stretch, running textures; tracks as long as the longest originals; scenery that bursts, things that fall; things that move, as in the originals or in a way of one's own; things that topple, begin to move or blow up, from a lap on; doors and traps; the planets' own things; lights; water, ice and grates one sees through; tubes to fly in without weight; things that go away, or start over. That table has no "no" left.
 - **A new track along any of the 25 ways**, with the original's looks and scenery at the same places if wished (Facts: "Along an original's way"). Each stretch can have its own road, walls and banks, and gets the original's strips of other ground.
-- **Tests**: `editor` 106 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
+- **A changed texture runs if the old one did** (`change::texture`). And what ran a material that no piece has any more goes with it: the reader takes such a material for raw bytes, and the track couldn't be saved. Seen on seven tracks (1, 7, 8, 12, 13, 19, 22) when the last piece with a running texture was deleted, on four of them (12, 13, 19, 22) also when it got another one.
+- **Tests**: `editor` 108 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
 
 **Surprises**
 - Seen and solid pieces are apart, even for one and the same rock: the editor has a button that chooses both.
@@ -1409,7 +1410,7 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 
 **In progress / not done**
 - The user tries stage 6.
-- A changed texture of an original doesn't keep a movement the old one had (its animation belongs to the old material). Points of an original's path can be moved, not added.
+- Points of an original's path can be moved, not added.
 - What some kinds of triggers do is read from the code, not seen (those without a * under "Triggers by kind").
 - main is ahead of origin/main; push only when the user says so.
 
