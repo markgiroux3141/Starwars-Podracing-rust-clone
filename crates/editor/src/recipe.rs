@@ -35,6 +35,8 @@ pub struct Bed {
     pub strips: Vec<Strip>,
     /// A tunnel, so high over the middle of the road; 0: none.
     pub roof: f32,
+    /// The tunnel is a round tube there, as wide as the road, and pods fly in it without weight: it can go straight up and down.
+    pub flies: bool,
     /// Light, fog and echo of its own; none: the track's.
     pub air: Option<Air>,
     /// Something falls ahead of the pods: a whistle, a bang and smoke.
@@ -290,7 +292,7 @@ pub struct Recipe {
     pub things: Vec<Thing>,
 }
 
-/// The kinds of ground a stretch can have. (The others are for flying without weight: that needs more than ground.)
+/// The kinds of ground a stretch can have. (The others are for flying without weight: [`Bed::flies`].)
 pub const GROUNDS: [u32; 17] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 17, 12, 13, 14, 16, 11, 29];
 
 /// The race's path is this high above the road, as most of the originals'.
@@ -386,6 +388,13 @@ impl Recipe {
         match self.beside(s.of) {
             Some((side, _)) if s.from != s.of => &self.sides[side].bed,
             _ => &self.point(s.of).unwrap().bed,
+        }
+    }
+
+    pub fn bed_mut(&mut self, s: &Stretch) -> &mut Bed {
+        match self.beside(s.of) {
+            Some((side, _)) if s.from != s.of => &mut self.sides[side].bed,
+            _ => &mut self.point_mut(s.of).unwrap().bed,
         }
     }
 
@@ -798,6 +807,9 @@ fn bed_text(b: &Bed) -> String {
     if b.roof > 0.0 {
         write!(t, ", \"roof\": {:?}", b.roof).unwrap();
     }
+    if b.flies {
+        t += ", \"flies\": true";
+    }
     if let Some(a) = &b.air {
         write!(t, ", \"air\": {}", air_text(a)).unwrap();
     }
@@ -816,7 +828,7 @@ fn bed_of(v: &Value) -> Outcome<Bed> {
     };
     let strips = v["strips"].as_array().into_iter().flatten().map(strip).collect::<Outcome<Vec<_>>>()?;
     let roof = if v["roof"].is_null() { 0.0 } else { number(v, "roof")?.clamp(ROOF[0], ROOF[1]) };
-    Ok(Bed { ground: ground_of(v)?, strips, roof, air: air_of(&v["air"])?, falls: said(v, "falls")? })
+    Ok(Bed { ground: ground_of(v)?, strips, roof, flies: said(v, "flies")?, air: air_of(&v["air"])?, falls: said(v, "falls")? })
 }
 
 fn air_text(a: &Air) -> String {
@@ -848,7 +860,7 @@ mod tests {
         r.points[2].bed.ground = 1 << 2 | 1 << 5;
         let lava = Strip { across: [-0.5, 0.25], along: [0.0, 0.75], ground: 1 << 13, coat: Some(Named { runs: [0.0, -1.5], ..Named::new(15, 7) }), bare: false };
         let air = Air { fog: Some([1, 2, 255]), far: 1500.0, light: [9, 8, 7], shade: [0; 3], echo: true };
-        r.points[4].bed = Bed { ground: 0, strips: vec![lava.clone(), Strip { coat: None, bare: true, ..lava }], roof: 90.0, air: Some(air.clone()), falls: true };
+        r.points[4].bed = Bed { ground: 0, strips: vec![lava.clone(), Strip { coat: None, bare: true, ..lava }], roof: 90.0, flies: true, air: Some(air.clone()), falls: true };
         r.air = Some(Air { fog: None, echo: false, ..air });
         r.coats[3].runs = [0.5, 0.0];
         r.points[3].at = [0.1, -1.0e-7, 12345.678];

@@ -1518,12 +1518,18 @@ mod tests {
         let now = bed(&desk);
         assert!(now.roof > 0.0 && now.air.as_ref().is_some_and(|a| a.echo) && now.ground >> 11 & 1 == 1, "{now:?}");
         assert!(desk.app.own.as_ref().unwrap().baked.problems.is_empty(), "{:?}", desk.app.own.as_ref().unwrap().baked.problems);
+        // (Alone it is too short to fly in, and that is said.)
+        desk.press("round, to fly in");
+        assert!(bed(&desk).flies && desk.app.own.as_ref().unwrap().baked.problems.iter().any(|p| p.text.contains("without weight")));
+        desk.press("round, to fly in");
+        assert_eq!(bed(&desk), now);
+        desk.press("round, to fly in");
         desk.press("A tunnel");
         assert_eq!(bed(&desk), before);
         desk.press("Delete the strip");
         assert_eq!(bed(&desk), plain);
-        // (Lava, tunnel, no tunnel, no strip: four steps after the strip came.)
-        (0..4).for_each(|_| desk.key(Key::Z, Modifiers::COMMAND));
+        // (Lava, tunnel, round, not round, round, no tunnel, no strip: seven steps after the strip came.)
+        (0..7).for_each(|_| desk.key(Key::Z, Modifiers::COMMAND));
         assert_eq!(bed(&desk), Bed { strips: vec![strip], ..plain.clone() });
         desk.key(Key::Z, Modifiers::COMMAND);
         assert_eq!(bed(&desk), plain);

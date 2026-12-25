@@ -310,6 +310,107 @@ fn a_track_with_strips_and_tunnels() {
     });
 }
 
+/// Bit 25 of a pod's `+0x60`: it flies without weight.
+const FLIES: u32 = 1 << 25;
+
+/// Every pod flies in a tube, is down at its bottom, and drives behind it.
+fn through_a_tube(name: &str, shape: impl Fn(&mut Recipe), deep: f32) {
+    let (mut flew, mut low, mut landed) = ([false; 12], [f32::MAX; 12], [false; 12]);
+    round_and_seen(name, shape, |pods| {
+        for (k, (bits, at, _)) in pods.iter().enumerate() {
+            let flies = bits & FLIES != 0;
+            landed[k] |= flew[k] && !flies && bits & 0x5000 == 0;
+            flew[k] |= flies;
+            low[k] = low[k].min(at[2]);
+        }
+    });
+    println!("{flew:?} {landed:?} {low:.0?}");
+    if low != [f32::MAX; 12] {
+        assert!(flew.iter().chain(&landed).all(|&f| f) && low.iter().all(|&z| z < deep), "flew {flew:?}, landed {landed:?}, down to {low:?}");
+    }
+}
+
+fn flying(r: &mut Recipe, points: std::ops::RangeInclusive<usize>) {
+    points.for_each(|k| (r.points[k].bed.roof, r.points[k].bed.flies) = (110.0, true));
+}
+
+#[test]
+fn a_tube_that_dives() {
+    through_a_tube("own-tube", |r| {
+        [(5, 80.0), (6, -800.0), (7, -850.0), (8, 0.0), (9, 0.0), (10, 0.0)].iter().for_each(|&(k, z)| r.points[k].at[2] = z);
+        flying(r, 4..=8);
+    }, -700.0);
+}
+
+#[test]
+fn a_tube_straight_down() {
+    through_a_tube("own-tube-down", |r| {
+        r.insert(6).unwrap();
+        (r.points[6].at, r.points[7].at) = ([2240.0, 1880.0, -300.0], [2240.0, 1880.0, -900.0]);
+        [(5, 80.0), (8, -1300.0), (9, 0.0), (10, 0.0), (11, 0.0)].iter().for_each(|&(k, z)| r.points[k].at[2] = z);
+        r.points[8].at[1] = 1000.0;
+        flying(r, 4..=9);
+    }, -1150.0);
+}
+
+/// The player's pod in a straight tube: it flies there, the stick brings it higher and lower, and it drives on the road again behind
+/// it. (Landing with the stick pulled it would glide on and on over a level floor: there is a sill.)
+fn the_player_flies(name: &str, stick: i8) {
+    let shape = |r: &mut Recipe| {
+        let way = [(0.0, 700.0), (0.0, 1480.0), (0.0, 2300.0), (0.0, 3100.0), (0.0, 3900.0), (0.0, 4700.0), (700.0, 5300.0), (1700.0, 5000.0), (2300.0, 3800.0), (2300.0, 2200.0), (2200.0, 600.0)];
+        for (p, at) in r.points[1..].iter_mut().zip(way) {
+            (p.at, p.width, p.lean) = ([at.0, at.1, 0.0], 220.0, 0.0);
+        }
+        flying(r, 1..=3);
+    };
+    let Some((custom, _)) = own_track(name, 0, shape) else { return };
+    let machine: Arc<Machine> = racer::machine(assets::folder::cartridge(&root().join("assets"), Some(&custom)).unwrap().into(), None);
+    racer::race::to_the_line(&machine, 0).unwrap();
+    racer::draw(&machine, None);
+    /// Bit 26: it glides, from where its weight is back until it is down.
+    const GLIDES: u32 = 1 << 26;
+    let mut seen: Vec<(u32, V3, V3)> = vec![];
+    for _ in 0..200 {
+        machine.look(|r, d| {
+            let m = r.mem();
+            let first = m.read_u32(0x800A_1FF0);
+            let pod = (0..12).map(|k| first + 0x1EE8 * k).find(|&p| m.read_u32(p + 0x60) & 0x20 != 0).expect("the player's pod");
+            let three = |at: u32| [0, 4, 8].map(|i| m.read_f32(pod + at + i));
+            let bits = m.read_u32(pod + 0x60);
+            seen.push((bits, three(0x50), three(0x40)));
+            d.pif.pads[0] = Some(Pad { buttons: 0x8000, across: 0, up: if bits & FLIES != 0 { stick } else { 0 } });
+        });
+        machine.run(6).unwrap();
+    }
+    let first = seen.iter().position(|s| s.0 & FLIES != 0).expect("it flies");
+    let last = seen.iter().rposition(|s| s.0 & FLIES != 0).unwrap();
+    assert!(seen[first..last].iter().all(|s| s.0 & FLIES != 0), "it lands in between");
+    assert!((650.0..900.0).contains(&seen[first].1[1]) && (2400.0..2560.0).contains(&seen[last].1[1]), "it flies from {:?} to {:?}", seen[first].1, seen[last].1);
+    let high = seen[(first + last) / 2].1[2];
+    assert!(match stick { 0 => (0.0..16.0).contains(&high), 1.. => high < -8.0, _ => high > 25.0 }, "{high} high with the stick at {stick}");
+    let glides = seen.iter().rposition(|s| s.0 & GLIDES != 0).unwrap_or(last);
+    println!("{high} high, flies up to {:.0?}, glides up to {:.0?}", seen[last].1, seen[glides].1);
+    // (The tube ends at 3100.)
+    assert!(seen[glides].1[1] < 3200.0, "it still glides at {:?}", seen[glides].1);
+    let after: Vec<_> = seen.iter().filter(|s| (3500.0..4600.0).contains(&s.1[1])).collect();
+    assert!(after.len() > 5 && after.iter().all(|s| (0.0..14.0).contains(&s.1[2]) && s.2[2] > 0.97), "it isn't on the road: {after:?}");
+}
+
+#[test]
+fn the_player_flies_ahead() {
+    the_player_flies("player-tube", 0);
+}
+
+#[test]
+fn the_player_flies_low() {
+    the_player_flies("player-tube-low", 80);
+}
+
+#[test]
+fn the_player_flies_high() {
+    the_player_flies("player-tube-high", -80);
+}
+
 /// The player's pod drives over a patch of lava on a track of one's own: it notices it there and nowhere else.
 #[test]
 fn a_patch_of_lava() {
@@ -405,6 +506,11 @@ fn a_long_track() {
 }
 
 fn goes_round(name: &str, change: impl FnOnce(&mut Recipe)) {
+    round_and_seen(name, change, |_| {});
+}
+
+/// The same; `see` gets what the twelve pods are doing in each picture: the bits `+0x60`, where each is, and its own up.
+fn round_and_seen(name: &str, change: impl FnOnce(&mut Recipe), mut see: impl FnMut(&[(u32, V3, V3); 12])) {
     let assets = root().join("assets");
     if !assets::folder::is_there(&assets).unwrap_or(false) {
         eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
@@ -462,6 +568,12 @@ fn goes_round(name: &str, change: impl FnOnce(&mut Recipe)) {
             let seats = m.read_u32(0x8011_B1B8);
             // (The point each pod is on its way to.)
             (0..12).for_each(|k| passed[m.read_u32(m.read_u32(seats + 0x88 * k + 0x84) + 0xBC) as usize] = true);
+            let first = m.read_u32(0x800A_1FF0);
+            see(&std::array::from_fn(|k| {
+                let p = first + 0x1EE8 * k as u32;
+                let three = |at: u32| [0, 4, 8].map(|i| m.read_f32(p + at + i));
+                (m.read_u32(p + 0x60), three(0x50), three(0x40))
+            }));
         });
         most = most.max(machine.look(|r, _| (r.mem().read_u32(0x8012_17B0) - r.mem().read_u32(0x8012_17B4)) / 8));
     }

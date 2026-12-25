@@ -780,7 +780,7 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 | Forks and short cuts | 22 tracks, 1 to 12 each; none in 0, 9, 19 | yes; not at the start, and a side road has none of its own |
 | Scenery: rocks, buildings, stands, arches | all | yes: any thing of the 25 tracks, parts of the landscape too, and models from Blender |
 | Tunnels and roofs | not counted | yes: a stretch from wall to wall, with light, fog and echo of its own |
-| No weight (ZOn, ZOff) | 19, 20, 21 | no: needs a tube to fly in, and what the path does there |
+| No weight (ZOn, ZOff) | 19, 20, 21 | yes, in a tube (below, "Without weight") |
 | Snow or rain not falling in a place (NSnw), mirrors (Mirr), Side | 7, 9, 5 tracks | yes (below, "Mirrors") |
 | Light and fog of a place's own, echo | all; echo 16 | yes, for the whole track and by stretch |
 | Zones: parts of a track that are only there from some places | all | not needed: all of a new track is always there, and it can be as long as the longest original |
@@ -810,7 +810,12 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 
 **Ground one sees through** has a material drawn with `0x1049D8` (all of it a little: water, ice; it writes no depth, so it must be drawn after what lies behind it) or `0x104978`/`79` (holes: grates, snow in patches).
 
-**What is left:** no weight; the kinds 101, 103 and 304 of triggers.
+**Without weight.** A pod whose ground (straight below it by its own up, `[pod + 0xEC]`) has the kind ZOn gets bit 25 of `+0x60`, and flies until some has ZOff: so a tube has ZOn on all of its faces, and ZOff on all of them where it ends.
+- In flight `func_8006AF48` steers everyone's pod along the race's path in all three directions, the player's too: the stick only shifts it (pitch `[+0x220]`, about 22 to 30 up or down). So a tube can go straight down (track 19 has 1500 of that) and nobody needs to be good at it. The path of the originals is about 60 over a tube's floor.
+- ZOff sets bit 26: the pod glides on, steered as before, until it is lower than 12 over the ground (`func_8006C0D4`). The pitch is held as it is meanwhile. QUIRK: whoever lands with the stick pulled glides on and on, steering itself: 15 s on track 19, up to the first bump that is high enough.
+- A new track's tube is round, about the path, as wide as the road; its ends go over into a tunnel's shape. ZOff begins 680 before its end; the floor has a sill of 24 there, so that a glider comes down. The path is under that sill, so it and a second floor below it, only solid, have NRSp: `func_80070BBC` would else put a wrecked pod on the land under the tube. The road behind it has ZOff as well (it does nothing to a pod that drives), for one put back beyond the end.
+
+**What is left:** the kinds 101, 103 and 304 of triggers.
 
 ## Upstream projects (checked 2026-09-28)
 
@@ -1373,8 +1378,8 @@ The builds filled drive D: that day (`target/debug` 224 GB, 190 of them in one e
 - **New tracks from a path** (Facts: "A track of one's own" under "The track editor"): points, width, lean, walls, ground, textures, hills, limits; the first loop is raced a full lap by all twelve, and in all 25 places.
 - **The catalogue** of what the 25 tracks contain (Facts: "What the tracks contain"), the yardstick for the user's aim: a new track can have any feature of an original.
 - **Side roads, scenery of the originals, models from Blender** (Facts: under "The track editor").
-- **Then down the list** of "What the tracks contain": ground in strips and patches, tunnels, light and fog by stretch, running textures; tracks as long as the longest originals; scenery that bursts, things that fall; things that move, as in the originals or in a way of one's own; things that topple, begin to move or blow up, from a lap on; doors and traps; the planets' own things; lights; water, ice and grates one sees through.
-- **Tests**: `editor` 75 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
+- **Then down the list** of "What the tracks contain": ground in strips and patches, tunnels, light and fog by stretch, running textures; tracks as long as the longest originals; scenery that bursts, things that fall; things that move, as in the originals or in a way of one's own; things that topple, begin to move or blow up, from a lap on; doors and traps; the planets' own things; lights; water, ice and grates one sees through; tubes to fly in without weight.
+- **Tests**: `editor` 93 (the window with made-up mouse and keys among them; races on changed tracks: a pod runs into a copied pillar and comes no nearer than 5 to its front, lava under it is noticed, three tracks with all sorts of changes race on for 25 s), `racer` 7, `assets` 24; all pass. The ported code wasn't touched, so the rest wasn't run.
 
 **Surprises**
 - Seen and solid pieces are apart, even for one and the same rock: the editor has a button that chooses both.

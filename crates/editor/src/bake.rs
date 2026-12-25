@@ -127,6 +127,26 @@ const ARCH: usize = 6;
 
 /// The road's faces side by side.
 const PARTS: usize = 4;
+/// The faces round a tube: the road's, a wall, the arch's, the other wall.
+const RING: usize = PARTS + ARCH + 2;
+/// Over so much of its way a tube turns from a tunnel into a round one, and before its end back, so that it ends on a level floor.
+const ROUNDS: f32 = 250.0;
+const LEVELS: f32 = 350.0;
+const FLOOR: f32 = 330.0;
+/// The floor goes up to a low sill and gently down again behind it. A pod that lands with the stick pulled goes on gliding about 25 over the path until
+/// it comes lower than 12 over the ground (`func_8006C0D4`): on a level road for a whole lap, steering itself. (On Vengeance it was 15
+/// seconds until a bump.)
+const SILL: f32 = 24.0;
+const DOWN: f32 = 250.0;
+/// "A pod isn't put back here": the race's path is below the sill there.
+const NOT_BACK: u32 = 1 << 16;
+/// Pods have their weight again over the last of it.
+const LANDS: f32 = LEVELS + FLOOR;
+/// The shortest one.
+const SHORTEST: f32 = 1400.0;
+/// Flying without weight begins, and ends (`func_80066A80`).
+const FLY: u32 = 1 << 0;
+const LAND: u32 = 1 << 1;
 /// A side road lies this much below the other where they are in one another.
 const SINK: f32 = 1.5;
 /// Two roads no farther apart in height meet; farther, one goes over the other.
@@ -163,6 +183,12 @@ pub(crate) struct Row {
     pub joined: bool,
     /// It goes over another stretch: no bank there.
     pub bridge: bool,
+    /// In a tube: the places round it, from the road's left edge to its right, up that wall, over the arch and to the top of the left wall.
+    pub ring: Option<[V3; RING]>,
+    /// From here to the next: flying without weight begins or ends, or neither; and [`NOT_BACK`].
+    pub flight: u32,
+    /// The road as it is without a tube's sill.
+    pub under: [V3; PARTS + 1],
 }
 
 impl Row {
@@ -177,13 +203,15 @@ impl Row {
         let up = cross(level, ahead);
         let right = sub(times(level, lean.cos()), times(up, lean.sin()));
         let (at, half) = (at(t), between(a.width, b.width) / 2.0);
+        let road = std::array::from_fn(|k| add(at, times(right, (k as f32 / PARTS as f32 * 2.0 - 1.0) * half)));
         Row {
             at,
             out: level,
             ahead,
             half,
             walls: std::array::from_fn(|s| between(a.walls[s], b.walls[s]).max(0.0)),
-            road: std::array::from_fn(|k| add(at, times(right, (k as f32 / PARTS as f32 * 2.0 - 1.0) * half))),
+            road,
+            under: road,
             inside: [false; PARTS + 1],
             open: [false; 2],
             foot: [FOOT; 2],
@@ -194,6 +222,8 @@ impl Row {
             t,
             joined: false,
             bridge: false,
+            ring: None,
+            flight: 0,
         }
     }
 
@@ -209,6 +239,9 @@ impl Row {
 
     /// The arch of a tunnel that is so high over the middle, from the top of the left wall to that of the right; and so far over it.
     fn arch(&self, roof: f32, over: f32) -> [V3; ARCH + 1] {
+        if let Some(ring) = &self.ring {
+            return std::array::from_fn(|k| ring[RING - 1 - k]);
+        }
         let tops = [self.top(0), self.top(1)];
         let up = (self.road[PARTS / 2][2] + roof - (tops[0][2] + tops[1][2]) / 2.0).max(12.0);
         std::array::from_fn(|k| {
@@ -225,6 +258,9 @@ impl Row {
     }
 
     fn top(&self, s: usize) -> V3 {
+        if let Some(ring) = &self.ring {
+            return ring[[RING - 1, PARTS + 1][s]];
+        }
         let h = self.walls[s];
         add(add(self.edge(s), times(self.out, Row::side(s) * h * WALL_OUT)), [0.0, 0.0, h])
     }
@@ -235,7 +271,25 @@ impl Row {
     }
 
     fn lowest(&self) -> f32 {
+        if let Some(ring) = &self.ring {
+            return ring.iter().fold(f32::MAX, |l, p| l.min(p[2])) - SHELL;
+        }
         self.edge(0)[2].min(self.edge(1)[2])
+    }
+
+    /// The places round it, as of a tube, with a tunnel's shape.
+    fn round(&self, roof: f32) -> [V3; RING] {
+        self.ring.unwrap_or_else(|| {
+            let arch = self.arch(roof, 0.0);
+            std::array::from_fn(|k| if k <= PARTS { self.road[k] } else { arch[RING - 1 - k] })
+        })
+    }
+
+    /// A tube's outside, all round it.
+    fn shell(&self, roof: f32) -> [V3; RING] {
+        let ring = self.round(roof);
+        let middle = times(ring.iter().fold([0.0; 3], |a, &p| add(a, p)), 1.0 / RING as f32);
+        ring.map(|p| add(p, times(unit(sub(p, middle)), SHELL)))
     }
 }
 
@@ -479,6 +533,89 @@ impl Roads {
         }
     }
 
+    /// The tubes one flies in without weight. What can't be one is said, and taken out of the recipe; what is one has no strips, and
+    /// the road behind it gives a pod its weight back too, that was wrecked in there and goes on behind it.
+    fn tubes(&mut self, r: &mut Recipe, problems: &mut Vec<Problem>) {
+        let ways = r.ways();
+        for (w, way) in ways.iter().enumerate() {
+            let mut from = 0;
+            while from < way.len() {
+                let last = (from..way.len()).take_while(|&p| r.bed(&way[p]).flies).last();
+                let Some(last) = last else {
+                    from += 1;
+                    continue;
+                };
+                let parts = from..last + 1;
+                from = last + 1;
+                let rows: Vec<usize> = self.ways[w].clone().filter(|&i| parts.contains(&self.rows[i].part) && self.rows[i].t < 1.0).collect();
+                // (With the first row behind it, which is still the road's.)
+                let all: Vec<usize> = rows.iter().copied().chain(self.next(*rows.last().unwrap())).collect();
+                let far = |k: usize| all[..=k].windows(2).map(|i| length(sub(self.rows[i[1]].at, self.rows[i[0]].at))).sum::<f32>();
+                let far: Vec<f32> = (0..all.len()).map(far).collect();
+                let long = far[all.len() - 1];
+                let wrong = if w == 0 && (parts.start == 0 || parts.end == way.len()) {
+                    Some("Pods can't fly without weight on the stretches before and after the start.".into())
+                } else if all.iter().any(|&i| self.rows[i].open.contains(&true) || self.rows[i].joined) {
+                    Some("Where a side road leaves or comes back pods can't fly without weight.".into())
+                } else if long < SHORTEST {
+                    Some(format!("It is only {long:.0} long: to fly without weight and land again takes {SHORTEST:.0}."))
+                } else {
+                    None
+                };
+                if let Some(text) = wrong {
+                    problems.push(Problem { at: Some(way[parts.start].of), thing: None, text, stops: false });
+                    parts.for_each(|p| r.bed_mut(&way[p]).flies = false);
+                    continue;
+                }
+
+                // Which way is up all along it: turned as little as can be from one row to the next, and what is wrong at the end then
+                // is spread over the round part.
+                let up_at = |row: &Row| unit(cross(unit(cross(row.ahead, [0.0, 0.0, 1.0])), row.ahead));
+                let mut ups = vec![up_at(&self.rows[all[0]])];
+                for &i in &all[1..] {
+                    let (ahead, was) = (self.rows[i].ahead, *ups.last().unwrap());
+                    ups.push(unit(sub(was, times(ahead, dot(was, ahead)))));
+                }
+                let end = &self.rows[*all.last().unwrap()];
+                let (is, wants) = (*ups.last().unwrap(), up_at(end));
+                let turn = dot(cross(is, wants), end.ahead).atan2(dot(is, wants));
+                let next = ways[w].get(parts.end).or(ways[w].first().filter(|_| w == 0));
+                let after = next.map_or(0.0, |s| r.bed(s).roof);
+                let mut rings = vec![];
+                for (k, &i) in rows.iter().enumerate() {
+                    let row = &self.rows[i];
+                    let (here, then) = (r.bed(&way[row.part]).roof, if row.part + 1 < parts.end { r.bed(&way[row.part + 1]).roof } else { after });
+                    let as_tunnel = row.round(roof_between(here, then, row.t));
+                    let left = long - far[k];
+                    let much = soft(far[k] / ROUNDS) * soft((left - FLOOR) / LEVELS);
+                    let (s, c) = (turn * soft((far[k] - ROUNDS) / (long - ROUNDS - LANDS))).sin_cos();
+                    let up = add(times(ups[k], c), times(cross(row.ahead, ups[k]), s));
+                    let (right, middle) = (cross(row.ahead, up), add(row.at, [0.0, 0.0, ABOVE]));
+                    let ring: [V3; RING] = std::array::from_fn(|j| {
+                        let (s, c) = ((j as f32 - (PARTS / 2) as f32) / RING as f32 * std::f32::consts::TAU).sin_cos();
+                        let on = add(middle, add(times(right, s * row.half), times(up, -c * row.half)));
+                        add(as_tunnel[j], times(sub(on, as_tunnel[j]), much))
+                    });
+                    let sill = SILL * soft((LANDS - left) / LEVELS) * soft(left / DOWN);
+                    rings.push((ring, sill, if left > LANDS { FLY } else { LAND | NOT_BACK }));
+                }
+                for (&i, (mut ring, sill, flight)) in rows.iter().zip(rings) {
+                    let row = &mut self.rows[i];
+                    row.under = std::array::from_fn(|k| ring[k]);
+                    ring[..=PARTS].iter_mut().for_each(|p| p[2] += sill);
+                    row.road = std::array::from_fn(|k| ring[k]);
+                    (row.ring, row.flight) = (Some(ring), flight);
+                }
+                parts.clone().for_each(|p| r.bed_mut(&way[p]).strips.clear());
+                for s in ways.iter().flatten().filter(|s| s.from == way[parts.end - 1].to) {
+                    let bed = r.bed_mut(s);
+                    bed.ground |= LAND;
+                    bed.strips.iter_mut().for_each(|s| s.ground |= LAND);
+                }
+            }
+        }
+    }
+
     /// Where stretches come over or into one another.
     fn crossings(&mut self, r: &Recipe, problems: &mut Vec<Problem>) {
         let ways = r.ways();
@@ -509,7 +646,11 @@ impl Roads {
                     over[k] = true;
                 }
                 // (Over a tunnel: over its outside.)
-                let need = if roof(low) > 0.0 { roof(low) + SHELL + 24.0 } else { 90.0 };
+                let need = match &low.ring {
+                    Some(ring) => ring.iter().fold(f32::MIN, |h, p| h.max(p[2])) - low.at[2] + SHELL + 24.0,
+                    None if roof(low) > 0.0 => roof(low) + SHELL + 24.0,
+                    None => 90.0,
+                };
                 if up < need && !said.contains(&high.stretch) {
                     said.push(high.stretch);
                     let text = if up > BELOW { format!("It goes over another stretch, but only {up:.0} above it: it has to be {need:.0}.") } else { "It runs into another stretch.".into() };
@@ -520,7 +661,9 @@ impl Roads {
         for way in self.ways.clone() {
             for i in way.clone() {
                 let before = if i > way.start { i - 1 } else if self.rows[i].way == 0 { way.end - 1 } else { i };
-                self.rows[i].bridge = over[i] || over[before] || self.next(i).is_some_and(|n| over[n]);
+                // (A tube has no banks either: it is a pipe.)
+                let free = |i: usize| over[i] || self.rows[i].ring.is_some();
+                self.rows[i].bridge = free(i) || free(before) || self.next(i).is_some_and(free);
             }
         }
         for w in 1..self.ways.len() {
@@ -530,6 +673,11 @@ impl Roads {
             }
         }
     }
+}
+
+/// How high a tunnel is between two points, if the next stretch has one too it goes over into the height of that.
+fn roof_between(here: f32, next: f32, t: f32) -> f32 {
+    if next > 0.0 { here + (next - here) * soft(t) } else { here }
 }
 
 /// The land: heights at the corners of square fields.
@@ -716,6 +864,14 @@ impl Work {
         let id = self.mesh(faces, cloth, PLAIN)?;
         let Item::Mesh(m) = self.track.item_mut(id) else { unreachable!() };
         (m.points, m.groups) = (None, 0);
+        Some(id)
+    }
+
+    /// The same, but only solid.
+    fn felt(&mut self, faces: &Faces4, cloth: &Cloth, ground: [u32; 15]) -> Option<Id> {
+        let id = self.mesh(faces, cloth, ground)?;
+        let Item::Mesh(m) = self.track.item_mut(id) else { unreachable!() };
+        m.seen = None;
         Some(id)
     }
 
@@ -1043,6 +1199,9 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     let mut problems = vec![];
     r.check()?;
     let mut roads = Roads::new(r, &path);
+    let mut fitting = r.clone();
+    roads.tubes(&mut fitting, &mut problems);
+    let r = &fitting;
     roads.crossings(r, &mut problems);
     let (rows, round) = (&roads.rows, roads.round);
     let land = Land::new(rows, r.hills.clamp(0.0, 2000.0));
@@ -1125,7 +1284,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
         let (k, way) = (rows[from].stretch, rows[from].way);
         let end = roads.ways[way].end;
         let mut to = from + 1;
-        while to < end && rows[to].part == rows[from].part && rows[to].far - rows[from].far < longest {
+        while to < end && rows[to].part == rows[from].part && rows[to].flight == rows[from].flight && rows[to].far - rows[from].far < longest {
             to += 1;
         }
         // (Nothing begins at a side road's last row.)
@@ -1206,10 +1365,18 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                 }
             }
         }
+        // (So a pod put back by the path, which is below the sill, finds this ground there, and that it can't be here.)
+        let mut under = Faces4::default();
+        for i in (from..last).filter(|&i| rows[i].flight & NOT_BACK != 0) {
+            let (a, b) = (&rows[i], &rows[roads.next(i).unwrap()]);
+            let c = |at: V3| corner(Role::Road as usize, i, (at, 1.0, 0.0));
+            under.0.extend((0..PARTS).map(|k| [c(a.under[k]), c(a.under[k + 1]), c(b.under[k + 1]), c(b.under[k])]));
+        }
         // (Not from the picture's very edge: some have dots of another colour there.)
         let in_from = 2.0 * cloths[Role::Wall as usize].dot;
         let walls = part(Role::Wall, &|row| vec![span(row, row.top(0), row.edge(0), in_from, [1.1, 0.8]), span(row, row.edge(1), row.top(1), in_from, [0.8, 1.1])]);
-        let banks = part(Role::Bank, &|row| {
+        let tube = rows[from].flight != 0;
+        let banks = if tube { Faces4::default() } else { part(Role::Bank, &|row| {
             let foot = |s: usize| {
                 let top = row.top(s);
                 if row.bridge {
@@ -1223,12 +1390,12 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             // (Under a bridge there is a face too; elsewhere it is nothing.)
             let below = if row.bridge { (right, left) } else { (right, right) };
             vec![span(row, left, row.top(0), 0.0, [0.85, 1.0]), span(row, row.top(1), right, 0.0, [1.0, 0.85]), span(row, below.0, below.1, 0.0, [0.7, 0.7])]
-        });
+        }) };
         // The tunnel: inside, outside, and the face around each of its mouths.
         let (mut inside, mut outside) = (Faces4::default(), Faces4::default());
         // (It goes over into the height of the next stretch's.)
         let after = ways[way].get(rows[from].part + 1).or(ways[way].first().filter(|_| way == 0)).map_or(0.0, |s| r.bed(s).roof);
-        let roof = |t: f32| if after > 0.0 { here.roof + (after - here.roof) * soft(t) } else { here.roof };
+        let roof = |t: f32| roof_between(here.roof, after, t);
         for i in (from..last).filter(|&i| roofed[i]) {
             let n = roads.next(i).unwrap();
             let end = if n > i && rows[n].part == rows[i].part { rows[n].t } else { 1.0 };
@@ -1246,6 +1413,38 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             let [over_a, over_b] = [0, 1].map(|i| long(i, SHELL));
             let (wall, bank) = (Role::Wall as usize, Role::Bank as usize);
             let shown = |(at, across): (V3, f32), e: usize, light: f32| corner(wall, ends[e].1, (at, light * dim[ends[e].0], across));
+            // A face at a mouth, between the inside and the outside: from there one looks at it.
+            let mut mouth = |e: usize, low: [V3; 2], high: [V3; 2]| {
+                let f = [low[0], low[1], high[1], high[0]].map(|at| Corner { at, dots: [dot(at, rows[i].out) / cloths[bank].dot, at[2] / cloths[bank].dot], light: 0.8 });
+                outside.0.push(if e == 0 { f } else { [f[1], f[0], f[3], f[2]] });
+            };
+            if tube {
+                let ring = ends.map(|(row, _, t)| rows[row].round(roof(t)));
+                let shell = ends.map(|(row, _, t)| rows[row].shell(roof(t)));
+                let begins = [before[i].is_none_or(|b| rows[b].flight == 0), rows[n].flight == 0];
+                for k in 0..RING {
+                    let j = (k + 1) % RING;
+                    for e in 0..2 {
+                        // (Its floor lies on the road's there.)
+                        if begins[e] && k >= PARTS {
+                            mouth(e, [ring[e][j], ring[e][k]], [shell[e][j], shell[e][k]]);
+                        }
+                    }
+                }
+                let mut across = 0.0;
+                for k in 0..RING {
+                    let j = (k + 1) % RING;
+                    let wide = length(sub(shell[0][j], shell[0][k]));
+                    let l = light(unit(cross(sub(shell[0][k], shell[0][j]), rows[i].ahead)));
+                    let c = |e: usize, k: usize, across: f32| corner(bank, ends[e].1, (shell[e][k], l, across));
+                    outside.0.push([c(0, j, across + wide), c(0, k, across), c(1, k, across), c(1, j, across + wide)]);
+                    across += wide;
+                }
+                for k in 0..ARCH {
+                    inside.0.push([shown(a[k + 1], 0, 0.85), shown(a[k], 0, 0.85), shown(b[k], 1, 0.85), shown(b[k + 1], 1, 0.85)]);
+                }
+                continue;
+            }
             for k in 0..ARCH {
                 inside.0.push([shown(a[k + 1], 0, 0.85), shown(a[k], 0, 0.85), shown(b[k], 1, 0.85), shown(b[k + 1], 1, 0.85)]);
                 let l = light(unit(cross(sub(over_a[k + 1].0, over_a[k].0), rows[i].ahead)));
@@ -1269,12 +1468,15 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             let strip = s.checked_sub(1);
             let cloth = &cloths[of_strip(strip)];
             let to = if see_through(&cloth.coat.look) { &mut clear } else { &mut made };
-            to.extend(w.mesh(faces, cloth, ground(strip.map_or(here.ground, |s| here.strips[s].ground))));
+            to.extend(w.mesh(faces, cloth, ground(strip.map_or(here.ground, |s| here.strips[s].ground) | rows[from].flight)));
         }
         paved.extend(made.iter().chain(&clear).copied());
         made.extend(w.seen(&below, &cloths[Role::Road as usize]));
+        made.extend(w.felt(&under, &cloths[Role::Road as usize], ground(here.ground | rows[from].flight)));
         for (faces, role) in [(walls, Role::Wall), (banks, Role::Bank), (inside, Role::Wall), (outside, Role::Bank)] {
-            made.extend(w.mesh(&faces, &cloths[role as usize], PLAIN));
+            // (All round a tube is what a pod can have below it.)
+            let kinds = if tube && role == Role::Wall { ground(here.ground | rows[from].flight) } else { PLAIN };
+            made.extend(w.mesh(&faces, &cloths[role as usize], kinds));
         }
         stretch.extend(made.iter().chain(&clear).map(|&m| (m, k)));
         w.group(&made);
@@ -1521,7 +1723,7 @@ fn in_the_way(track: &Track, pieces: &[(Id, Pose)], by: V3, roads: &Roads) -> bo
     (0..roads.rows.len()).any(|i| {
         let Some(next) = roads.next(i) else { return false };
         [5.0, 12.0, 20.0].iter().any(|&up| {
-            let [a, b] = [&roads.rows[i], &roads.rows[next]].map(|r| add(r.road[PARTS / 2], [0.0, 0.0, up]));
+            let [a, b] = [&roads.rows[i], &roads.rows[next]].map(|r| add(if r.ring.is_some() { r.at } else { r.road[PARTS / 2] }, [0.0, 0.0, up]));
             (0..3).all(|k| a[k].min(b[k]) <= high[k] && a[k].max(b[k]) >= low[k]) && faces.iter().any(|f| through(a, b, f))
         })
     })
@@ -1618,17 +1820,25 @@ fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, air: &Air) {
             let (a, b) = (&rows[i], &rows[roads.next(i).unwrap_or(i)]);
             let way = sub(b.at, a.at);
             // (Between two rows close together, whole numbers and heights would count too much.)
-            length(way) > 10.0 && (0..2).any(|s| !a.open[s] && dot(sub(b.top(s), a.top(s)), way) < 0.12 * dot(way, way))
+            let on = |a: V3, b: V3| dot(sub(b, a), way) < 0.12 * dot(way, way);
+            if let (Some(a), Some(b)) = (&a.ring, &b.ring) {
+                return length(way) > 10.0 && a.iter().zip(b).any(|(&a, &b)| on(a, b));
+            }
+            length(way) > 10.0 && (0..2).any(|s| !a.open[s] && on(a.top(s), b.top(s)))
         });
         if tight {
             say(Some(k), false, "The bend is too tight for a road this wide.".into());
         }
-        let steep = here.iter().map(|&i| rows[i].ahead[2].abs() / rows[i].ahead[0].hypot(rows[i].ahead[1]).max(0.01)).fold(0.0, f32::max);
+        // (One flies up and down a tube, but its ends are for driving.)
+        let level = |i: usize| rows[i].flight == 0 || i.checked_sub(1).is_none_or(|b| rows[b].flight == 0) || rows[i].flight & LAND != 0;
+        let steep = here.iter().filter(|&&i| level(i)).map(|&i| rows[i].ahead[2].abs() / rows[i].ahead[0].hypot(rows[i].ahead[1]).max(0.01)).fold(0.0, f32::max);
         if steep > 0.4 {
             say(Some(k), false, format!("It is very steep ({:.0} %): pods lose the ground or stand still.", steep * 100.0));
         }
         let p = r.point(k).unwrap();
-        if p.width < 70.0 {
+        if here.iter().any(|&i| rows[i].flight != 0) && p.width < 140.0 {
+            say(Some(k), false, "The tube is narrow for flying: make it 140 wide or more.".into());
+        } else if p.width < 70.0 {
             say(Some(k), false, "The road is very narrow here: a pod is about 40 wide.".into());
         }
         let to = ways.iter().flatten().find(|s| s.from == k).unwrap().to;

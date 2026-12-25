@@ -194,13 +194,22 @@ impl App {
             if on && bed.roof > 0.0 && ui.add(DragValue::new(&mut bed.roof).speed(0.5).max_decimals(0).range(ROOF[0]..=ROOF[1]).suffix(" high")).changed() {
                 *name = "tunnel";
             }
+            let mut flies = bed.flies;
+            if on && ui.checkbox(&mut flies, "round, to fly in").on_hover_text("Pods fly in it without weight, along the path: it can go steeply up or down, even straight. Put the points of the way in it as high or low as you like, and level again at its end. It needs 1400 of way at least; stretches one after the other make one tube, as wide as the road.").changed() {
+                bed.flies = flies;
+                *name = "tube to fly in";
+            }
         });
+        if bed.flies != first.flies {
+            of.iter().for_each(|o| if let Some(b) = o.bed_mut(now) { b.flies = bed.flies });
+        }
         if (bed.roof > 0.0) != (first.roof > 0.0) {
             const NO_SNOW: u32 = 1 << 11;
             let inside = tunnel(&outside);
             for o in of {
                 let Some(b) = o.bed_mut(now) else { continue };
                 b.roof = bed.roof;
+                b.flies &= bed.roof > 0.0;
                 if bed.roof > 0.0 {
                     b.air.get_or_insert_with(|| inside.clone());
                     b.ground |= NO_SNOW;

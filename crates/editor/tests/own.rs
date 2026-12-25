@@ -432,8 +432,9 @@ fn no_gaps(b: &Baked) {
 fn gaps(b: &Baked) -> Vec<[[i16; 3]; 2]> {
     let mut edges: std::collections::HashMap<[[i16; 3]; 2], i32> = Default::default();
     for &m in b.stretch.keys() {
-        // (The road under water is only seen.)
-        let Some(points) = &b.track.mesh(m).unwrap().points else { continue };
+        // (The road under water is only seen, that under a tube's sill only solid.)
+        let mesh = b.track.mesh(m).unwrap();
+        let (Some(points), Some(_)) = (&mesh.points, &mesh.seen) else { continue };
         for t in points.chunks(3) {
             for k in 0..3 {
                 let (from, to) = (t[k], t[(k + 1) % 3]);
@@ -646,6 +647,141 @@ fn a_tunnel() {
     let b = bake(&r, &game, &mut shelf).unwrap();
     assert!(b.problems.iter().any(|p| p.text.contains("tunnel") && !p.stops), "{:?}", b.problems);
     road_lies_under(&r, &b, &scene(&game, &b));
+}
+
+/// What a line from `p` along `way` meets: how far away, how much the face looks back along it (-1: straight back, 1: away), and its piece.
+fn along_line(s: &Scene, p: V3, way: V3) -> Vec<(f32, f32, u32)> {
+    let meets = |t: &editor::scene::Triangle| {
+        let [a, b, c] = t.places;
+        let n = unit(cross(sub(b, a), sub(c, a)));
+        let far = dot(sub(a, p), n) / dot(way, n);
+        let at = add(p, way.map(|w| w * far));
+        let within = |a: V3, b: V3| dot(cross(sub(b, a), sub(at, a)), n) >= -0.01;
+        (far > 0.0 && far.is_finite() && within(a, b) && within(b, c) && within(c, a)).then_some((far, dot(way, n), t.piece))
+    };
+    let mut all: Vec<_> = s.solid.iter().filter_map(meets).collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    all
+}
+
+/// A tube to fly in: closed all round, seen from inside and from outside, with nothing in it, its floor level again before its end;
+/// flying without weight begins with it and ends before its end, and on the road behind it.
+fn tube(name: &str, first: usize, last: usize, shape: &dyn Fn(&mut Recipe)) {
+    let Some(game) = game(name) else { return };
+    let mut shelf = Shelf::default();
+    let mut r = round(&game, &mut shelf, 19);
+    shape(&mut r);
+    (first..=last).for_each(|k| (r.points[k].bed.roof, r.points[k].bed.flies) = (110.0, true));
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    assert!(b.problems.is_empty(), "{:?}", b.problems);
+    let s = scene(&game, &b);
+    let kinds = |piece: u32| b.track.mesh(s.pieces[piece as usize].mesh).and_then(|m| b.track.surface(m.surface?)).map_or(0, |s| s.kinds());
+    let of_road = |piece: u32| b.stretch.contains_key(&s.pieces[piece as usize].mesh);
+    // All places of the path in it, and how far from its beginning each is.
+    let mut places: Vec<V3> = (first..=last).flat_map(|k| (0..60).map(move |i| (k, i as f32 / 60.0))).map(|(k, t)| along(&b.path, k, k + 1, t)).collect();
+    places.push(along(&b.path, last, last + 1, 1.0));
+    let mut far = vec![0.0];
+    places.windows(2).for_each(|w| far.push(far.last().unwrap() + length(sub(w[1], w[0]))));
+    let long = *far.last().unwrap();
+    let mut before = [0.0, 0.0, 1.0];
+    for (k, w) in places.windows(2).enumerate() {
+        // (The path goes through under the sill at its end. The pods don't: they go over it.)
+        let sill = far[k] > long - 680.0;
+        let over = if sill { [0.0, 0.0, 26.0] } else { [0.0; 3] };
+        assert!(!wall_between(&s, add(w[0], over), add(w[1], over)), "something across it after {}", far[k]);
+        if through(&s, w[0]).iter().any(|f| f.1[2] > 0.5 && (w[0][2] - 1.0..w[0][2] + 30.0).contains(&f.0)) {
+            assert!(sill, "the path is under the floor after {} of {long}", far[k]);
+            // Whoever looks for ground straight down from the path finds some that says it isn't to start on, never the land.
+            let below = through(&s, w[0]).into_iter().filter(|f| f.1[2] > 0.0 && f.0 < w[0][2]).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            assert!(kinds(below.2) >> 16 & 1 == 1, "{below:?} under the path after {} of {long}", far[k]);
+        }
+        let ahead = unit(sub(w[1], w[0]));
+        // (Any way across will do; the last one's keeps it from turning where it goes straight down.)
+        let up = unit(sub(before, ahead.map(|a| a * dot(before, ahead))));
+        before = up;
+        let half = (0..2).map(|i| r.points[(first + k / 60 + i).min(last + 1)].width / 2.0).fold([f32::MAX, 0.0], |[l, h], w| [l.min(w), h.max(w)]);
+        // (At its very mouths a line across the way, which rises or falls a little there, would go out by them.)
+        if far[k] < 12.0 || far[k] > long - 12.0 {
+            continue;
+        }
+        for i in 0..16 {
+            let (sin, cos) = (i as f32 / 16.0 * std::f32::consts::TAU + 0.05).sin_cos();
+            let way = add(up.map(|u| u * cos), cross(ahead, up).map(|u| u * sin));
+            // (Just beside a row, or the line would run in the mouth's own face.)
+            let all = along_line(&s, add(add(w[0], over), ahead.map(|a| a * 1.5)), way);
+            let inside = all.first().unwrap_or_else(|| panic!("a hole after {} at {i}", far[k]));
+            assert!(inside.1 < 0.0 && of_road(inside.2), "after {} at {i}: {all:?}", far[k]);
+            if (260.0..=long - 680.0).contains(&far[k]) {
+                assert!((half[0] * 0.9..half[1] * 1.05).contains(&inside.0), "not round after {} of {long} at {i}: {} of {half:?}", far[k], inside.0);
+            }
+            // (Under the sill there is a second floor between them.)
+            let outside = all.iter().find(|f| f.1 > 0.0).unwrap_or_else(|| panic!("no outside after {} at {i}", far[k]));
+            assert!(of_road(outside.2) && outside.0 > inside.0 + 3.0, "no outside after {} at {i}: {all:?}", far[k]);
+            // (Its pieces go from row to row, up to 75: where 670 are left the one that is begun goes on.)
+            let on = kinds(inside.2) & 3;
+            assert!(if far[k] < long - 675.0 { on == 1 } else if far[k] > long - 590.0 { on == 2 } else { on == 1 || on == 2 }, "{on} after {} of {long}", far[k]);
+        }
+    }
+    let floor = through(&s, places[places.len() - 2]).iter().filter(|f| f.1[2] > 0.9 && of_road(f.2)).map(|f| places[places.len() - 2][2] - f.0).fold(f32::MAX, |l, h| if h > 0.0 { l.min(h) } else { l });
+    assert!((floor - ABOVE).abs() < 3.0, "the floor is {floor} below at its end");
+    assert_eq!(kinds_at(&b, &s, along(&b.path, last + 1, last + 2, 0.5)).unwrap() & 3, 2, "behind it");
+    assert_eq!(kinds_at(&b, &s, along(&b.path, first - 1, first, 0.5)).unwrap() & 3, 0, "before it");
+    // No gaps but between its outside and the road where it begins and ends: that is below the road.
+    let ends = [first, last + 1].map(|k| r.points[k].at);
+    let open: Vec<_> = gaps(&b).into_iter().filter(|e| !ends.iter().any(|q| e.iter().all(|p| {
+        let (p, way) = (p.map(f32::from), &r.ways()[0]);
+        (p[0] - q[0]).hypot(p[1] - q[1]) < 160.0 && surface(&r, &b, way, p).is_some_and(|road| p[2] < road - ABOVE - 5.0)
+    }))).collect();
+    assert!(open.is_empty(), "{} gaps, one {:?}", open.len(), open[0]);
+}
+
+/// Down 900 and up again, in a bend.
+#[test]
+fn a_tube_that_dives() {
+    tube("tube", 4, 8, &|r| {
+        for (k, z) in [(5, 80.0), (6, -800.0), (7, -850.0), (8, 0.0), (9, 0.0), (10, 0.0)] {
+            r.points[k].at[2] = z;
+        }
+    });
+}
+
+/// Straight down, a bend below, and wider and narrower.
+#[test]
+fn a_tube_straight_down() {
+    tube("tube-down", 4, 9, &|r| {
+        r.insert(6).unwrap();
+        (r.points[6].at, r.points[7].at) = ([2240.0, 1880.0, -300.0], [2240.0, 1880.0, -900.0]);
+        for (k, z) in [(5, 80.0), (8, -1300.0), (9, 0.0), (10, 0.0), (11, 0.0)] {
+            r.points[k].at[2] = z;
+        }
+        r.points[8].at[1] = 1000.0;
+        r.points[8].width = 260.0;
+    });
+}
+
+/// Where there can't be a tube that is said, and there is a tunnel instead.
+#[test]
+fn no_tube_there() {
+    let Some(game) = game("no-tube") else { return };
+    let mut shelf = Shelf::default();
+    let plain = round(&game, &mut shelf, 0);
+    let bad = |r: &Recipe, shelf: &mut Shelf, text: &str| {
+        let b = bake(r, &game, shelf).unwrap();
+        assert!(b.problems.iter().any(|p| p.text.contains(text) && !p.stops), "{text}: {:?}", b.problems);
+        assert!(b.track.items.iter().all(|i| !matches!(&**i, assets::track::Item::Surface(s) if s.kinds() & 3 != 0)), "{text}");
+        road_lies_under(r, &b, &scene(&game, &b));
+    };
+    let flies = |r: &mut Recipe, k: usize| (r.points[k].bed.roof, r.points[k].bed.flies) = (110.0, true);
+    let mut r = plain.clone();
+    (0..2).for_each(|k| flies(&mut r, k));
+    bad(&r, &mut shelf, "before and after the start");
+    let mut r = plain.clone();
+    flies(&mut r, 6);
+    bad(&r, &mut shelf, "to fly without weight and land again");
+    let mut r = plain.clone();
+    (3..6).for_each(|k| flies(&mut r, k));
+    r.branch(4).unwrap();
+    bad(&r, &mut shelf, "side road");
 }
 
 /// Light, fog and echo: all of the road says them, the start at once; those of a stretch hold there only.
