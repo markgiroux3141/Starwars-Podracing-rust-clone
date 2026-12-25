@@ -1619,6 +1619,58 @@ fn along_the_originals() {
     assert!(roofed > 500.0 && echo / roofed > 3.0 * echo_too / open, "{echo} of {roofed} and {echo_too} of {open}");
 }
 
+/// Across the road of a track along an original's way the ground is of the kinds it is of there: what makes a pod faster or slower is
+/// more often at the same places with the strips than without.
+#[test]
+fn along_the_originals_across_the_road() {
+    let Some(game) = game("own-across") else { return };
+    // Fast, slow, slower, slippery, water, rough, swamp, soft.
+    const FELT: u32 = 1 << 2 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 15;
+    let one = |n: usize| {
+        let mut shelf = Shelf::default();
+        let with = Recipe::along(&game, &mut shelf, n, "Across", 0).unwrap();
+        let mut without = with.clone();
+        without.each_bed(|b| b.strips.clear());
+        let (track, path) = game.original(n).unwrap();
+        let there = Scene::new(&track, &path, game.places[n].course, &game);
+        let kinds = |t: &Track, s: &Scene, p: V3| {
+            let near = through(s, p).into_iter().filter(|h| (h.0 - p[2]).abs() < 30.0).max_by(|a, b| a.0.total_cmp(&b.0))?;
+            Some(t.mesh(s.pieces[near.2 as usize].mesh)?.surface.and_then(|r| t.surface(r)).map_or(0, |r| r.kinds()) & FELT)
+        };
+        let [a, b] = [&with, &without].map(|r| {
+            let b = bake(r, &game, &mut shelf).unwrap();
+            let here = scene(&game, &b);
+            let (mut same, mut all) = (0, 0);
+            for w in &r.ways()[0] {
+                let wide = r.point(w.from).unwrap().width.min(r.point(w.to).unwrap().width);
+                for t in [0.2, 0.4, 0.6, 0.8] {
+                    let at = along(&b.path, w.from, w.to, t);
+                    let right = unit(cross(sub(along(&b.path, w.from, w.to, t + 0.01), at), [0.0, 0.0, 1.0]));
+                    for x in [-0.43, -0.25, 0.0, 0.25, 0.43] {
+                        let p = add(at, times(right, x * wide));
+                        let (Some(new), Some(old)) = (kinds(&b.track, &here, p), kinds(&track, &there, p)) else { continue };
+                        (same, all) = (same + (new == old) as usize, all + 1);
+                    }
+                }
+            }
+            assert!(all > 200, "{n}: {all}");
+            same as f32 / all as f32
+        });
+        println!("{n}: {:.1} % with strips, {:.1} % without", a * 100.0, b * 100.0);
+        (n, a, b)
+    };
+    let one = &one;
+    let all: Vec<_> = std::thread::scope(|s| (0..5).map(|p| s.spawn(move || (p..25).step_by(5).map(one).collect::<Vec<_>>())).collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap()).collect());
+    for (n, with, without) in &all {
+        assert!(with >= without, "{n}: {with} {without}");
+    }
+    // (Those with the most of it.)
+    for n in [0, 1, 21] {
+        let (_, with, without) = all.iter().find(|a| a.0 == n).unwrap();
+        assert!(with - without > 0.03, "{n}: {with} {without}");
+    }
+}
+
 /// Some things of the originals have a material without a picture (the number 0xFFFFFF for its texture): they are no textures of one's
 /// own, and a track with them can be saved.
 #[test]

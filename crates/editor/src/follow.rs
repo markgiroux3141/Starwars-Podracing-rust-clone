@@ -10,7 +10,7 @@ use crate::bake::{bake, Fault, Shelf, Weather, BELOW};
 use crate::coats::{see_through, Role};
 use crate::game::Game;
 use crate::maths::{add, bounds, cross, dot, length, sub, times, unit, V3};
-use crate::recipe::{bent, Air, Bed, Knot, Named, Outcome, Recipe, Side, Thing, ABOVE, FAR, FEWEST, GROUNDS, MOST_LEAN, ROOF, TINT};
+use crate::recipe::{bent, Air, Bed, Knot, Named, Outcome, Recipe, Side, Stretch, Strip, Thing, ABOVE, FAR, FEWEST, GROUNDS, MOST_LEAN, ROOF, TINT};
 use crate::scenery::{all_of_track, LARGE};
 use crate::scene::{along, height, Scene, Triangle};
 
@@ -236,6 +236,103 @@ impl Follow<'_> {
         ([roads, walls].map(most), (!lights.is_empty()).then_some(tint))
     }
 
+    /// What is something else than most of the road on one stretch of the new one, whose path `new` is: other ground or another texture
+    /// that the original has there. First what goes on along the whole stretch, then patches of other ground.
+    fn strips(&self, r: &Recipe, new: &Spline, s: &Stretch) -> Vec<Strip> {
+        /// Looked at so many lanes and rows.
+        const LANES: usize = 10;
+        const ROWS: usize = 12;
+        /// Less than so many lanes beside each other that only look different aren't taken over.
+        const PLAIN: usize = 2;
+        /// So many patches at most, and each puts so many places right at least.
+        const PATCHES: usize = 2;
+        const WORTH: usize = 6;
+        /// The original's ground is so much higher or lower at most.
+        const NEAR: f32 = 25.0;
+        let (Some(a), Some(b), bed) = (r.point(s.from), r.point(s.to), r.bed(s)) else { return vec![] };
+        if bed.flies {
+            return vec![];
+        }
+        let road = bed.coats[Role::Road as usize].unwrap_or(r.coats[Role::Road as usize]);
+        // The ground and the texture at each place.
+        let mut there: [[Option<(u32, Named)>; ROWS]; LANES] = [[None; ROWS]; LANES];
+        for i in 0..ROWS {
+            let t = (i as f32 + 0.5) / ROWS as f32;
+            let mix = |x: f32, y: f32| x + (y - x) * t * t * (3.0 - 2.0 * t);
+            let (width, lean) = (mix(a.width, b.width), mix(a.lean, b.lean).to_radians());
+            let [before, at, after] = [t - 0.02, t, t + 0.02].map(|t| along(new, s.from, s.to, t));
+            let ahead = unit(sub(after, before));
+            let right = unit(cross(ahead, [0.0, 0.0, 1.0]));
+            for (j, lane) in there.iter_mut().enumerate() {
+                let off = ((j as f32 + 0.5) / LANES as f32 - 0.5) * width;
+                let p = add(at, add(times(right, off * lean.cos()), [0.0, 0.0, -ABOVE - off * lean.sin()]));
+                let Some((on, z)) = self.heights(&self.scene.solid, &self.solid, p).filter(|h| (h.1 - p[2]).abs() < NEAR).max_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
+                let kinds = self.track.mesh(self.scene.pieces[on.piece as usize].mesh).and_then(|m| self.track.surface(m.surface?)).map_or(0, |s| s.kinds());
+                let seen = self.heights(&self.scene.seen, &self.seen, p).filter(|h| (h.1 - z).abs() < 6.0 && self.paints[h.0.piece as usize].is_some()).max_by(|a, b| a.1.total_cmp(&b.1));
+                let coat = seen.map_or(road, |(t, _)| Named { turns: turns(t, [right, ahead], [0.5, 1.0]), ..Named::new(self.like, self.paints[t.piece as usize].unwrap()) });
+                // (Lava only where it looks like some.)
+                let taken = |b: &u32| !NOT_TAKEN.contains(b) || *b == 13 && coat != road;
+                lane[i] = Some((GROUNDS.iter().filter(|b| kinds >> **b & 1 != 0 && taken(b)).fold(0, |all, b| all | 1 << b), coat));
+            }
+        }
+        // What more than half of a lane has; else it is as the road.
+        let lane = |l: &[Option<(u32, Named)>; ROWS]| {
+            let all: Vec<(u32, (u32, u8))> = l.iter().flatten().map(|(k, c)| (*k, (c.texture, c.turns))).collect();
+            let kinds = most(all.iter().map(|l| l.0).collect()).filter(|k| 2 * all.iter().filter(|l| l.0 == *k).count() > all.len());
+            let coat = most(all.iter().map(|l| l.1).collect()).filter(|c| 2 * all.iter().filter(|l| l.1 == *c).count() > all.len());
+            let coat = coat.and_then(|c| l.iter().flatten().map(|l| l.1).find(|l| (l.texture, l.turns) == c));
+            (2 * all.len() > ROWS).then(|| (kinds.unwrap_or(bed.ground), coat.unwrap_or(road)))
+        };
+        let strip = |lanes: [usize; 2], rows: [usize; 2], ground: u32, coat: Named| {
+            let mut s = Strip { across: lanes.map(|k| k as f32 / LANES as f32 * 2.0 - 1.0), along: rows.map(|k| k as f32 / ROWS as f32), ground, coat: (coat != road).then_some(coat), bare: false };
+            s.tidy();
+            s
+        };
+        let lanes = there.each_ref().map(lane);
+        let (mut out, mut here) = (vec![], [[(bed.ground, road); ROWS]; LANES]);
+        let mut j = 0;
+        while j < LANES {
+            let first = j;
+            while j < LANES && lanes[j] == lanes[first] {
+                j += 1;
+            }
+            let Some((ground, coat)) = lanes[first] else { continue };
+            if ground != bed.ground || coat != road && j - first >= PLAIN {
+                out.push(strip([first, j], [0, ROWS], ground, coat));
+                here[first..j].fill([(ground, coat); ROWS]);
+            }
+        }
+        // The patch that puts most places right, and then the next.
+        for _ in 0..PATCHES {
+            let mut best = (WORTH - 1, [0; 2], [0; 2], 0);
+            for (l, i) in (0..LANES).flat_map(|l| (0..ROWS).map(move |i| (l, i))) {
+                let Some((ground, _)) = there[l][i] else { continue };
+                let mut rows = ROWS;
+                for k in l..LANES {
+                    // (As far as all lanes from the first to this one have it.)
+                    rows = (i..rows).find(|&i| there[k][i].is_none_or(|t| t.0 != ground)).unwrap_or(rows);
+                    if rows <= i {
+                        break;
+                    }
+                    let now = (l..=k).map(|k| (i..rows).filter(|&i| here[k][i].0 != ground).count()).sum::<usize>();
+                    if now > best.0 {
+                        best = (now, [l, k + 1], [i, rows], ground);
+                    }
+                }
+            }
+            let (right, across, rows, ground) = best;
+            if right < WORTH {
+                break;
+            }
+            let cells = || (across[0]..across[1]).flat_map(|l| (rows[0]..rows[1]).map(move |i| (l, i)));
+            let coats: Vec<Named> = cells().filter_map(|(l, i)| there[l][i]).map(|t| t.1).collect();
+            let coat = most(coats.iter().map(|c| (c.texture, c.turns)).collect()).and_then(|c| coats.iter().find(|l| (l.texture, l.turns) == c)).copied().unwrap_or(road);
+            out.push(strip(across, rows, ground, coat));
+            cells().for_each(|(l, i)| here[l][i] = (ground, coat));
+        }
+        out
+    }
+
     /// Light, fog and echo on each stretch between these places, as the game has them who comes with `air`: those halfway. And with what
     /// one leaves.
     fn airs(&self, way: &[usize], places: &[f32], mut air: Air) -> (Vec<Air>, Air) {
@@ -459,6 +556,12 @@ impl Recipe {
             b.air = b.air.take().filter(|a| *a != air);
         });
         r.air = (air != weather).then_some(air);
+        let mut r = r.settled(game, shelf)?;
+        // Where the new road lies now one sees what is under it there.
+        let new = bake(&r, game, shelf)?.path;
+        for s in r.ways().iter().flatten() {
+            r.bed_mut(s).strips = f.strips(&r, &new, s);
+        }
         r.settled(game, shelf)
     }
 
