@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use assets::track::{Layout, Track};
+use assets::track::{Id, Layout, Track};
 use editor::bake::{bake, weight, Baked, Shelf, ROOM};
 use editor::game::Game;
 use editor::maths::{add, cross, dot, sub, times, unit, V3};
@@ -376,7 +376,7 @@ fn a_side_road_that_never_leaves() {
 fn some(shelf: &mut Shelf, game: &Game, track: usize, wide: f32, at: [f32; 2]) -> Thing {
     let all = shelf.props(game, track).unwrap();
     let p = all.iter().find(|p| p.solid() && (p.wide() / wide - 1.0).abs() < 0.35).unwrap();
-    Thing { source: p.source.clone(), at, up: 0.0, turn: 0.0, size: 1.0, solid: true }
+    Thing { source: p.source.clone(), at, up: 0.0, turn: 0.0, size: 1.0, solid: true, bursts: false }
 }
 
 /// Of all places of a thing's pieces the box around them.
@@ -399,7 +399,7 @@ fn all_there_is_to_put_down() {
         assert!(all.iter().filter(|p| p.wide() <= editor::scenery::LARGE).count() > 20, "track {track}");
         for part in all.chunks(40) {
             let mut r = round(&game, &mut shelf, 0);
-            r.things = part.iter().map(|p| Thing { source: p.source.clone(), at: [0.0, -4000.0], up: 0.0, turn: 0.0, size: 1.0, solid: true }).collect();
+            r.things = part.iter().map(|p| Thing { source: p.source.clone(), at: [0.0, -4000.0], up: 0.0, turn: 0.0, size: 1.0, solid: true, bursts: false }).collect();
             let r = Recipe::of(&r.text()).unwrap();
             let b = bake(&r, &game, &mut shelf).unwrap();
             assert!(!b.problems.iter().any(|p| p.text.contains("nothing like that")), "track {track}: {:?}", b.problems);
@@ -673,7 +673,7 @@ fn with_hut(name: &str) -> Option<Game> {
 }
 
 fn hut(at: [f32; 2]) -> Thing {
-    Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 0.0, size: 1.0, solid: true }
+    Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 0.0, size: 1.0, solid: true, bursts: false }
 }
 
 /// What Blender wrote (`tests/data/hut.py`): the hut stands upright, as large as there, with its pictures and colours; its solid
@@ -785,4 +785,64 @@ fn textures_of_ones_own() {
     assert_eq!(files(&game), both);
     two.take_out(&mut game).unwrap();
     assert!(files(&game).is_empty());
+}
+
+/// What bursts and what falls: every piece of road in a trigger's reach has it in its chain, on whichever of them a pod comes.
+#[test]
+fn bursting_and_falling() {
+    let Some(game) = game("bursts") else { return };
+    let mut shelf = Shelf::default();
+    let mut r = Own::new(&game, &mut shelf, 0, 0).unwrap().doc.now;
+    std::fs::create_dir_all(game.custom.join("scenery")).unwrap();
+    std::fs::copy(root().join("crates/editor/tests/data/hut.glb"), game.custom.join("scenery/hut.glb")).unwrap();
+    let hut = |at: V3, x: f32| Thing { source: Source::File("hut.glb".into()), at: [at[0] + x, at[1]], up: 0.0, turn: 20.0, size: 0.8, solid: true, bursts: true };
+    let points: Vec<V3> = r.points.iter().map(|p| p.at).collect();
+    // (On the points: where one piece of the road ends and the next begins.)
+    r.things = vec![hut(points[2], 0.0), hut(points[2], 60.0), hut(points[5], 0.0), hut(points[8], -30.0)];
+    r.points[8].bed.falls = true;
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    assert!(b.problems.is_empty(), "{:?}", b.problems);
+    let track = &b.track;
+    let mesh = |id: Id| track.mesh(id).unwrap();
+    let chain = |id: Id| {
+        let first = mesh(id).surface.and_then(|s| track.surface(s)?.trigger);
+        std::iter::successors(first.and_then(|t| track.trigger(t)), |t| track.trigger(t.next?)).collect::<Vec<_>>()
+    };
+    let roads: Vec<Id> = b.stretch.keys().copied().filter(|&id| mesh(id).points.is_some() && mesh(id).surface.is_some_and(|s| track.surface(s).unwrap().words != [0; 15])).collect();
+    let mut all: Vec<(u16, V3, f32)> = roads.iter().flat_map(|&id| chain(id)).map(|t| (t.kind, t.place, t.width)).collect();
+    all.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    all.dedup();
+    assert_eq!((all.iter().filter(|t| t.0 == 202).count(), all.iter().filter(|t| t.0 == 203).count() >= 1), (4, true), "{all:?}");
+    let mut on = 0;
+    for &(kind, place, width) in &all {
+        for &id in &roads {
+            let near = (0..2).all(|k| place[k] + width > mesh(id).bounds[k] && place[k] - width < mesh(id).bounds[k + 3]);
+            if near {
+                on += 1;
+                assert!(chain(id).iter().any(|t| t.kind == kind && t.place == place), "{kind} at {place:?} isn't on {id:?}");
+            }
+        }
+    }
+    assert!(on >= 2 * all.len(), "{on}: none of them lies over a seam");
+    // Each hides its own thing and nothing else.
+    for t in roads.iter().flat_map(|&id| chain(id)).filter(|t| t.kind == 202) {
+        let group = b.track.node(b.track.node(t.node.unwrap().item).unwrap().children[0].unwrap()).unwrap();
+        let whose: std::collections::HashSet<_> = group.children.iter().map(|m| b.things[&m.unwrap()]).collect();
+        assert_eq!(whose.len(), 1);
+        let at = r.things[*whose.iter().next().unwrap()].at;
+        assert!((at[0] - t.place[0]).hypot(at[1] - t.place[1]) < 20.0);
+    }
+
+    // Too far from the road; a planet without fire; more than the game has room for.
+    r.things = vec![hut([points[2][0] - 600.0, points[2][1], 0.0], 0.0)];
+    r.points[8].bed.falls = false;
+    let said = |r: &Recipe, shelf: &mut Shelf| bake(r, &game, shelf).unwrap().problems;
+    let far = said(&r, &mut shelf);
+    assert!(far.len() == 1 && far[0].thing == Some(0) && !far[0].stops, "{far:?}");
+    r.things = vec![hut(points[2], 0.0)];
+    r.place = 6;
+    assert!(said(&r, &mut shelf).iter().any(|p| p.thing == Some(0) && !p.stops));
+    r.place = 0;
+    r.things = (0..31).map(|k| hut(points[k % 14], 6.0 * (k / 14) as f32)).collect();
+    assert!(said(&r, &mut shelf).iter().any(|p| p.stops));
 }

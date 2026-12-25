@@ -712,6 +712,12 @@ Read with a throwaway reader over the 25 tracks: 93 to 99.9% of each file's byte
 - **Side roads and tunnels:** no roof where two roads are one; the editor says so. A road over a tunnel must be higher.
 - **Raced:** twelve pods over strips, two tunnels and a pool of lava: all go round.
 
+**Things that burst and fall (triggers).** Facts:
+- **When a trigger goes off** (`func_800665A4`): only the ground a pod is on is asked. Most kinds go off within half their width of the nearest place of their line (so a whole width beside its middle) and half their height; 102 and 104 are gates: the pod has to come through the line. Flag bit 2: not below a speed of 150; 0x20: the player only.
+- **A thing that bursts** is a group under a node of its own (`0x5064`), which the trigger hides, seen and solid; pieces and a bang come from the planet's list of models (`SCENE_MODELS`). Kind 202 on Tatooine, Ando Prime and Baroonda, 102 on Oovo IV (there the gate must stand before the thing); the other planets have no such model or no original does it. Each seen in a race: a pod goes through a hut that bursts and stops at one that doesn't. The flying pieces go along with the pod that hit it.
+- **203 and 106**: a whistle, a bang and smoke ahead of the pod (`func_8007E988`, `func_8007EB7C`), up to eight at a time, on any planet; no harm done. 203 is for the player's pod only.
+- **Chains:** a surface has one trigger, a trigger one next. So pieces of road that share a trigger all get the same chain (`bake.rs`, `put_triggers`). Room for 30 in a race.
+
 The design:
 
 A program of its own, `cargo run --release -p editor`: opens the 25 tracks and makes new ones. It writes what the game reads already (a `Trak` model, splines, `tracks.json`, textures) into `custom/`, so **the ported code isn't touched**.
@@ -773,7 +779,7 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 | Zones: parts of a track that are only there from some places | all | not needed: all of a new track is always there, and it can be as long as the longest original |
 | Textures that run (water, lava) | 20 tracks | yes, on the road, strips, walls, banks and land; not on scenery |
 | Things that move and turn | all move something, 23 turn something | no |
-| Triggers | 21 (all but 9, 10, 11, 16) | no; can be copied and moved in an original |
+| Triggers | 21 (all but 9, 10, 11, 16) | things that burst (four planets) and things that fall: yes. The others no; they can be copied and moved in an original |
 | Light streaks (`"Data"`, **guess**) | 12 | no |
 | Pieces shown by a trigger | 6, 7, 8, 17, 18 | no |
 
@@ -781,14 +787,14 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 - *A thing that bursts when a pod runs into it, and slows it down:* 100 (tracks 2 to 5), 102 (19, 20, 21), 202 (0 to 4, 15), 212 (12, 13); 314 (22, 23, 24) and 501 (15) burst without being hit.
 - *Something in the pod's way or thrown up by it:* 108 (2, 3).
 - *The camera shakes, something starts to move:* 105 (4), 312 (23), 213 (13, 14), 306 (8).
-- *Things fall ahead of the pod:* 106 (21), 203 (1).
+- *Something whistles, bangs and smokes ahead of the pod:* 106 (21), 203 (1).
 - *Something is started or turned round:* 101 (19, 20), 304 (6, 7), 307 (6, 7, 8).
 - *A pod loses an engine:* 104 (19).
 - *Something is hidden:* 103 (2, 3, 4).
 - *A model of the planet's put there, nothing else found:* 208 (0, 1), 211 (13, 14, 15, 17, 18), 308 (6, 7, 8), 310 (17, 18).
 - *Not known:* 107 (20), 301 (22), 503 (15).
 
-**The order that seems best** for the rest: triggers from a list of ready ones, each seen in a race first; things that move; no weight last.
+**The order that seems best** for the rest: things that move; more triggers, each seen in a race first; no weight last.
 
 ## Upstream projects (checked 2026-09-28)
 

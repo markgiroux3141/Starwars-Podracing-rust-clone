@@ -260,10 +260,10 @@ fn a_track_with_scenery() {
             let side = if k % 2 == 0 { off } else { -off };
             let half = times(add(q.at, next.at), 0.5);
             let at = [half[0] + way[1] * side, half[1] - way[0] * side];
-            r.things.push(Thing { source: p.source.clone(), at, up: p.up.min(0.0), turn: 40.0 * k as f32, size: 1.0, solid: true });
+            r.things.push(Thing { source: p.source.clone(), at, up: p.up.min(0.0), turn: 40.0 * k as f32, size: 1.0, solid: true, bursts: false });
         }
         // A model of one's own with pictures of its own: beside the start, and one on the road's edge that pods come close to.
-        let own = |at: [f32; 2], size: f32| Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 120.0, size, solid: true };
+        let own = |at: [f32; 2], size: f32| Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 120.0, size, solid: true, bursts: false };
         r.things.extend([own([260.0, 330.0], 3.0), own([-80.0, 480.0], 1.0)]);
     });
 }
@@ -282,6 +282,12 @@ fn a_track_with_strips_and_tunnels() {
             r.points[k].bed.air = Some(dark.clone());
         }
         r.points[11].bed.ground = 1 << 8 | 1 << 16 | 1 << 29;
+        // Something falls there, and something that bursts stands on the seam of two pieces of the road.
+        (9..12).for_each(|k| r.points[k].bed.falls = true);
+        for (k, x) in [(4, 0.0), (9, 30.0), (10, -40.0)] {
+            let at = r.points[k].at;
+            r.things.push(Thing { source: Source::File("hut.glb".into()), at: [at[0] + x, at[1]], up: 0.0, turn: 30.0, size: 0.7, solid: true, bursts: true });
+        }
     });
 }
 
@@ -308,6 +314,55 @@ fn a_patch_of_lava() {
     println!("lava from {:?} to {:?}", on.first(), on.last());
     assert!(on.len() >= 4 && on.iter().all(|p| (340.0..640.0).contains(&p.0[1])), "{on:?}");
     assert!(off.iter().all(|p| !(420.0..550.0).contains(&p.0[1])), "{off:?}");
+}
+
+/// The hut from Blender across the road, on a planet of each kind of trigger: a pod that is fast enough goes through it, and it is gone
+/// after that; one that doesn't burst holds the pod.
+fn hut_in_the_way(place: usize) {
+    let assets = root().join("assets");
+    if !assets::folder::is_there(&assets).unwrap_or(false) {
+        eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
+        return;
+    }
+    let [through, held] = [true, false].map(|bursts| {
+        let name = format!("own-bursts-{place}-{bursts}");
+        let custom = root().join("target/test-editor").join(&name);
+        let _ = std::fs::remove_dir_all(&custom);
+        std::fs::create_dir_all(custom.join("scenery")).unwrap();
+        std::fs::copy(root().join("crates/editor/tests/data/hut.glb"), custom.join("scenery/hut.glb")).unwrap();
+        let (mut game, mut shelf) = (Game::open(&assets, &custom).unwrap(), Shelf::default());
+        let mut own = Own::new(&game, &mut shelf, place, place).unwrap();
+        // (Nearly as wide as the road: no way round it. Any wider, it would stand on the walls and pods go under it.)
+        own.doc.now.things.push(Thing { source: Source::File("hut.glb".into()), at: [0.0, 520.0], up: 0.0, turn: 0.0, size: 3.0, solid: true, bursts });
+        own.again(&game, &mut shelf).unwrap();
+        assert_eq!(own.baked.problems.len(), usize::from(!bursts), "{:?}", own.baked.problems);
+        own.save(&mut game, &mut shelf).unwrap();
+        let d = drive(&custom, place, &name, 9);
+        let far = d.places.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+        println!("{name}: {far:.0} far: {:.0?}", d.places.iter().step_by(4).map(|p| (p[0], p[1])).collect::<Vec<_>>());
+        far
+    });
+    assert!(held < 520.0 && through > 800.0, "{held} {through}");
+}
+
+#[test]
+fn a_thing_that_bursts_on_tatooine() {
+    hut_in_the_way(0);
+}
+
+#[test]
+fn a_thing_that_bursts_on_ando_prime() {
+    hut_in_the_way(2);
+}
+
+#[test]
+fn a_thing_that_bursts_on_baroonda() {
+    hut_in_the_way(12);
+}
+
+#[test]
+fn a_thing_that_bursts_on_oovo() {
+    hut_in_the_way(20);
 }
 
 /// As long as the largest originals: a road along the way of the Spice Mine Run (68000 round; read from assets/).

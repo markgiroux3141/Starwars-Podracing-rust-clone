@@ -36,6 +36,8 @@ pub struct Bed {
     pub roof: f32,
     /// Light, fog and echo of its own; none: the track's.
     pub air: Option<Air>,
+    /// Something falls ahead of the pods: a whistle, a bang and smoke.
+    pub falls: bool,
 }
 
 /// A strip or a patch of the road.
@@ -170,6 +172,8 @@ pub struct Thing {
     pub size: f32,
     /// Pods run into it.
     pub solid: bool,
+    /// It bursts when a pod hits it, once in a race.
+    pub bursts: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -564,7 +568,7 @@ impl Recipe {
                     Source::Original { track, middle, size } => format!("\"track\": {track}, \"there\": {middle:?}, \"large\": {size:?}"),
                     Source::File(name) => format!("\"file\": {}", Value::from(name.as_str())),
                 };
-                writeln!(t, "    {{{source}, \"at\": {:?}, \"up\": {:?}, \"turn\": {:?}, \"size\": {:?}, \"solid\": {}}}{end}", s.at, s.up, s.turn, s.size, s.solid).unwrap();
+                writeln!(t, "    {{{source}, \"at\": {:?}, \"up\": {:?}, \"turn\": {:?}, \"size\": {:?}, \"solid\": {}{}}}{end}", s.at, s.up, s.turn, s.size, s.solid, if s.bursts { ", \"bursts\": true" } else { "" }).unwrap();
             }
             t += "  ]";
         }
@@ -597,7 +601,8 @@ impl Recipe {
                 None => Source::Original { track: whole(s, "track")? as usize, middle: row(s, "there")?, size: row(s, "large")? },
             };
             let solid = s["solid"].as_bool().ok_or("\"solid\" is neither true nor false")?;
-            Ok(Thing { source, at: row(s, "at")?, up: number(s, "up")?, turn: number(s, "turn")?, size: number(s, "size")?, solid })
+            let bursts = said(s, "bursts")?;
+            Ok(Thing { source, at: row(s, "at")?, up: number(s, "up")?, turn: number(s, "turn")?, size: number(s, "size")?, solid, bursts })
         };
         let things = v["scenery"].as_array().into_iter().flatten().enumerate().map(|(k, s)| thing(s).map_err(|e: String| format!("scenery {k}: {e}"))).collect::<Outcome<Vec<_>>>()?;
         let r = Recipe { name, place: whole(&v, "place")? as usize, sky: whole(&v, "sky")? as usize, coats, hills: number(&v, "hills")?, air: air_of(&v["air"])?, points, sides, things };
@@ -612,6 +617,11 @@ fn number(v: &Value, name: &str) -> Outcome<f32> {
 
 fn whole(v: &Value, name: &str) -> Outcome<u64> {
     v[name].as_u64().ok_or_else(|| format!("\"{name}\" isn't a whole number"))
+}
+
+/// Yes or no; no if nothing is said.
+fn said(v: &Value, name: &str) -> Outcome<bool> {
+    if v[name].is_null() { Ok(false) } else { v[name].as_bool().ok_or_else(|| format!("\"{name}\" is neither true nor false")) }
 }
 
 fn row<const N: usize>(v: &Value, name: &str) -> Outcome<[f32; N]> {
@@ -663,6 +673,9 @@ fn bed_text(b: &Bed) -> String {
     if let Some(a) = &b.air {
         write!(t, ", \"air\": {}", air_text(a)).unwrap();
     }
+    if b.falls {
+        t += ", \"falls\": true";
+    }
     t
 }
 
@@ -675,7 +688,7 @@ fn bed_of(v: &Value) -> Outcome<Bed> {
     };
     let strips = v["strips"].as_array().into_iter().flatten().map(strip).collect::<Outcome<Vec<_>>>()?;
     let roof = if v["roof"].is_null() { 0.0 } else { number(v, "roof")?.clamp(ROOF[0], ROOF[1]) };
-    Ok(Bed { ground: ground_of(v)?, strips, roof, air: air_of(&v["air"])? })
+    Ok(Bed { ground: ground_of(v)?, strips, roof, air: air_of(&v["air"])?, falls: said(v, "falls")? })
 }
 
 fn air_text(a: &Air) -> String {
@@ -707,12 +720,12 @@ mod tests {
         r.points[2].bed.ground = 1 << 2 | 1 << 5;
         let lava = Strip { across: [-0.5, 0.25], along: [0.0, 0.75], ground: 1 << 13, coat: Some(Named { runs: [0.0, -1.5], ..Named::new(15, 7) }) };
         let air = Air { fog: Some([1, 2, 255]), far: 1500.0, light: [9, 8, 7], shade: [0; 3], echo: true };
-        r.points[4].bed = Bed { ground: 0, strips: vec![lava.clone(), Strip { coat: None, ..lava }], roof: 90.0, air: Some(air.clone()) };
+        r.points[4].bed = Bed { ground: 0, strips: vec![lava.clone(), Strip { coat: None, ..lava }], roof: 90.0, air: Some(air.clone()), falls: true };
         r.air = Some(Air { fog: None, echo: false, ..air });
         r.coats[3].runs = [0.5, 0.0];
         r.points[3].at = [0.1, -1.0e-7, 12345.678];
-        let rock = Thing { source: Source::Original { track: 3, middle: [1.5, 2.0, -3.0], size: [40.0, 50.0, 60.0] }, at: [100.0, -20.5], up: -4.0, turn: 90.0, size: 1.25, solid: true };
-        r.things = vec![rock.clone(), Thing { source: Source::File("my \"rock\".glb".into()), solid: false, ..rock }];
+        let rock = Thing { source: Source::Original { track: 3, middle: [1.5, 2.0, -3.0], size: [40.0, 50.0, 60.0] }, at: [100.0, -20.5], up: -4.0, turn: 90.0, size: 1.25, solid: true, bursts: true };
+        r.things = vec![rock.clone(), Thing { source: Source::File("my \"rock\".glb".into()), solid: false, bursts: false, ..rock }];
         assert_eq!(Recipe::of(&r.text()).unwrap(), r);
         assert!(Recipe::of(&r.text().replace("\"Fast\"", "\"Vast\"")).unwrap_err().contains("point 2"));
         assert!(Recipe::of("{}").is_err());

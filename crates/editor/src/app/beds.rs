@@ -213,6 +213,10 @@ impl App {
         } else if bed.roof != first.roof {
             of.iter().for_each(|o| if let Some(b) = o.bed_mut(now) { b.roof = bed.roof });
         }
+        if ui.checkbox(&mut bed.falls, "Something falls ahead of the pods").on_hover_text("A whistle, then a bang and smoke, again and again, as over The Gauntlet. It harms nobody.").changed() {
+            of.iter().for_each(|o| if let Some(b) = o.bed_mut(now) { b.falls = bed.falls });
+            *name = "something falls";
+        }
         air(ui, "Light and fog of its own here", "They hold from here to the next point.", &mut bed.air, &outside, name);
         if bed.air != first.air {
             of.iter().for_each(|o| if let Some(b) = o.bed_mut(now) { b.air = bed.air.clone() });

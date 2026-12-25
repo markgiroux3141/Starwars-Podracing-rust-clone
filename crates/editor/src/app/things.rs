@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ComboBox, DragValue, RichText, Sense, Vec2};
 
+use editor::bake;
 use editor::maths::{add, times, V3};
 use editor::recipe::{Recipe, Source, Thing};
 use editor::scene::What;
@@ -171,7 +172,7 @@ impl App {
         let ahead = self.camera.axes()[2];
         // (Where there is no ground: some way off.)
         let at = self.seen.and_then(|r| self.at(r.center(), r)).map_or_else(|| add(self.camera.place, times(ahead, 800.0)), |a| a.1);
-        let thing = Thing { source: p.source.clone(), at: [at[0].round(), at[1].round()], up: p.up, turn: 0.0, size: 1.0, solid: p.solid() };
+        let thing = Thing { source: p.source.clone(), at: [at[0].round(), at[1].round()], up: p.up, turn: 0.0, size: 1.0, solid: p.solid(), bursts: false };
         let new = self.own_step("new scenery", |r, _| {
             r.things.push(thing);
             Ok(r.things.len() - 1)
@@ -208,6 +209,15 @@ impl App {
         if ui.add(egui::Checkbox::new(&mut on, "Pods run into it").indeterminate(some)).changed() {
             things.iter().for_each(|&k| now.things[k].solid = on);
             *name = "solid or not";
+        }
+        if bake::bursting(self.game.places[now.place].planet).is_some() {
+            let many = things.iter().filter(|&&k| now.things[k].bursts).count();
+            let mut on = many == things.len();
+            let some = many != 0 && !on;
+            if ui.add(egui::Checkbox::new(&mut on, "Bursts when a pod hits it").indeterminate(some)).on_hover_text("Once in a race, for pods that are fast enough. It slows them down. It has to stand on the road or at its edge.").changed() {
+                things.iter().for_each(|&k| now.things[k].bursts = on);
+                *name = "bursts or not";
+            }
         }
         let mut wanted = None;
         ui.horizontal(|ui| {

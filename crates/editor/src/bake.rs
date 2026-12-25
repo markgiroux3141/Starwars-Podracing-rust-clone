@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use assets::track::{Anim, Draw, Faces, Id, Item, Layout, Material, Mesh, Node, Seen, Shape, Surface, Texture, Track, Values, Vertex};
+use assets::track::{Anim, Draw, Faces, Id, Item, Layout, Material, Mesh, Node, Seen, Shape, Surface, Texture, Track, Trigger, Values, Vertex};
 use assets::{Format, Spline, SplinePoint};
 
 use crate::change::Look;
@@ -72,6 +72,8 @@ pub const ROOM: usize = 3_100_000;
 /// their smoke and the display took up to 5464 of them in the first half minute on the originals. A piece takes up to [`COMMANDS`].
 pub const LIST: usize = 4000;
 const COMMANDS: usize = 17;
+/// The game's room for triggers under way or over (the pool "Trig", `func_8005EA70`).
+pub const MOST_TRIGGERS: usize = 30;
 /// The files keep places as whole numbers up to 32767.
 const FARTHEST: f32 = 32000.0;
 
@@ -739,6 +741,17 @@ impl Work {
     }
 }
 
+impl Work {
+    /// Puts the last group under a node of its own, which a trigger can hide.
+    fn alone(&mut self) -> Id {
+        let group = self.root.pop().expect("a group");
+        let node = Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children: vec![group], shape: Shape::Plain };
+        let id = self.track.add(Item::Node(node));
+        self.root.push(Some(id));
+        id
+    }
+}
+
 /// Vertices and a list for the chip, which has room for 32 at a time.
 pub(crate) fn seen(corners: &[[Vertex; 3]]) -> Seen {
     let mut out = Seen { vertices: vec![], list: vec![] };
@@ -1236,6 +1249,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
         }
     }
 
+    let mut events: Vec<(Trigger, Option<usize>)> = falling(rows, &bed);
     let (mut things, mut feet) = (HashMap::new(), vec![]);
     if !r.things.is_empty() {
         let ground = Ground::of(&w.track, &paved);
@@ -1253,13 +1267,24 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                 }
             };
             let made = prop.put(&mut w.track, &prop.moved_to(feet[k], t.turn, t.size), t.solid, &mut shared)?;
-            if in_the_way(&w.track, &made, &roads) {
+            if !t.bursts && in_the_way(&w.track, &made, &roads) {
                 say("It stands in the way: the racers will run into it.".into());
             }
             w.group(&made);
+            if t.bursts {
+                match bursting(game.places[r.place].planet) {
+                    Some(kind) => {
+                        let node = w.alone();
+                        events.push((hit(&w.track, node, kind, rows), Some(k)));
+                    }
+                    None => say("Nothing bursts on this planet: the game has no fire for it there.".into()),
+                }
+            }
             things.extend(made.iter().map(|&m| (m, k)));
         }
     }
+
+    problems.extend(put_triggers(&mut w.track, events, &paved));
 
     let (flight, looked) = flight(&rows[0], &land);
     let target = looked_at(&mut w.track, looked);
@@ -1275,6 +1300,103 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     let mut b = Baked { track: w.track, path, flight, stretch, things, feet, problems, gauges: vec![], lap: round };
     look_over(&mut b, r, &roads, air);
     Ok(b)
+}
+
+/// The kind of trigger with which a thing bursts on this planet; None where the game has no model for it (`func_8007E0EC`) or none of
+/// the originals does it.
+pub fn bursting(planet: u8) -> Option<u16> {
+    match planet {
+        0 | 1 | 4 => Some(202),
+        6 => Some(GATE),
+        _ => None,
+    }
+}
+
+const GATE: u16 = 102;
+
+/// The trigger around a node's thing, a little larger than it, looking along the road there.
+fn hit(track: &Track, node: Id, kind: u16, rows: &[Row]) -> Trigger {
+    let group = track.node(node).and_then(|n| n.children[0]).and_then(|c| track.node(c));
+    let Some(Node { shape: Shape::Group { bounds: b, .. }, .. }) = group else { unreachable!("a group with a node over it") };
+    let mut place: V3 = std::array::from_fn(|k| (b[k] + b[k + 3]) / 2.0);
+    let near = rows.iter().min_by(|a, b| flat(a.at, place).total_cmp(&flat(b.at, place))).unwrap();
+    let direction = unit([near.ahead[0], near.ahead[1], 0.0]);
+    let size = |x: f32, y: f32| (b[3] - b[0]) * x.abs() + (b[4] - b[1]) * y.abs();
+    let (deep, wide) = (size(direction[0], direction[1]), size(direction[1], direction[0]));
+    // A pod is stopped some 5 before a wall. A gate goes off as a pod comes through its line: that is a little before the thing. The
+    // others go off half their width from any place of their line, so a whole width beside their middle (`func_800665A4`).
+    let width = if kind == GATE {
+        place = sub(place, times(direction, deep / 2.0 + 15.0));
+        wide + 30.0
+    } else {
+        (deep + 30.0).max(wide / 2.0 + 15.0)
+    };
+    Trigger { place, direction, width, height: b[5] - b[2] + 60.0, node: Some(node.into()), kind, flags: 0, next: None }
+}
+
+/// Where something falls: a trigger over the road's whole width, again every so far.
+fn falling<'a>(rows: &[Row], bed: &impl Fn(&Row) -> &'a Bed) -> Vec<(Trigger, Option<usize>)> {
+    /// For the player's pod only, every 3 seconds at most (`func_8007CD50`).
+    const FALLS: u16 = 203;
+    const EVERY: f32 = 600.0;
+    let mut out: Vec<(Trigger, Option<usize>)> = vec![];
+    let mut last: Option<(usize, usize, f32)> = None;
+    for row in rows.iter().filter(|r| bed(r).falls) {
+        if last.is_some_and(|(way, part, far)| (way, part) == (row.way, row.part) && row.far - far < EVERY) {
+            continue;
+        }
+        last = Some((row.way, row.part, row.far));
+        let direction = unit([row.ahead[0], row.ahead[1], 0.0]);
+        out.push((Trigger { place: add(row.at, [0.0, 0.0, 50.0]), direction, width: 2.0 * row.half, height: 300.0, node: None, kind: FALLS, flags: 0, next: None }, None));
+    }
+    out
+}
+
+/// Gives the triggers to the pieces of road where they are: the game only looks at those of the ground a pod is on. A trigger can lie
+/// on several pieces and a piece can have several triggers, which form a chain; so pieces that share one all get the same chain.
+fn put_triggers(track: &mut Track, events: Vec<(Trigger, Option<usize>)>, paved: &HashSet<Id>) -> Vec<Problem> {
+    let mut problems = vec![];
+    let mut say = |thing: Option<usize>, stops: bool, text: &str| problems.push(Problem { at: None, thing, text: text.into(), stops });
+    let mut roads: Vec<Id> = paved.iter().copied().collect();
+    roads.sort_unstable_by_key(|id| id.0);
+    // Chains, each with the pieces it is for.
+    let mut chains: Vec<(Vec<Trigger>, Vec<Id>)> = vec![];
+    let mut many = 0;
+    for (t, thing) in events {
+        let (half, high) = (t.width, t.height / 2.0 + 60.0);
+        let touches = |b: &[f32; 6]| (0..3).all(|k| { let d = if k < 2 { half } else { high }; t.place[k] + d >= b[k] && t.place[k] - d <= b[k + 3] });
+        let on: Vec<Id> = roads.iter().copied().filter(|&id| track.mesh(id).is_some_and(|m| touches(&m.bounds))).collect();
+        if on.is_empty() {
+            say(thing, false, "It is too far from the road: it can't burst there.");
+            continue;
+        }
+        many += 1;
+        let mut whole = (vec![t], on);
+        chains.retain_mut(|c| {
+            let apart = !c.1.iter().any(|id| whole.1.contains(id));
+            if !apart {
+                whole.0.splice(0..0, std::mem::take(&mut c.0));
+                whole.1.append(&mut c.1);
+            }
+            apart
+        });
+        whole.1.sort_unstable_by_key(|id| id.0);
+        whole.1.dedup();
+        chains.push(whole);
+    }
+    if many > MOST_TRIGGERS {
+        say(None, true, &format!("{many} things burst or fall: the game has room for {MOST_TRIGGERS}."));
+    }
+    for (triggers, on) in chains {
+        let first = triggers.into_iter().rev().fold(None, |next, t| Some(track.add(Item::Trigger(Trigger { next, ..t }))));
+        for id in on {
+            let words = track.mesh(id).and_then(|m| m.surface).and_then(|s| track.surface(s)).map_or([0; 15], |s| s.words);
+            let surface = track.add(Item::Surface(Surface { words, trigger: first }));
+            let Item::Mesh(m) = track.item_mut(id) else { unreachable!() };
+            m.surface = Some(surface);
+        }
+    }
+    problems
 }
 
 /// The solid ground that was made, for things to stand on.
