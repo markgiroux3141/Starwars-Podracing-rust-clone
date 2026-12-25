@@ -1567,6 +1567,14 @@ fn along_the_originals() {
         assert_eq!(r.sky, n);
         assert_eq!(r.beds().any(|b| b.flies), [19, 20, 21].contains(&n), "{n}");
 
+        // The road doesn't get narrow all at once: pods run into the walls there. (But next to the start or a tube.)
+        let tubes: Vec<usize> = r.ways().iter().flatten().filter(|s| r.bed(s).flies).flat_map(|s| [s.from, s.to]).collect();
+        for s in r.ways().iter().flatten().filter(|s| ![s.from, s.to].iter().any(|k| tubes.contains(k) || *k == 0 || *k + 1 == r.points.len())) {
+            let [a, b] = [s.from, s.to].map(|k| r.point(k).unwrap());
+            let long = length(sub(b.at, a.at));
+            assert!((a.width - b.width).abs() <= 0.3 * long + 2.0, "{n}, {}: {} to {} on {long}", s.of, a.width, b.width);
+        }
+
         let new: Vec<V3> = r.ways()[0].iter().flat_map(|s| (0..20).map(|i| along(&b.path, s.from, s.to, i as f32 / 20.0)).collect::<Vec<_>>()).collect();
         let (_, path) = game.original(n).unwrap();
         let (mut old, mut k) = (vec![], 0);
@@ -1668,6 +1676,23 @@ fn along_the_originals_across_the_road() {
     for n in [0, 1, 21] {
         let (_, with, without) = all.iter().find(|a| a.0 == n).unwrap();
         assert!(with - without > 0.03, "{n}: {with} {without}");
+    }
+}
+
+/// The editor says where a road gets narrow all at once: not where it does so little by little, nor where it gets wide.
+#[test]
+fn narrow_all_at_once() {
+    let Some(game) = game("own-funnel") else { return };
+    let mut shelf = Shelf::default();
+    for (widths, said) in [([240.0, 80.0, 240.0], true), ([240.0, 200.0, 240.0], false), ([80.0, 240.0, 240.0], false)] {
+        let mut r = round(&game, &mut shelf, 0);
+        // (Two points 300 apart on the long straight.)
+        r.points[1].at = [0.0, 1180.0, 0.0];
+        (0..3).for_each(|i| r.points[i].width = if i == 0 { 240.0 } else { widths[i - 1] });
+        r.points[3].width = widths[2];
+        let b = bake(&r, &game, &mut shelf).unwrap();
+        let at: Vec<_> = b.problems.iter().filter(|p| p.text.contains("narrow all at once")).map(|p| p.at).collect();
+        assert_eq!(at, if said { vec![Some(1)] } else { vec![] }, "{widths:?}");
     }
 }
 

@@ -421,7 +421,7 @@ impl Recipe {
     }
 
     /// The point before and the one after, along its own way (of the round's points: along the round).
-    fn beside_it(&self, k: usize) -> [usize; 2] {
+    pub fn beside_it(&self, k: usize) -> [usize; 2] {
         match self.beside(k) {
             None => [-1, 1].map(|d| self.step(k, d)),
             Some((s, i)) => {

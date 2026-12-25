@@ -556,13 +556,53 @@ impl Recipe {
             b.air = b.air.take().filter(|a| *a != air);
         });
         r.air = (air != weather).then_some(air);
+        r.no_narrow_places();
         let mut r = r.settled(game, shelf)?;
+        r.funnels();
         // Where the new road lies now one sees what is under it there.
         let new = bake(&r, game, shelf)?.path;
         for s in r.ways().iter().flatten() {
             r.bed_mut(s).strips = f.strips(&r, &new, s);
         }
         r.settled(game, shelf)
+    }
+
+    /// A point much narrower than the one before it and the one after it is nearly as wide as they are: what was measured there is a rock
+    /// or a step in the road more often than a gate, and pods run into its walls.
+    fn no_narrow_places(&mut self) {
+        const NEARLY: f32 = 0.8;
+        for w in self.ways() {
+            let wide: Vec<f32> = w.iter().map(|s| self.point(s.from).unwrap().width).collect();
+            for (k, s) in w.iter().enumerate().skip(1).take(w.len().saturating_sub(2)) {
+                let least = (NEARLY * wide[k - 1].min(wide[k + 1])).round();
+                let p = self.point_mut(s.from).unwrap();
+                p.width = p.width.max(least);
+            }
+        }
+    }
+
+    /// The road gets narrow little by little: on so much of the way each side comes in by 1 at most. (Not where
+    /// the race starts, nor a tube one flies in.)
+    fn funnels(&mut self) {
+        const EACH: f32 = 7.0;
+        let (ways, last) = (self.ways(), self.points.len() - 1);
+        let all: Vec<(usize, usize)> = ways.iter().flatten().flat_map(|s| [(s.from, s.to), (s.to, s.from)]).collect();
+        let tubes: Vec<usize> = ways.iter().flatten().filter(|s| self.bed(s).flies).flat_map(|s| [s.from, s.to]).collect();
+        // (Until nothing changes: what was made narrower can make the next one so.)
+        loop {
+            let mut changed = false;
+            for &(a, b) in all.iter().filter(|(_, b)| !tubes.contains(b)) {
+                let (narrow, wide) = (self.point(a).unwrap(), self.point(b).unwrap());
+                let most = (narrow.width + 2.0 * length(sub(wide.at, narrow.at)) / EACH).round().max(if b == 0 || b == last { GRID } else { NARROWEST });
+                if wide.width > most {
+                    self.point_mut(b).unwrap().width = most;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
     }
 
     /// What can't be made of it is left out or made narrower, lower or less far to be seen, until nothing more of the kind is left.
@@ -594,11 +634,27 @@ impl Recipe {
                 }
             };
             let (mut gone, mut far): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
+            let mut kink = None;
             for p in &b.problems {
                 match (p.fault, p.at) {
                     (Fault::NoTunnel, Some(k)) => ways.iter().flatten().filter(|s| s.of == k).for_each(|s| self.bed_mut(s).roof = 0.0),
                     (Fault::NeverApart(side), _) => gone.push(side),
-                    (Fault::TooTight, Some(k)) => narrower(&mut self, k),
+                    (Fault::TooTight, Some(k)) if self.beside(k).is_none() => narrower(&mut self, k),
+                    // (Not the round where the side road leaves it: pods would run into the walls of the narrow place.)
+                    (Fault::TooTight, Some(k)) => {
+                        let ends: Vec<usize> = ways.iter().flatten().filter(|s| s.of == k).flat_map(|s| [s.from, s.to]).filter(|&k| self.beside(k).is_some()).collect();
+                        for &k in &ends {
+                            let p = self.point_mut(k).unwrap();
+                            p.width = (p.width * LESS).round().max(NARROWEST);
+                        }
+                        // The one where the way bends more.
+                        let bend = |k: &usize| {
+                            let [before, after] = self.beside_it(*k).map(|k| self.point(k).unwrap().at);
+                            let at = self.point(*k).unwrap().at;
+                            dot(unit(sub(at, before)), unit(sub(after, at)))
+                        };
+                        kink = ends.into_iter().min_by(|a, b| bend(a).total_cmp(&bend(b))).or(kink);
+                    }
                     (Fault::Over { low, up, need, aside }, Some(high)) => {
                         let roofed = ways.iter().flatten().filter(|s| s.of == low).map(|s| self.bed(s).roof).fold(0.0, f32::max);
                         let before = self.clone();
@@ -643,6 +699,10 @@ impl Recipe {
                 k += 1;
                 !gone.contains(&(k - 1))
             });
+            // Where a side road is as narrow as can be and still bends too much, it does without the point.
+            if let Some(k) = kink.filter(|&k| self == was && self.beside(k).is_some_and(|(side, _)| self.sides[side].points.len() > 1)) {
+                self.remove(&[k])?;
+            }
             if self == was && !patient {
                 break;
             }

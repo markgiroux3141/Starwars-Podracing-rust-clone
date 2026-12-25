@@ -1928,6 +1928,13 @@ fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, air: &Air) {
         if tight {
             say(Some(k), false, Fault::TooTight, "The bend is too tight for a road this wide.".into());
         }
+        // (Seen in races: from 230 to 80 on 330 five of seven races had pods stuck at the walls there.)
+        if let Some(way) = ways.iter().flatten().find(|w| w.of == k && !r.bed(w).flies) {
+            let (a, b) = (r.point(way.from).unwrap(), r.point(way.to).unwrap());
+            if b.width < 0.6 * a.width && a.width - b.width > 0.4 * length(sub(b.at, a.at)) {
+                say(Some(k), false, Fault::Other, "The road gets narrow all at once: pods run into its walls. Let it get narrow little by little.".into());
+            }
+        }
         // (One flies up and down a tube, but its ends are for driving.)
         let level = |i: usize| rows[i].flight == 0 || i.checked_sub(1).is_none_or(|b| rows[b].flight == 0) || rows[i].flight & LAND != 0;
         let steep = here.iter().filter(|&&i| level(i)).map(|&i| rows[i].ahead[2].abs() / rows[i].ahead[0].hypot(rows[i].ahead[1]).max(0.01)).fold(0.0, f32::max);
