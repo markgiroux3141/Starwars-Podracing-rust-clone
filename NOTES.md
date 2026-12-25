@@ -730,6 +730,13 @@ A program of its own, `cargo run --release -p editor`: opens the 25 tracks and m
 - **Order**: (1) reader and writer, (2) `racer --race`, (3) viewer, (4) changing an original, (5) new tracks from a path, (6) scenery, glTF, surfaces and triggers of one's own.
 - **Licences:** blender-swe1r is GPL, SW_RACER_RE AGPL: facts only.
 
+**Things that move** (`moving.rs`). Facts:
+- An animation (75 words, times, values, a node or material) is of a kind, `[+0x100] & 0xF`: 8 turns a `0xD065` node (an axis and degrees at each time, taken over as quaternions by the shorter way round, `func_80005F54`), 9 moves it (three floats), 11 and 12 run a texture. The originals have 266 turns, 292 moves, 72 that run, and none that makes a node larger. For ever round: kinds `0x11000038`/`39`, the time at `+0xF4`, `+0xF8`, `+0xFC`, `+0x108`, `+0x10C`, 1.0 at `+0x110`, 1 at `+0x128`. The game keeps the time an animation has got to at `+0x114`, and the list of all of them at `0x800AF4C0` (how many: `0x8009A2A0`).
+- **An axis within 3 degrees of upright counts as upright** (0.999, `func_800175E0`), and a turn of less than 0.36 degrees is none (`func_800829F4`). So a copied turn must be left as it is, and what it hangs in turned: the two put into one have another axis.
+- What a node moves is solid where it is at the moment: a pod gets under a hut that has gone up. The game starts all animations of a track with the track, before the countdown.
+- **Checked:** all 287 things of the originals that move, put down turned and of another size, are at six moments within 2 of where they would be there; and the nodes in a race are where the test reckons them for the time the game has reached (27 nodes, 120 times).
+- What an original's piece hangs in is taken along unless a node goes with the camera or turns about a pivot (`[+0xC] & 0x10`): such a piece stands still.
+
 ### What the tracks contain (the yardstick for the editor)
 The aim: a new track can have everything an original has. Counted by `cargo run --release -p editor --example catalogue` (it also says which track has what how often). The lap is along the first way at each fork. Kinds by the game's names (`ground.rs` says what they do).
 
@@ -777,8 +784,8 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 | Snow or rain not falling in a place (NSnw), mirrors (Mirr), Side | 7, 9, 5 tracks | yes; whether one sees anything in a mirror isn't looked at yet |
 | Light and fog of a place's own, echo | all; echo 16 | yes, for the whole track and by stretch |
 | Zones: parts of a track that are only there from some places | all | not needed: all of a new track is always there, and it can be as long as the longest original |
-| Textures that run (water, lava) | 20 tracks | yes, on the road, strips, walls, banks and land; not on scenery |
-| Things that move and turn | all move something, 23 turn something | no |
+| Textures that run (water, lava) | 20 tracks | yes, on the road, strips, walls, banks and land; scenery keeps what runs on it |
+| Things that move and turn | all move something, 23 turn something | yes: 287 things of the originals keep their movement; and anything can turn, or go there and back |
 | Triggers | 21 (all but 9, 10, 11, 16) | things that burst (four planets) and things that fall: yes. The others no; they can be copied and moved in an original |
 | Light streaks (`"Data"`, **guess**) | 12 | no |
 | Pieces shown by a trigger | 6, 7, 8, 17, 18 | no |
@@ -794,7 +801,7 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 - *A model of the planet's put there, nothing else found:* 208 (0, 1), 211 (13, 14, 15, 17, 18), 308 (6, 7, 8), 310 (17, 18).
 - *Not known:* 107 (20), 301 (22), 503 (15).
 
-**The order that seems best** for the rest: things that move; more triggers, each seen in a race first; no weight last.
+**The order that seems best** for the rest: more triggers, each seen in a race first; light streaks; no weight last.
 
 ## Upstream projects (checked 2026-09-28)
 

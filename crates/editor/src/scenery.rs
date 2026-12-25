@@ -7,13 +7,14 @@ use std::sync::Arc;
 use assets::track::{Faces, Id, Item, Material, Mesh, Node, Seen, Shape, Surface, Track, Vertex};
 use assets::Spline;
 
-use crate::bake::{copied_part, light, material_of, seen};
+use crate::bake::{copied_part, group_node, light, material_of, seen};
 use crate::change::{fit_mesh, reshape, Move, State};
 use crate::draw::{self, Camera, Canvas, Layers};
 use crate::game::Game;
-use crate::maths::{add, bounds, cross, length, placed, sub, times, undone, unit, Pose, V3};
+use crate::maths::{add, bounds, cross, length, placed, sub, times, undone, unit, within, Pose, HERE, V3};
 use crate::model::{self, Dress, Model};
-use crate::recipe::{Outcome, Source, GROUNDS};
+use crate::moving::{kept_from, moved_nodes, Chain};
+use crate::recipe::{Outcome, Source, Thing, GROUNDS};
 use crate::scene::{corners, footprint, Scene, What};
 
 /// Something that can be put beside a road.
@@ -45,6 +46,17 @@ struct Part {
     /// The game shows it, and pods run into it.
     seen: bool,
     solid: bool,
+    /// What moves it.
+    chain: Option<Chain>,
+}
+
+/// What became of a thing in a new track.
+#[derive(Default)]
+pub struct Made {
+    /// The nodes that have it all.
+    pub nodes: Vec<Id>,
+    /// Its pieces, each with the pose of the nodes above it at the start.
+    pub pieces: Vec<(Id, Pose)>,
 }
 
 /// Wider than this is a part of the landscape.
@@ -61,6 +73,7 @@ pub fn of_track(game: &Game, n: usize) -> Outcome<Vec<Arc<Prop>>> {
     let state = State::new(track, path);
     let scene = Scene::new(&state.track, &state.spline, game.places[n].course, game);
     let track = Arc::new(state.track);
+    let moved = moved_nodes(&track);
     let mut out: Vec<Prop> = vec![];
     let mut shapes: Vec<Vec<(Option<u32>, usize, usize)>> = vec![];
     let mut wide: Vec<f32> = vec![];
@@ -68,7 +81,7 @@ pub fn of_track(game: &Game, n: usize) -> Outcome<Vec<Arc<Prop>>> {
         let (mut parts, mut places, mut faces) = (vec![], vec![], 0);
         for &id in &ids {
             let (p, m) = (scene.piece(id).unwrap(), track.mesh(id).unwrap());
-            let part = Part { mesh: id, pose: p.pose, seen: p.seen && m.seen.is_some(), solid: p.solid && m.points.is_some() };
+            let part = Part { mesh: id, pose: p.pose, seen: p.seen && m.seen.is_some(), solid: p.solid && m.points.is_some(), chain: Chain::of(&track, p, &moved) };
             if p.backdrop || !(part.seen || part.solid) || undone(&p.pose).is_none() {
                 continue;
             }
@@ -276,12 +289,70 @@ impl Prop {
         }
     }
 
-    /// Its pieces, put into a track; they still need a group. If it is to be solid and wasn't, what is seen of it is.
-    pub fn put(&self, to: &mut Track, m: &Move, solid: bool, shared: &mut Shared) -> Outcome<Vec<Id>> {
+    /// Something of it moves in the original it is from.
+    pub fn moves(&self) -> bool {
+        matches!(&self.body, Body::Original(_, parts) if parts.iter().any(|p| p.chain.is_some()))
+    }
+
+    /// The original it is from.
+    pub fn track(&self) -> Option<&Arc<Track>> {
+        if let Body::Original(track, _) = &self.body { Some(track) } else { None }
+    }
+
+    /// The thing put into a track as it is wanted there, its foot at a place.
+    pub fn stand(&self, to: &mut Track, t: &Thing, foot: V3, shared: &mut Shared) -> Outcome<Made> {
+        let m = self.moved_to(foot, t.turn, t.size);
+        let Some(motion) = t.motion.as_ref().filter(|m| m.moves()) else { return self.put(to, &m, t.solid, t.still, shared) };
+        let middle = m.place(times(add(self.low, self.high), 0.5));
+        let mut made = self.put(to, &kept_from(&m, middle), t.solid, t.still, shared)?;
+        made.nodes = vec![motion.put(to, middle, t.turn, made.nodes)];
+        let mut out = HERE;
+        out[9..].copy_from_slice(&middle);
+        made.pieces.iter_mut().for_each(|p| p.1 = within(&out, &p.1));
+        Ok(made)
+    }
+
+    /// Put into a track. If it is to be solid and wasn't, what is seen of it is. What moved there still moves, unless it is to stand
+    /// still.
+    pub fn put(&self, to: &mut Track, m: &Move, solid: bool, still: bool, shared: &mut Shared) -> Outcome<Made> {
+        let mut made = Made::default();
+        let mut hang = |to: &mut Track, chain: Option<(&Track, &Chain)>, meshes: Vec<Id>| {
+            if meshes.is_empty() {
+                return;
+            }
+            let group = group_node(to, &meshes);
+            let (node, pose) = chain.map_or((group, HERE), |(from, c)| c.put(from, to, m, vec![group]));
+            made.nodes.push(node);
+            made.pieces.extend(meshes.into_iter().map(|id| (id, pose)));
+        };
         let (track, parts) = match &self.body {
             Body::Original(track, parts) => (track, parts),
-            Body::File(model) => return put_model(model, to, m, solid, shared),
+            Body::File(model) => {
+                let meshes = put_model(model, to, m, solid, shared)?;
+                hang(to, None, meshes);
+                return Ok(made);
+            }
         };
+        let chain = |p: &Part| p.chain.as_ref().filter(|_| !still).map(|c| c.last());
+        let mut movers: Vec<Option<Id>> = vec![None];
+        for p in parts {
+            if !movers.contains(&chain(p)) {
+                movers.push(chain(p));
+            }
+        }
+        for mover in movers {
+            let with: Vec<&Part> = parts.iter().filter(|p| chain(p) == mover).collect();
+            let chain = with.iter().find_map(|p| p.chain.as_ref()).filter(|_| mover.is_some());
+            let meshes = self.meshes(track, &with, chain.is_some(), to, m, solid, shared)?;
+            hang(to, chain.map(|c| (&**track, c)), meshes);
+        }
+        Ok(made)
+    }
+
+    /// These parts as pieces of another track, or of a node there that moves.
+    #[allow(clippy::too_many_arguments)]
+    fn meshes(&self, track: &Track, parts: &[&Part], hung: bool, to: &mut Track, m: &Move, solid: bool, shared: &mut Shared) -> Outcome<Vec<Id>> {
+        let larger = Move { size: m.size, ..Move::about([0.0; 3]) };
         let mut out = vec![];
         let as_seen = solid && !self.solid();
         for p in parts {
@@ -310,8 +381,10 @@ impl Prop {
                 (mesh.points, mesh.lengths, mesh.groups) = (None, None, 0);
             }
             let id = to.add(Item::Mesh(mesh));
-            let origin = placed(&p.pose, [0.0; 3]);
-            reshape(to, id, |q| m.place(placed(&p.pose, q)), |n| m.way(sub(placed(&p.pose, n), origin)))?;
+            // (In a node that moves only what it isn't told by that.)
+            let (pose, m) = p.chain.as_ref().filter(|_| hung).map_or((&p.pose, m), |c| (&c.rest, &larger));
+            let origin = placed(pose, [0.0; 3]);
+            reshape(to, id, |q| m.place(placed(pose, q)), |n| m.way(sub(placed(pose, n), origin)))?;
             out.push(id);
         }
         Ok(out)
@@ -323,9 +396,10 @@ impl Prop {
         // (Small things keep whole numbers, so this one is made larger.)
         let tall = self.high[2] - self.low[2];
         let size = (1500.0 / self.wide().max(tall).max(1.0)).min(20.0);
-        let children = self.put(&mut t, &self.moved_to([0.0; 3], 0.0, size), false, &mut Shared::new()).unwrap_or_default().into_iter().map(Some).collect();
-        let group = t.add(Item::Node(Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children, shape: Shape::Group { bounds: [0.0; 6], lists: [0; 2] } }));
-        t.heads = vec![Some(group)];
+        let made = self.put(&mut t, &self.moved_to([0.0; 3], 0.0, size), false, true, &mut Shared::new()).unwrap_or_default();
+        let children = made.nodes.into_iter().map(Some).collect();
+        let whole = t.add(Item::Node(Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children, shape: Shape::Plain }));
+        t.heads = vec![Some(whole)];
         let scene = Scene::new(&t, &Spline { unknown: 0, segments: 0, points: vec![] }, 0, game);
         let (low, high) = scene.bounds;
         let middle = times(add(low, high), 0.5);

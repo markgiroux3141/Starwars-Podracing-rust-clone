@@ -1,14 +1,17 @@
 //! Tracks of one's own: the shape that is made of a recipe, and its files. Skipped, loudly, without the folder `assets/`. What they
 //! write goes to `target/`.
 
+mod moving;
+
 use std::path::{Path, PathBuf};
 
 use assets::track::{Id, Layout, Track};
 use editor::bake::{bake, weight, Baked, Shelf, ROOM};
 use editor::game::Game;
-use editor::maths::{add, cross, dot, sub, times, unit, V3};
+use editor::maths::{add, cross, dot, length, placed, sub, times, unit, V3, HERE};
+use editor::moving::moved_nodes;
 use editor::own::{self, Own, Saved};
-use editor::recipe::{Air, Named, Recipe, Source, Stretch, Strip, Thing, ABOVE};
+use editor::recipe::{About, Air, Motion, Named, Recipe, Source, Stretch, Strip, Thing, ABOVE};
 use editor::scene::{along, Scene};
 
 fn root() -> PathBuf {
@@ -376,14 +379,16 @@ fn a_side_road_that_never_leaves() {
 fn some(shelf: &mut Shelf, game: &Game, track: usize, wide: f32, at: [f32; 2]) -> Thing {
     let all = shelf.props(game, track).unwrap();
     let p = all.iter().find(|p| p.solid() && (p.wide() / wide - 1.0).abs() < 0.35).unwrap();
-    Thing { source: p.source.clone(), at, up: 0.0, turn: 0.0, size: 1.0, solid: true, bursts: false }
+    Thing { source: p.source.clone(), at, up: 0.0, turn: 0.0, size: 1.0, solid: true, bursts: false, still: false, motion: None }
 }
 
 /// Of all places of a thing's pieces the box around them.
 fn around(b: &Baked, k: usize) -> (V3, V3) {
     let places = b.things.iter().filter(|t| *t.1 == k).flat_map(|t| {
         let m = b.track.mesh(*t.0).unwrap();
-        m.points.iter().flatten().copied().chain(m.seen.iter().flat_map(|s| s.vertices.iter().map(|v| v.place))).map(|p| p.map(f32::from)).collect::<Vec<_>>()
+        // (What moves is kept in a node of its own.)
+        let pose = b.poses.get(t.0).copied().unwrap_or(HERE);
+        m.points.iter().flatten().copied().chain(m.seen.iter().flat_map(|s| s.vertices.iter().map(|v| v.place))).map(|p| placed(&pose, p.map(f32::from))).collect::<Vec<_>>()
     });
     editor::maths::bounds(places).unwrap()
 }
@@ -399,7 +404,7 @@ fn all_there_is_to_put_down() {
         assert!(all.iter().filter(|p| p.wide() <= editor::scenery::LARGE).count() > 20, "track {track}");
         for part in all.chunks(40) {
             let mut r = round(&game, &mut shelf, 0);
-            r.things = part.iter().map(|p| Thing { source: p.source.clone(), at: [0.0, -4000.0], up: 0.0, turn: 0.0, size: 1.0, solid: true, bursts: false }).collect();
+            r.things = part.iter().map(|p| Thing { source: p.source.clone(), at: [0.0, -4000.0], up: 0.0, turn: 0.0, size: 1.0, solid: true, bursts: false, still: false, motion: None }).collect();
             let r = Recipe::of(&r.text()).unwrap();
             let b = bake(&r, &game, &mut shelf).unwrap();
             assert!(!b.problems.iter().any(|p| p.text.contains("nothing like that")), "track {track}: {:?}", b.problems);
@@ -673,7 +678,7 @@ fn with_hut(name: &str) -> Option<Game> {
 }
 
 fn hut(at: [f32; 2]) -> Thing {
-    Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 0.0, size: 1.0, solid: true, bursts: false }
+    Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 0.0, size: 1.0, solid: true, bursts: false, still: false, motion: None }
 }
 
 /// What Blender wrote (`tests/data/hut.py`): the hut stands upright, as large as there, with its pictures and colours; its solid
@@ -795,7 +800,7 @@ fn bursting_and_falling() {
     let mut r = Own::new(&game, &mut shelf, 0, 0).unwrap().doc.now;
     std::fs::create_dir_all(game.custom.join("scenery")).unwrap();
     std::fs::copy(root().join("crates/editor/tests/data/hut.glb"), game.custom.join("scenery/hut.glb")).unwrap();
-    let hut = |at: V3, x: f32| Thing { source: Source::File("hut.glb".into()), at: [at[0] + x, at[1]], up: 0.0, turn: 20.0, size: 0.8, solid: true, bursts: true };
+    let hut = |at: V3, x: f32| Thing { source: Source::File("hut.glb".into()), at: [at[0] + x, at[1]], up: 0.0, turn: 20.0, size: 0.8, solid: true, bursts: true, still: false, motion: None };
     let points: Vec<V3> = r.points.iter().map(|p| p.at).collect();
     // (On the points: where one piece of the road ends and the next begins.)
     r.things = vec![hut(points[2], 0.0), hut(points[2], 60.0), hut(points[5], 0.0), hut(points[8], -30.0)];
@@ -845,4 +850,214 @@ fn bursting_and_falling() {
     r.place = 0;
     r.things = (0..31).map(|k| hut(points[k % 14], 6.0 * (k / 14) as f32)).collect();
     assert!(said(&r, &mut shelf).iter().any(|p| p.stops));
+}
+
+/// Every place of a piece's, seen or solid.
+fn places(track: &Track, id: Id) -> Vec<V3> {
+    let m = track.mesh(id).unwrap();
+    let mut all: Vec<[i16; 3]> = m.points.iter().flatten().copied().chain(m.seen.iter().flat_map(|s| s.vertices.iter().map(|v| v.place))).collect();
+    all.sort();
+    all.dedup();
+    all.into_iter().map(|p| p.map(f32::from)).collect()
+}
+
+/// Seconds at which things that move are looked at.
+const MOMENTS: [f32; 6] = [0.0, 0.7, 2.9, 7.3, 19.1, 100.3];
+
+/// Everything of these tracks that moves there, put down turned and of another size: each corner of it is at all times where a corner
+/// of it is there at that time, moved as the whole thing is. Told to stand still, nothing of it moves.
+fn moves_as_there(name: &str, tracks: &[usize]) {
+    let Some(game) = game(name) else { return };
+    let mut shelf = Shelf::default();
+    let (mut many, mut corners) = (0, 0);
+    for &n in tracks {
+        let props: Vec<_> = shelf.props(&game, n).unwrap().iter().filter(|p| p.moves()).cloned().collect();
+        let (from, path) = game.original(n).unwrap();
+        let there = Scene::new(&from, &path, game.places[n].course, &game);
+        let moved = moved_nodes(&from);
+        // The corners of all pieces, and where they are at each moment.
+        let pieces: Vec<([f32; 6], Vec<[V3; 6]>)> = there.pieces.iter().filter(|p| !p.backdrop).map(|p| {
+            let poses = MOMENTS.map(|t| moving::at(&from, &p.way, &moved, t));
+            let all: Vec<[V3; 6]> = places(&from, p.mesh).into_iter().map(|q| poses.map(|pose| placed(&pose, q))).collect();
+            let (low, high) = editor::maths::bounds(all.iter().map(|q| q[0])).unwrap_or(([0.0; 3], [0.0; 3]));
+            ([low[0], low[1], low[2], high[0], high[1], high[2]], all)
+        }).collect();
+        for part in props.chunks(12) {
+            let mut r = round(&game, &mut shelf, 0);
+            r.things = part.iter().enumerate().map(|(k, p)| Thing { source: p.source.clone(), at: [-300.0, -4000.0], up: 0.0, turn: 25.0 * k as f32 - 100.0, size: [1.0, 0.7, 1.4][k % 3], solid: true, bursts: false, still: false, motion: None }).collect();
+            let b = bake(&r, &game, &mut shelf).unwrap();
+            let here = scene(&game, &b);
+            let ours = moved_nodes(&b.track);
+            for (k, p) in part.iter().enumerate() {
+                let t = &r.things[k];
+                let by = p.moved_to(b.feet[k], t.turn, t.size);
+                let Source::Original { middle, size, .. } = &p.source else { unreachable!() };
+                let near: Vec<&(_, Vec<[V3; 6]>)> = pieces.iter().filter(|(b, _)| (0..3).all(|j| b[j] <= middle[j] + size[j] / 2.0 + 2.0 && b[j + 3] >= middle[j] - size[j] / 2.0 - 2.0)).collect();
+                let want: Vec<[V3; 6]> = near.iter().flat_map(|n| &n.1).map(|q| q.map(|q| by.place(q))).collect();
+                let mut most = 0.0f32;
+                for piece in here.pieces.iter().filter(|q| b.things.get(&q.mesh) == Some(&k)) {
+                    let poses = MOMENTS.map(|t| moving::at(&b.track, &piece.way, &ours, t));
+                    assert!(b.poses.get(&piece.mesh).is_none_or(|p| moving::apart(p, &piece.pose, 100.0) < 0.01));
+                    for q in places(&b.track, piece.mesh) {
+                        let got = poses.map(|pose| placed(&pose, q));
+                        most = got.iter().map(|&g| length(sub(g, got[0]))).fold(most, f32::max);
+                        let off = |w: &[V3; 6]| (0..6).map(|j| length(sub(w[j], got[j]))).fold(0.0, f32::max);
+                        let best = want.iter().filter(|w| (0..3).all(|j| (w[0][j] - got[0][j]).abs() < 2.0)).map(off).fold(f32::MAX, f32::min);
+                        assert!(best < 2.0, "track {n}, {:?}: {got:?} is off by {best}", p.source);
+                        corners += 1;
+                    }
+                }
+                assert!(most > 0.5, "track {n}, {:?} doesn't move", p.source);
+                many += 1;
+            }
+            r.things.iter_mut().for_each(|t| t.still = true);
+            let b = bake(&r, &game, &mut shelf).unwrap();
+            // (The one that is left moves what the flight before the race looks at.)
+            assert!(moved_nodes(&b.track).len() == 1 && b.poses.is_empty());
+        }
+    }
+    println!("{many} things with {corners} corners");
+    assert!(many > 20 && corners > 1000);
+}
+
+#[test]
+fn moves_as_there_1() {
+    moves_as_there("moves-1", &[0, 1, 4, 6, 7, 8]);
+}
+
+#[test]
+fn moves_as_there_2() {
+    moves_as_there("moves-2", &[9, 10, 11, 12, 13]);
+}
+
+#[test]
+fn moves_as_there_3() {
+    moves_as_there("moves-3", &[14, 17, 18, 19]);
+}
+
+#[test]
+fn moves_as_there_4() {
+    moves_as_there("moves-4", &[20, 21, 22, 23, 24]);
+}
+
+/// Movement of one's own: turning on the spot about each axis, and there and back; by the thing's own right, ahead and up, about its
+/// middle, at the speed that was asked for. What moves over the road is said to be in the way though it begins beside it.
+#[test]
+fn movement_of_ones_own() {
+    let Some(game) = with_hut("motion") else { return };
+    let mut shelf = Shelf::default();
+    let mut r = round(&game, &mut shelf, 0);
+    let moves = |turns: f32, about: About, goes: V3, seconds: f32| Some(Motion { turns, about, goes, seconds });
+    let wanted = [
+        moves(90.0, About::Upright, [0.0; 3], 4.0),
+        moves(-45.0, About::Across, [0.0; 3], 4.0),
+        moves(200.0, About::Ahead, [0.0; 3], 4.0),
+        moves(0.0, About::Upright, [40.0, 100.0, 30.0], 5.0),
+        moves(30.0, About::Upright, [0.0, 0.0, 60.0], 3.0),
+    ];
+    r.things = wanted.iter().enumerate().map(|(k, m)| Thing { turn: 40.0, size: 1.5, motion: m.clone(), ..hut([300.0 * k as f32, -4000.0]) }).collect();
+    let r = Recipe::of(&r.text()).unwrap();
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    assert!(b.problems.is_empty(), "{:?}", b.problems);
+    let still = bake(&Recipe { things: r.things.iter().map(|t| Thing { motion: None, ..t.clone() }).collect(), ..r.clone() }, &game, &mut shelf).unwrap();
+    let (s, moved, plain) = (scene(&game, &b), moved_nodes(&b.track), scene(&game, &still));
+    let (sin, cos) = 40f32.to_radians().sin_cos();
+    let (right, ahead, up) = ([cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0]);
+    for (k, m) in wanted.iter().flatten().enumerate() {
+        let (low, high) = around(&still, k);
+        assert!(editor::maths::bounds([around(&b, k).0, around(&b, k).1, low, high]).is_some_and(|(l, h)| length(sub(l, low)) < 3.0 && length(sub(h, high)) < 3.0), "at the start it isn't where it stands");
+        // (The middle of the hut as it was made, upright: that of its box when it isn't turned.)
+        let prop = shelf.prop(&game, &r.things[k].source).unwrap();
+        let middle = prop.moved_to(b.feet[k], 40.0, 1.5).place(times(add(prop.low, prop.high), 0.5));
+        let axis = match m.about { About::Upright => up, About::Across => right, About::Ahead => ahead };
+        let corners: Vec<V3> = plain.pieces.iter().filter(|p| still.things.get(&p.mesh) == Some(&k)).flat_map(|p| places(&still.track, p.mesh)).collect();
+        for t in [0.0, 0.31, 1.0, 1.77, 2.5, 3.9, 11.3] {
+            let (sin, cos) = (m.turns * t).to_radians().sin_cos();
+            let turned = |p: V3| {
+                let q = sub(p, middle);
+                add(add(times(q, cos), times(cross(axis, q), sin)), times(axis, dot(axis, q) * (1.0 - cos)))
+            };
+            let gone = (1.0 - (t / m.seconds * std::f32::consts::TAU).cos()) / 2.0;
+            let way = add(add(times(right, m.goes[0]), times(ahead, m.goes[1])), times(up, m.goes[2]));
+            // (Between two of the 16 places it goes straight.)
+            let slack = 2.0 + length(way) * 0.011;
+            let want: Vec<V3> = corners.iter().map(|&p| add(add(middle, turned(p)), times(way, gone))).collect();
+            for p in s.pieces.iter().filter(|p| b.things.get(&p.mesh) == Some(&k)) {
+                let pose = moving::at(&b.track, &p.way, &moved, t);
+                for q in places(&b.track, p.mesh) {
+                    let got = placed(&pose, q);
+                    let off = want.iter().map(|&w| length(sub(w, got))).fold(f32::MAX, f32::min);
+                    assert!(off < slack, "{m:?} after {t} s: {got:?} is off by {off}");
+                }
+            }
+        }
+    }
+
+    // Beside the road (which lies 57 higher there), but its way goes up and over it; high above it, nobody is in its way.
+    let (one, next) = (r.points[7].at, r.points[8].at);
+    let ahead = unit(sub(next, one));
+    let beside = add(one, times([ahead[1], -ahead[0], 0.0], 330.0));
+    let to = sub(one, beside);
+    let mut r = Recipe { things: vec![Thing { motion: moves(0.0, About::Upright, [to[0], to[1], 60.0], 4.0), ..hut([beside[0], beside[1]]) }], ..r };
+    let said = |r: &Recipe, shelf: &mut Shelf| bake(r, &game, shelf).unwrap().problems;
+    let way = said(&r, &mut shelf);
+    assert!(way.len() == 1 && way[0].thing == Some(0) && !way[0].stops, "{way:?}");
+    r.things[0].up = 300.0;
+    assert!(said(&r, &mut shelf).is_empty());
+    (r.things[0].up, r.things[0].motion) = (0.0, None);
+    assert!(said(&r, &mut shelf).is_empty());
+}
+
+/// Water that runs on something of an original runs on in a new track, as fast; on one that is there twice too.
+#[test]
+fn what_runs_there_runs_here() {
+    let Some(game) = game("runs") else { return };
+    let mut shelf = Shelf::default();
+    let running = |t: &Track| -> std::collections::HashMap<Id, ([u32; 75], Vec<f32>)> {
+        t.anims.iter().flatten().filter_map(|&a| {
+            let assets::track::Item::Anim(a) = t.item(a) else { return None };
+            let to = a.target?.item;
+            t.material(to)?;
+            let assets::track::Values::Numbers(v) = &a.values else { return None };
+            Some((to, (a.words, v.clone())))
+        }).collect()
+    };
+    let (mut many, mut pieces, r) = (0, 0, round(&game, &mut shelf, 0));
+    for n in 0..game.places.len() {
+        let (from, path) = game.original(n).unwrap();
+        let there = Scene::new(&from, &path, game.places[n].course, &game);
+        let runs = running(&from);
+        if runs.is_empty() {
+            continue;
+        }
+        for p in shelf.props(&game, n).unwrap().iter().filter(|p| p.wide() <= editor::scenery::LARGE) {
+            let t = Thing { source: p.source.clone(), at: [0.0, -4000.0], up: 0.0, turn: 10.0, size: 1.0, solid: false, bursts: false, still: true, motion: None };
+            // (A quick look first whether anything of that kind is near.)
+            let Source::Original { middle, size, .. } = p.source else { unreachable!() };
+            let near = |id: Id| there.bounds_of(&from, id).is_some_and(|(l, h)| (0..3).all(|j| l[j] >= middle[j] - size[j] / 2.0 - 1.0 && h[j] <= middle[j] + size[j] / 2.0 + 1.0));
+            let near: Vec<_> = there.pieces.iter().filter(|q| !q.backdrop && q.seen && near(q.mesh) && from.mesh(q.mesh).unwrap().material.is_some_and(|m| runs.contains_key(&m))).collect();
+            if near.is_empty() {
+                continue;
+            }
+            let b = bake(&Recipe { things: vec![t.clone(), Thing { at: [500.0, -4000.0], ..t }], ..r.clone() }, &game, &mut shelf).unwrap();
+            let ours = running(&b.track);
+            for k in 0..2 {
+                let by = p.moved_to(b.feet[k], 10.0, 1.0);
+                let made: Vec<(Vec<V3>, Option<Id>)> = b.things.iter().filter(|t| *t.1 == k).map(|t| (places(&b.track, *t.0), b.track.mesh(*t.0).unwrap().material)).collect();
+                for q in &near {
+                    let want: Vec<V3> = places(&from, q.mesh).into_iter().map(|c| by.place(placed(&q.pose, c))).collect();
+                    // (The box can have pieces of a neighbour in it, which aren't there now.)
+                    let same = |m: &&(Vec<V3>, Option<Id>)| want.iter().all(|&w| m.0.iter().any(|&g| length(sub(w, g)) < 1.5));
+                    let made: Vec<Id> = made.iter().filter(same).filter_map(|m| m.1).collect();
+                    if !made.is_empty() {
+                        assert!(made.iter().any(|m| ours.get(m) == Some(&runs[&from.mesh(q.mesh).unwrap().material.unwrap()])), "track {n}, {:?}: {:?}", p.source, q.mesh);
+                        pieces += 1;
+                    }
+                }
+            }
+            many += 1;
+        }
+    }
+    println!("{pieces} running pieces of {many} things");
+    assert!(many > 5 && pieces > 20);
 }

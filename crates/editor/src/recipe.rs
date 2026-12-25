@@ -174,7 +174,41 @@ pub struct Thing {
     pub solid: bool,
     /// It bursts when a pod hits it, once in a race.
     pub bursts: bool,
+    /// It stands still, though it moves in the original it is from.
+    pub still: bool,
+    /// A movement of one's own.
+    pub motion: Option<Motion>,
 }
+
+/// How a thing moves, again and again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Motion {
+    /// Degrees a second, about the middle of it.
+    pub turns: f32,
+    pub about: About,
+    /// So far to its right, ahead and up, and back again; and how long that takes.
+    pub goes: V3,
+    pub seconds: f32,
+}
+
+/// What a thing turns about, as it stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum About {
+    /// Like a top.
+    Upright,
+    /// Like a wheel that comes nearer.
+    Across,
+    /// Like a propeller seen from the front.
+    Ahead,
+}
+
+impl About {
+    pub const ALL: [(About, &str); 3] = [(About::Upright, "upright"), (About::Across, "across"), (About::Ahead, "ahead")];
+}
+
+/// The fastest a thing may turn (degrees a second), and the shortest and longest way there and back (seconds).
+pub const QUICKEST: f32 = 1440.0;
+pub const TAKES: [f32; 2] = [0.5, 600.0];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recipe {
@@ -568,7 +602,7 @@ impl Recipe {
                     Source::Original { track, middle, size } => format!("\"track\": {track}, \"there\": {middle:?}, \"large\": {size:?}"),
                     Source::File(name) => format!("\"file\": {}", Value::from(name.as_str())),
                 };
-                writeln!(t, "    {{{source}, \"at\": {:?}, \"up\": {:?}, \"turn\": {:?}, \"size\": {:?}, \"solid\": {}{}}}{end}", s.at, s.up, s.turn, s.size, s.solid, if s.bursts { ", \"bursts\": true" } else { "" }).unwrap();
+                writeln!(t, "    {{{source}, \"at\": {:?}, \"up\": {:?}, \"turn\": {:?}, \"size\": {:?}, \"solid\": {}{}}}{end}", s.at, s.up, s.turn, s.size, s.solid, moves_text(s)).unwrap();
             }
             t += "  ]";
         }
@@ -601,8 +635,9 @@ impl Recipe {
                 None => Source::Original { track: whole(s, "track")? as usize, middle: row(s, "there")?, size: row(s, "large")? },
             };
             let solid = s["solid"].as_bool().ok_or("\"solid\" is neither true nor false")?;
-            let bursts = said(s, "bursts")?;
-            Ok(Thing { source, at: row(s, "at")?, up: number(s, "up")?, turn: number(s, "turn")?, size: number(s, "size")?, solid, bursts })
+            let (bursts, still) = (said(s, "bursts")?, said(s, "still")?);
+            let motion = motion_of(&s["moves"])?;
+            Ok(Thing { source, at: row(s, "at")?, up: number(s, "up")?, turn: number(s, "turn")?, size: number(s, "size")?, solid, bursts, still, motion })
         };
         let things = v["scenery"].as_array().into_iter().flatten().enumerate().map(|(k, s)| thing(s).map_err(|e: String| format!("scenery {k}: {e}"))).collect::<Outcome<Vec<_>>>()?;
         let r = Recipe { name, place: whole(&v, "place")? as usize, sky: whole(&v, "sky")? as usize, coats, hills: number(&v, "hills")?, air: air_of(&v["air"])?, points, sides, things };
@@ -643,6 +678,28 @@ fn coat_text(c: &Named) -> String {
 fn coat_of(v: &Value) -> Outcome<Named> {
     let runs = if v["runs"].is_null() { [0.0; 2] } else { row(v, "runs")? };
     Ok(Named { track: whole(v, "track")? as usize, texture: whole(v, "texture")? as u32, size: number(v, "size")?, runs: runs.map(|r| r.clamp(-FASTEST, FASTEST)) })
+}
+
+fn moves_text(t: &Thing) -> String {
+    let mut out = String::new();
+    for (name, on) in [("bursts", t.bursts), ("still", t.still)] {
+        if on {
+            write!(out, ", \"{name}\": true").unwrap();
+        }
+    }
+    if let Some(m) = &t.motion {
+        let about = About::ALL.iter().find(|a| a.0 == m.about).unwrap().1;
+        write!(out, ", \"moves\": {{\"turns\": {:?}, \"about\": \"{about}\", \"goes\": {:?}, \"seconds\": {:?}}}", m.turns, m.goes, m.seconds).unwrap();
+    }
+    out
+}
+
+fn motion_of(v: &Value) -> Outcome<Option<Motion>> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let about = About::ALL.iter().find(|a| v["about"].as_str() == Some(a.1)).ok_or("\"about\" is neither upright, across nor ahead")?.0;
+    Ok(Some(Motion { turns: number(v, "turns")?.clamp(-QUICKEST, QUICKEST), about, goes: row(v, "goes")?, seconds: number(v, "seconds")?.clamp(TAKES[0], TAKES[1]) }))
 }
 
 fn ground_text(bits: u32) -> String {
@@ -724,8 +781,8 @@ mod tests {
         r.air = Some(Air { fog: None, echo: false, ..air });
         r.coats[3].runs = [0.5, 0.0];
         r.points[3].at = [0.1, -1.0e-7, 12345.678];
-        let rock = Thing { source: Source::Original { track: 3, middle: [1.5, 2.0, -3.0], size: [40.0, 50.0, 60.0] }, at: [100.0, -20.5], up: -4.0, turn: 90.0, size: 1.25, solid: true, bursts: true };
-        r.things = vec![rock.clone(), Thing { source: Source::File("my \"rock\".glb".into()), solid: false, bursts: false, ..rock }];
+        let rock = Thing { source: Source::Original { track: 3, middle: [1.5, 2.0, -3.0], size: [40.0, 50.0, 60.0] }, at: [100.0, -20.5], up: -4.0, turn: 90.0, size: 1.25, solid: true, bursts: true, still: true, motion: Some(Motion { turns: -45.5, about: About::Across, goes: [0.0, 100.0, 2.5], seconds: 7.0 }) };
+        r.things = vec![rock.clone(), Thing { source: Source::File("my \"rock\".glb".into()), solid: false, bursts: false, still: false, motion: None, ..rock }];
         assert_eq!(Recipe::of(&r.text()).unwrap(), r);
         assert!(Recipe::of(&r.text().replace("\"Fast\"", "\"Vast\"")).unwrap_err().contains("point 2"));
         assert!(Recipe::of("{}").is_err());

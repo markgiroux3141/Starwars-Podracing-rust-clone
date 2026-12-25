@@ -1,16 +1,18 @@
 //! Changed tracks in races: what is changed is seen, and a pod runs into it. Skipped, loudly, without the folder `assets/`. What they
 //! write goes to `target/` and, to look at, to `dumps/editor/`. Best with `--release`.
 
+mod moving;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use assets::track::Id;
+use assets::track::{Id, Item};
 use editor::change::{self, Move, State};
 use editor::document::{Document, Saved};
 use editor::bake::Shelf;
 use editor::game::Game;
 use editor::maths::{add, cross, dot, length, placed, sub, times, unit, V3};
-use editor::recipe::{Air, Knot, Named, Recipe, Source, Strip, Thing};
+use editor::recipe::{About, Air, Knot, Motion, Named, Recipe, Source, Strip, Thing};
 use editor::own::{Own, Saved as Kept};
 use editor::scene::{solid_triangles, Scene, What};
 use runtime::{Machine, Pad};
@@ -260,10 +262,10 @@ fn a_track_with_scenery() {
             let side = if k % 2 == 0 { off } else { -off };
             let half = times(add(q.at, next.at), 0.5);
             let at = [half[0] + way[1] * side, half[1] - way[0] * side];
-            r.things.push(Thing { source: p.source.clone(), at, up: p.up.min(0.0), turn: 40.0 * k as f32, size: 1.0, solid: true, bursts: false });
+            r.things.push(Thing { source: p.source.clone(), at, up: p.up.min(0.0), turn: 40.0 * k as f32, size: 1.0, solid: true, bursts: false, still: false, motion: None });
         }
         // A model of one's own with pictures of its own: beside the start, and one on the road's edge that pods come close to.
-        let own = |at: [f32; 2], size: f32| Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 120.0, size, solid: true, bursts: false };
+        let own = |at: [f32; 2], size: f32| Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 120.0, size, solid: true, bursts: false, still: false, motion: None };
         r.things.extend([own([260.0, 330.0], 3.0), own([-80.0, 480.0], 1.0)]);
     });
 }
@@ -286,7 +288,7 @@ fn a_track_with_strips_and_tunnels() {
         (9..12).for_each(|k| r.points[k].bed.falls = true);
         for (k, x) in [(4, 0.0), (9, 30.0), (10, -40.0)] {
             let at = r.points[k].at;
-            r.things.push(Thing { source: Source::File("hut.glb".into()), at: [at[0] + x, at[1]], up: 0.0, turn: 30.0, size: 0.7, solid: true, bursts: true });
+            r.things.push(Thing { source: Source::File("hut.glb".into()), at: [at[0] + x, at[1]], up: 0.0, turn: 30.0, size: 0.7, solid: true, bursts: true, still: false, motion: None });
         }
     });
 }
@@ -333,7 +335,7 @@ fn hut_in_the_way(place: usize) {
         let (mut game, mut shelf) = (Game::open(&assets, &custom).unwrap(), Shelf::default());
         let mut own = Own::new(&game, &mut shelf, place, place).unwrap();
         // (Nearly as wide as the road: no way round it. Any wider, it would stand on the walls and pods go under it.)
-        own.doc.now.things.push(Thing { source: Source::File("hut.glb".into()), at: [0.0, 520.0], up: 0.0, turn: 0.0, size: 3.0, solid: true, bursts });
+        own.doc.now.things.push(Thing { source: Source::File("hut.glb".into()), at: [0.0, 520.0], up: 0.0, turn: 0.0, size: 3.0, solid: true, bursts, still: false, motion: None });
         own.again(&game, &mut shelf).unwrap();
         assert_eq!(own.baked.problems.len(), usize::from(!bursts), "{:?}", own.baked.problems);
         own.save(&mut game, &mut shelf).unwrap();
@@ -452,4 +454,131 @@ fn goes_round(name: &str, change: impl FnOnce(&mut Recipe)) {
     let picture = gauge("Picture");
     println!("{} of them reckoned for the track", picture.used);
     assert!(most as f32 - picture.used <= 10_000.0 - picture.room, "{most} commands");
+}
+
+/// What the game makes of things that move: those of the originals, turned and resized, and some that move in a way of one's own.
+/// Each node is at every moment where the test's own reckoning has it for the time the game has reached.
+#[test]
+fn things_that_move() {
+    let assets = root().join("assets");
+    if !assets::folder::is_there(&assets).unwrap_or(false) {
+        eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
+        return;
+    }
+    let custom = root().join("target/test-editor/own-moving");
+    let _ = std::fs::remove_dir_all(&custom);
+    std::fs::create_dir_all(custom.join("scenery")).unwrap();
+    std::fs::copy(root().join("crates/editor/tests/data/hut.glb"), custom.join("scenery/hut.glb")).unwrap();
+    let (mut game, mut shelf) = (Game::open(&assets, &custom).unwrap(), Shelf::default());
+    let mut own = Own::new(&game, &mut shelf, 0, 0).unwrap();
+    // (Two from each planet's track, off the road.)
+    for (k, n) in [1, 4, 7, 9, 11, 13, 17, 20, 23].into_iter().enumerate() {
+        let all = shelf.props(&game, n).unwrap();
+        for (j, p) in all.iter().filter(|p| p.moves() && p.wide() < 500.0).take(2).enumerate() {
+            let at = [-900.0 + 450.0 * j as f32, 300.0 * k as f32 - 900.0];
+            own.doc.now.things.push(Thing { source: p.source.clone(), at, up: 0.0, turn: 50.0 * k as f32, size: 0.8, solid: true, bursts: false, still: false, motion: None });
+        }
+    }
+    let moves = [(90.0, About::Across, [0.0; 3]), (-300.0, About::Upright, [0.0; 3]), (20.0, About::Ahead, [0.0, 90.0, 40.0])];
+    for (k, (turns, about, goes)) in moves.into_iter().enumerate() {
+        let motion = Some(Motion { turns, about, goes, seconds: 3.0 });
+        own.doc.now.things.push(Thing { source: Source::File("hut.glb".into()), at: [-1500.0, 300.0 * k as f32], up: 0.0, turn: 30.0, size: 1.0, solid: true, bursts: false, still: false, motion });
+    }
+    own.again(&game, &mut shelf).unwrap();
+    assert!(!own.baked.problems.iter().any(|p| p.stops), "{:?}", own.baked.problems);
+    assert!(matches!(own.save(&mut game, &mut shelf).unwrap(), Kept::InGame));
+    // As it was written, with its animations in the order the game starts them.
+    let (track, _) = game.track(0).unwrap();
+    let anims: Vec<_> = track.anims.iter().flatten().filter_map(|&a| if let Item::Anim(a) = track.item(a) { Some(a.clone()) } else { None }).collect();
+    let machine: Arc<Machine> = racer::machine(assets::folder::cartridge(&assets, Some(&custom)).unwrap().into(), None);
+    racer::race::to_the_line(&machine, 0).unwrap();
+    racer::draw(&machine, None);
+    // The game's list of all that is animated, and in it those of the track: their numbers of keys and the times are the same.
+    let ours: Vec<u32> = machine.look(|r, _| {
+        let m = r.mem();
+        let all: Vec<u32> = (0..m.read_u32(0x8009_A2A0)).map(|k| m.read_u32(0x800A_F4C0 + 4 * k)).collect();
+        let same = |o: u32, a: &assets::track::Anim| m.read_u32(o + 0x104) == a.times.len() as u32 && a.times.iter().enumerate().all(|(k, t)| m.read_f32(m.read_u32(o + 0x11C) + 4 * k as u32) == *t);
+        let first = all.windows(anims.len()).position(|w| w.iter().zip(&anims).all(|(&o, a)| same(o, a))).expect("the track's animations run");
+        all[first..first + anims.len()].to_vec()
+    });
+    let limits = machine.look(|r, _| [0x800A_8810, 0x800A_DCF8].map(|at| r.mem().read_f32(at)));
+    assert_eq!(limits, [moving::UPRIGHT, moving::TURNED]);
+    let nodes: Vec<(Id, Vec<usize>)> = editor::moving::moved_nodes(&track).into_keys().map(|n| (n, (0..anims.len()).filter(|&k| anims[k].target.is_some_and(|t| t.item == n)).collect())).collect();
+    let (mut looked, mut most, mut began) = (0, vec![0.0f32; nodes.len()], vec![None; nodes.len()]);
+    for _ in 0..120 {
+        machine.run(5).unwrap();
+        machine.look(|r, _| {
+            let m = r.mem();
+            for (k, (node, its)) in nodes.iter().enumerate() {
+                let assets::track::Shape::Pivoted(rest, _) = &track.node(*node).unwrap().shape else { panic!("{node:?}") };
+                let now: Vec<Vec<f32>> = its.iter().map(|&a| moving::values(&anims[a], m.read_f32(ours[a] + 0x114))).collect();
+                let want = moving::posed(*rest, &now);
+                let there = m.read_u32(ours[its[0]] + 0x124);
+                let got = std::array::from_fn(|j| m.read_f32(there + 0x1C + 4 * j as u32));
+                let off = moving::apart(&want, &got, 100.0);
+                assert!(off < 0.6, "{node:?}, {its:?}: {got:?} is off by {off} from {want:?}");
+                most[k] = moving::apart(&got, began[k].get_or_insert(got), 100.0).max(most[k]);
+                looked += 1;
+            }
+        });
+    }
+    // (One moves only the place the flight before the race looks at, and that is over.)
+    let still = most.iter().filter(|&&m| m < 0.5).count();
+    println!("{} nodes looked at {looked} times; {still} stood still", nodes.len());
+    assert!(nodes.len() > 20 && still <= 3, "{most:?}");
+}
+
+/// A hut nearly as wide as the road that goes up out of the way and down again: a pod held by it gets through when it is up, and it
+/// is held where the hut is, not where it began.
+#[test]
+fn a_moving_thing_in_the_way() {
+    let assets = root().join("assets");
+    if !assets::folder::is_there(&assets).unwrap_or(false) {
+        eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
+        return;
+    }
+    let far = |name: &str, x: f32, goes: Option<V3>| {
+        let custom = root().join("target/test-editor").join(name);
+        let _ = std::fs::remove_dir_all(&custom);
+        std::fs::create_dir_all(custom.join("scenery")).unwrap();
+        std::fs::copy(root().join("crates/editor/tests/data/hut.glb"), custom.join("scenery/hut.glb")).unwrap();
+        let (mut game, mut shelf) = (Game::open(&assets, &custom).unwrap(), Shelf::default());
+        let mut own = Own::new(&game, &mut shelf, 0, 0).unwrap();
+        let motion = goes.map(|goes| Motion { turns: 0.0, about: About::Upright, goes, seconds: 6.0 });
+        own.doc.now.things.push(Thing { source: Source::File("hut.glb".into()), at: [x, 520.0], up: 0.0, turn: 0.0, size: 3.0, solid: true, bursts: false, still: false, motion });
+        own.save(&mut game, &mut shelf).unwrap();
+        let d = drive(&custom, 0, name, 14);
+        println!("{name}: {:.0?}", d.places.iter().step_by(5).map(|p| p[1]).collect::<Vec<_>>());
+        d.places.iter().map(|p| p[1]).fold(f32::MIN, f32::max)
+    };
+    let (stands, goes_up) = (far("own-door-shut", 0.0, None), far("own-door", 0.0, Some([0.0, 0.0, 200.0])));
+    assert!(stands < 520.0 && goes_up > 800.0, "{stands} {goes_up}");
+}
+
+/// Scenery that moves in the originals beside the road, and some that moves in a way of one's own over it: all twelve get round.
+#[test]
+fn a_track_with_things_that_move() {
+    let mut shelf = Shelf::default();
+    let assets = root().join("assets");
+    if !assets::folder::is_there(&assets).unwrap_or(false) {
+        eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
+        return;
+    }
+    let game = Game::open(&assets, &root().join("target/no-changes")).unwrap();
+    let all: Vec<_> = [6, 7, 13, 17, 22].iter().flat_map(|&t| shelf.props(&game, t).unwrap().iter().filter(|p| p.moves() && p.wide() < 300.0).take(3).cloned().collect::<Vec<_>>()).collect();
+    goes_round("own-all-move", |r| {
+        for (k, p) in all.iter().enumerate() {
+            let (q, next) = (&r.points[k % r.points.len()], &r.points[(k + 1) % r.points.len()]);
+            let way = unit(sub(next.at, q.at));
+            let off = q.width / 2.0 + 120.0 + p.wide();
+            let half = times(add(q.at, next.at), 0.5);
+            let at = [half[0] + way[1] * off, half[1] - way[0] * off];
+            r.things.push(Thing { source: p.source.clone(), at, up: 0.0, turn: 40.0 * k as f32, size: 1.0, solid: true, bursts: false, still: false, motion: None });
+        }
+        for k in [3, 8] {
+            let at = r.points[k].at;
+            let motion = Some(Motion { turns: 60.0, about: About::Upright, goes: [0.0, 0.0, 80.0], seconds: 7.0 });
+            r.things.push(Thing { source: Source::File("hut.glb".into()), at: [at[0], at[1]], up: 110.0, turn: 0.0, size: 1.0, solid: true, bursts: false, still: false, motion });
+        }
+    });
 }

@@ -1051,7 +1051,7 @@ mod tests {
     use super::*;
     use eframe::egui::{vec2, Event, Pos2, RawInput, Rect};
     use editor::maths::length;
-    use editor::{ground, recipe::Bed};
+    use editor::{ground, recipe::{About, Bed}};
     use std::path::Path;
 
     struct Desk {
@@ -1345,6 +1345,49 @@ mod tests {
         later(&mut desk);
         // (Its walls, roof, flag and solid shape.)
         assert_eq!((problems(&desk), desk.app.own.as_ref().unwrap().baked.things.len()), (0, 4));
+    }
+
+    /// Movement, set in the panel: something from an original that moves there told to stand still, turning and going there and back.
+    #[test]
+    fn movement_by_hand() {
+        let Some(mut desk) = Desk::new("window-motion") else { return };
+        desk.size = vec2(1500.0, 1400.0);
+        desk.app.new_track();
+        let thing = |d: &Desk| d.app.own.as_ref().unwrap().doc.now.things[0].clone();
+        let anims = |d: &Desk| editor::moving::moved_nodes(&d.app.own.as_ref().unwrap().baked.track).len();
+        let p = desk.app.shelf.props(&desk.app.game, 13).unwrap().iter().find(|p| p.moves()).unwrap().clone();
+        let none = anims(&desk);
+        desk.app.own_put(&p);
+        let plain = thing(&desk);
+        assert!(!plain.still && plain.motion.is_none() && anims(&desk) > none);
+        desk.press("Moves as it does there");
+        assert!(thing(&desk).still && anims(&desk) == none);
+        desk.press("Turns");
+        let turns = thing(&desk).motion.unwrap();
+        assert!(turns.turns != 0.0 && turns.goes == [0.0; 3] && turns.about == About::Upright && anims(&desk) == none + 1);
+        desk.press("like a top");
+        desk.press("like a wheel");
+        assert_eq!(thing(&desk).motion.unwrap().about, About::Across);
+        desk.press("Goes there and back");
+        let both = thing(&desk).motion.unwrap();
+        assert!(both.goes != [0.0; 3] && both.turns == turns.turns);
+        // (A number dragged is one step.)
+        (0..3).for_each(|_| desk.picture(vec![]));
+        let up = desk.words.iter().find(|w| w.0.starts_with("up")).expect("how far up").1.center();
+        desk.drag(up, vec2(40.0, 0.0));
+        assert!(thing(&desk).motion.unwrap().goes[2] > both.goes[2] + 10.0);
+        desk.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(thing(&desk).motion.as_ref(), Some(&both));
+        desk.press("Turns");
+        desk.press("Goes there and back");
+        assert_eq!(thing(&desk).motion, None);
+        (0..6).for_each(|_| desk.key(Key::Z, Modifiers::COMMAND));
+        assert_eq!(thing(&desk), plain);
+        // One that stands still in the originals hasn't the first of these.
+        let p = desk.app.shelf.props(&desk.app.game, 0).unwrap().iter().find(|p| !p.moves()).unwrap().clone();
+        desk.app.own_put(&p);
+        (0..3).for_each(|_| desk.picture(vec![]));
+        assert!(!desk.words.iter().any(|w| w.0 == "Moves as it does there") && desk.words.iter().any(|w| w.0 == "Turns"));
     }
 
     /// A side road: made, one of its points dragged, a point more in it, and gone again.

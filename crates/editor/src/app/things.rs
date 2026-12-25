@@ -7,7 +7,7 @@ use eframe::egui::{self, ComboBox, DragValue, RichText, Sense, Vec2};
 
 use editor::bake;
 use editor::maths::{add, times, V3};
-use editor::recipe::{Recipe, Source, Thing};
+use editor::recipe::{About, Motion, Recipe, Source, Thing, QUICKEST, TAKES};
 use editor::scene::What;
 use editor::model::METRE;
 use editor::scenery::{self, Prop, LARGE};
@@ -172,7 +172,7 @@ impl App {
         let ahead = self.camera.axes()[2];
         // (Where there is no ground: some way off.)
         let at = self.seen.and_then(|r| self.at(r.center(), r)).map_or_else(|| add(self.camera.place, times(ahead, 800.0)), |a| a.1);
-        let thing = Thing { source: p.source.clone(), at: [at[0].round(), at[1].round()], up: p.up, turn: 0.0, size: 1.0, solid: p.solid(), bursts: false };
+        let thing = Thing { source: p.source.clone(), at: [at[0].round(), at[1].round()], up: p.up, turn: 0.0, size: 1.0, solid: p.solid(), bursts: false, still: false, motion: None };
         let new = self.own_step("new scenery", |r, _| {
             r.things.push(thing);
             Ok(r.things.len() - 1)
@@ -219,6 +219,7 @@ impl App {
                 *name = "bursts or not";
             }
         }
+        self.own_motion(ui, things, now, name);
         let mut wanted = None;
         ui.horizontal(|ui| {
             for (text, keys) in [("Copy", "Ctrl+D"), ("Delete", "Delete")] {
@@ -234,6 +235,58 @@ impl App {
         }
         if let Some(own) = &self.own {
             *now = own.doc.now.clone();
+        }
+    }
+
+    /// How the things move. What is changed is changed on all of them; shown is the first's.
+    fn own_motion(&mut self, ui: &mut egui::Ui, things: &[usize], now: &mut Recipe, name: &mut &'static str) {
+        const NAME: &str = "movement";
+        let first = now.things[things[0]].clone();
+        if self.shelf.prop(&self.game, &first.source).is_ok_and(|p| p.moves()) {
+            let mut on = !first.still;
+            if ui.checkbox(&mut on, "Moves as it does there").on_hover_text("In the original it is from. Seen in the game; here it stands where it begins.").changed() {
+                things.iter().for_each(|&k| now.things[k].still = !on);
+                *name = NAME;
+            }
+        }
+        let was = first.motion.unwrap_or(Motion { turns: 0.0, about: About::Upright, goes: [0.0; 3], seconds: 6.0 });
+        let mut m = was.clone();
+        let mut on = m.turns != 0.0;
+        if ui.checkbox(&mut on, "Turns").on_hover_text("On and on. Seen in the game; here it stands where it begins.").changed() {
+            m.turns = if on { 45.0 } else { 0.0 };
+        }
+        if on && m.turns != 0.0 {
+            ui.indent("turns", |ui| {
+                ui.horizontal(|ui| {
+                    let mut v = m.turns;
+                    if ui.add(DragValue::new(&mut v).speed(1.0).max_decimals(0).range(-QUICKEST..=QUICKEST).suffix("° a second")).on_hover_text("Below 0: the other way").changed() {
+                        // (0 would take this line away under the mouse.)
+                        m.turns = if v.abs() < 1.0 { v.signum() } else { v };
+                    }
+                    const HOW: [(About, &str); 3] = [(About::Upright, "like a top"), (About::Across, "like a wheel"), (About::Ahead, "like a propeller")];
+                    ComboBox::from_id_salt("about").selected_text(HOW.iter().find(|h| h.0 == m.about).unwrap().1).show_ui(ui, |ui| {
+                        HOW.iter().for_each(|&(a, text)| drop(ui.selectable_value(&mut m.about, a, text)));
+                    });
+                });
+            });
+        }
+        let mut on = m.goes != [0.0; 3];
+        if ui.checkbox(&mut on, "Goes there and back").on_hover_text("Again and again. Pods run into it wherever it is.").changed() {
+            m.goes = if on { [0.0, 0.0, 60.0] } else { [0.0; 3] };
+        }
+        if on && m.goes != [0.0; 3] {
+            ui.indent("goes", |ui| {
+                ui.horizontal(|ui| {
+                    for (v, (text, hint)) in m.goes.iter_mut().zip([("right ", "So far to its right (as it is turned)"), ("ahead ", "So far ahead"), ("up ", "So far up")]) {
+                        ui.add(DragValue::new(v).speed(1.0).max_decimals(0).range(-5000.0..=5000.0).prefix(text)).on_hover_text(hint);
+                    }
+                });
+                ui.add(DragValue::new(&mut m.seconds).speed(0.1).max_decimals(1).range(TAKES[0]..=TAKES[1]).prefix("there and back in ").suffix(" s"));
+            });
+        }
+        if m != was {
+            things.iter().for_each(|&k| now.things[k].motion = Some(m.clone()).filter(Motion::moves));
+            *name = NAME;
         }
     }
 

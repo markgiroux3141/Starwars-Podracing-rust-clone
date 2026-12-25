@@ -22,7 +22,8 @@ use assets::{Format, Spline, SplinePoint};
 use crate::change::Look;
 use crate::coats::{Coat, Coats, Role, ROLES};
 use crate::game::Game;
-use crate::maths::{add, cross, dot, length, sub, times, unit, V3};
+use crate::maths::{add, bounds, cross, dot, length, placed, sub, times, unit, Pose, HERE, V3};
+use crate::moving::{repeating, GOES};
 use crate::recipe::{Air, Bed, Knot, Named, Outcome, Recipe, Source, Stretch, Thing, ABOVE, BENT, FAR};
 use crate::scene::{along, solid_triangles};
 use crate::scenery::{self, Prop, Shared, Stamp};
@@ -58,6 +59,8 @@ pub struct Baked {
     /// The scenery each of its pieces belongs to, and where each stands: the middle of its foot.
     pub things: HashMap<Id, usize>,
     pub feet: Vec<V3>,
+    /// Where the pieces are at the start that hang in something that moves.
+    pub poses: HashMap<Id, Pose>,
     pub problems: Vec<Problem>,
     pub gauges: Vec<Gauge>,
     /// How long a lap is.
@@ -624,11 +627,7 @@ fn running(look: &Look, runs: [f32; 2]) -> Look {
 fn runs(track: &mut Track, material: Id, runs: [f32; 2]) -> Vec<Id> {
     let run = |(k, &v): (usize, &f32)| {
         let long = 1.0 / v.abs();
-        let mut words = [0; 75];
-        for at in [0xF4, 0xF8, 0xFC, 0x108, 0x10C] {
-            words[at / 4] = long.to_bits();
-        }
-        (words[0x100 / 4], words[0x110 / 4], words[0x128 / 4]) = (0x1100_001B + k as u32, 1.0f32.to_bits(), 1);
+        let words = repeating(0x1100_001B + k as u32, long);
         let values = Values::Numbers(if v > 0.0 { vec![0.0, 1.0] } else { vec![1.0, 0.0] });
         track.add(Item::Anim(Anim { words, times: vec![0.0, long], values, target: Some(material.into()) }))
     };
@@ -730,26 +729,18 @@ impl Work {
 
     /// These pieces in a group of their own, there in all zones and courses.
     fn group(&mut self, meshes: &[Id]) {
-        if meshes.is_empty() {
-            return;
+        if !meshes.is_empty() {
+            let id = group_node(&mut self.track, meshes);
+            self.root.push(Some(id));
         }
-        let boxes: Vec<[f32; 6]> = meshes.iter().map(|&m| self.track.mesh(m).unwrap().bounds).collect();
-        let bounds = std::array::from_fn(|k| boxes.iter().map(|b| b[k]).reduce(if k < 3 { f32::min } else { f32::max }).unwrap());
-        let node = Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children: meshes.iter().map(|&m| Some(m)).collect(), shape: Shape::Group { bounds, lists: [0; 2] } };
-        let id = self.track.add(Item::Node(node));
-        self.root.push(Some(id));
     }
 }
 
-impl Work {
-    /// Puts the last group under a node of its own, which a trigger can hide.
-    fn alone(&mut self) -> Id {
-        let group = self.root.pop().expect("a group");
-        let node = Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children: vec![group], shape: Shape::Plain };
-        let id = self.track.add(Item::Node(node));
-        self.root.push(Some(id));
-        id
-    }
+pub(crate) fn group_node(track: &mut Track, meshes: &[Id]) -> Id {
+    let boxes: Vec<[f32; 6]> = meshes.iter().map(|&m| track.mesh(m).unwrap().bounds).collect();
+    let bounds = std::array::from_fn(|k| boxes.iter().map(|b| b[k]).reduce(if k < 3 { f32::min } else { f32::max }).unwrap());
+    let node = Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children: meshes.iter().map(|&m| Some(m)).collect(), shape: Shape::Group { bounds, lists: [0; 2] } };
+    track.add(Item::Node(node))
 }
 
 /// Vertices and a list for the chip, which has room for 32 at a time.
@@ -842,14 +833,9 @@ const FLIGHT: f32 = 10.0;
 fn looked_at(track: &mut Track, [from, to]: [V3; 2]) -> Id {
     let pose = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, from[0], from[1], from[2]];
     let node = track.add(Item::Node(Node { flags: [0xF, 9], halves: [11, 0], word: 0, children: vec![], shape: Shape::Pivoted(pose, [0.0; 3]) }));
-    let mut words = [0; 75];
-    for at in [0xF4, 0xF8, 0xFC, 0x108, 0x10C] {
-        words[at / 4] = FLIGHT.to_bits();
-    }
-    (words[0x100 / 4], words[0x110 / 4], words[0x128 / 4]) = (0x1100_0039, 1.0f32.to_bits(), 1);
-    let anim = Anim { words, times: vec![0.0, FLIGHT], values: Values::Numbers([from, to].concat()), target: Some(node.into()) };
+    let anim = Anim { words: repeating(GOES, FLIGHT), times: vec![0.0, FLIGHT], values: Values::Numbers([from, to].concat()), target: Some(node.into()) };
     let anim = track.add(Item::Anim(anim));
-    track.anims = Some(vec![anim]);
+    track.anims.get_or_insert_default().push(anim);
     node
 }
 
@@ -1250,7 +1236,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     }
 
     let mut events: Vec<(Trigger, Option<usize>)> = falling(rows, &bed);
-    let (mut things, mut feet) = (HashMap::new(), vec![]);
+    let (mut things, mut feet, mut poses) = (HashMap::new(), vec![], HashMap::new());
     if !r.things.is_empty() {
         let ground = Ground::of(&w.track, &paved);
         let mut shared = Shared::new();
@@ -1266,22 +1252,40 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                     continue;
                 }
             };
-            let made = prop.put(&mut w.track, &prop.moved_to(feet[k], t.turn, t.size), t.solid, &mut shared)?;
-            if !t.bursts && in_the_way(&w.track, &made, &roads) {
-                say("It stands in the way: the racers will run into it.".into());
+            let made = prop.stand(&mut w.track, t, feet[k], &mut shared)?;
+            let goes = t.motion.as_ref().filter(|m| m.goes != [0.0; 3]);
+            if !t.bursts {
+                // (Of something that goes there and back some places of its way.)
+                let ways = goes.map_or(vec![[0.0; 3]], |m| (0..=8).map(|k| m.gone(k as f32 / 16.0, t.turn)).collect());
+                if ways.iter().any(|&by| in_the_way(&w.track, &made.pieces, by, &roads)) {
+                    say(if goes.is_some() { "It comes in the way: the racers will run into it." } else { "It stands in the way: the racers will run into it." }.into());
+                }
             }
-            w.group(&made);
+            let mut nodes = made.nodes;
             if t.bursts {
                 match bursting(game.places[r.place].planet) {
                     Some(kind) => {
-                        let node = w.alone();
-                        events.push((hit(&w.track, node, kind, rows), Some(k)));
+                        // (All of it under one node, which the trigger hides.)
+                        let node = Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children: nodes.into_iter().map(Some).collect(), shape: Shape::Plain };
+                        let node = w.track.add(Item::Node(node));
+                        nodes = vec![node];
+                        let corners = made.pieces.iter().filter_map(|(id, p)| Some(corners_of(&w.track.mesh(*id)?.bounds).map(|c| placed(p, c)))).flatten();
+                        if let Some(around) = bounds(corners) {
+                            events.push((hit(around, node, kind, rows), Some(k)));
+                        }
+                        if goes.is_some() {
+                            say("It only bursts where it is at the start of its way.".into());
+                        }
                     }
                     None => say("Nothing bursts on this planet: the game has no fire for it there.".into()),
                 }
             }
-            things.extend(made.iter().map(|&m| (m, k)));
+            w.root.extend(nodes.into_iter().map(Some));
+            poses.extend(made.pieces.iter().copied().filter(|p| p.1 != HERE));
+            let made = made.pieces.into_iter().map(|p| p.0);
+            things.extend(made.map(|m| (m, k)));
         }
+        anims.extend(kept_running(&r.things, game, shelf, &shared, &mut w.track));
     }
 
     problems.extend(put_triggers(&mut w.track, events, &paved));
@@ -1297,7 +1301,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     // (The game takes the flight's node by the course: all are the same one here.)
     w.track.heads = vec![Some(root), Some(root), sky, Some(target), Some(target), Some(target)];
 
-    let mut b = Baked { track: w.track, path, flight, stretch, things, feet, problems, gauges: vec![], lap: round };
+    let mut b = Baked { track: w.track, path, flight, stretch, things, feet, poses, problems, gauges: vec![], lap: round };
     look_over(&mut b, r, &roads, air);
     Ok(b)
 }
@@ -1315,9 +1319,8 @@ pub fn bursting(planet: u8) -> Option<u16> {
 const GATE: u16 = 102;
 
 /// The trigger around a node's thing, a little larger than it, looking along the road there.
-fn hit(track: &Track, node: Id, kind: u16, rows: &[Row]) -> Trigger {
-    let group = track.node(node).and_then(|n| n.children[0]).and_then(|c| track.node(c));
-    let Some(Node { shape: Shape::Group { bounds: b, .. }, .. }) = group else { unreachable!("a group with a node over it") };
+fn hit((low, high): (V3, V3), node: Id, kind: u16, rows: &[Row]) -> Trigger {
+    let b = [low, high].concat();
     let mut place: V3 = std::array::from_fn(|k| (b[k] + b[k + 3]) / 2.0);
     let near = rows.iter().min_by(|a, b| flat(a.at, place).total_cmp(&flat(b.at, place))).unwrap();
     let direction = unit([near.ahead[0], near.ahead[1], 0.0]);
@@ -1399,6 +1402,32 @@ fn put_triggers(track: &mut Track, events: Vec<(Trigger, Option<usize>)>, paved:
     problems
 }
 
+/// The materials taken along from originals still run as they did there (water, lava).
+fn kept_running(things: &[Thing], game: &Game, shelf: &mut Shelf, shared: &Shared, to: &mut Track) -> Vec<Id> {
+    let mut tracks: Vec<Arc<Track>> = vec![];
+    for t in things {
+        let prop = shelf.prop(game, &t.source).ok();
+        if let Some(track) = prop.as_ref().and_then(|p| p.track()).filter(|t| !tracks.iter().any(|a| Arc::ptr_eq(a, t))) {
+            tracks.push(track.clone());
+        }
+    }
+    let mut out = vec![];
+    for from in &tracks {
+        for &a in from.anims.iter().flatten() {
+            let Item::Anim(anim) = from.item(a) else { continue };
+            let Some(&new) = anim.target.filter(|t| from.material(t.item).is_some()).and_then(|t| shared.get(&(Arc::as_ptr(from), t.item))) else { continue };
+            if matches!(anim.values, Values::Numbers(_)) {
+                out.push(to.add(Item::Anim(Anim { target: Some(new.into()), ..anim.clone() })));
+            }
+        }
+    }
+    out
+}
+
+fn corners_of(b: &[f32; 6]) -> [V3; 8] {
+    std::array::from_fn(|k| [b[3 * (k & 1)], b[1 + 3 * (k >> 1 & 1)], b[2 + 3 * (k >> 2)]])
+}
+
 /// The solid ground that was made, for things to stand on.
 struct Ground {
     /// Each piece's box from above, its faces, and whether it is a road.
@@ -1451,9 +1480,10 @@ impl Ground {
     }
 }
 
-/// Whether a pod in the middle of a road would run into one of these pieces.
-fn in_the_way(track: &Track, pieces: &[Id], roads: &Roads) -> bool {
-    let faces: Vec<[V3; 3]> = pieces.iter().filter_map(|&m| track.mesh(m)).flat_map(solid_triangles).collect();
+/// Whether a pod in the middle of a road would run into one of these pieces, `by` from where they are.
+fn in_the_way(track: &Track, pieces: &[(Id, Pose)], by: V3, roads: &Roads) -> bool {
+    let of = |(m, pose): &(Id, Pose)| track.mesh(*m).map(|m| solid_triangles(m).into_iter().map(|f| f.map(|p| add(placed(pose, p), by))).collect::<Vec<_>>());
+    let faces: Vec<[V3; 3]> = pieces.iter().filter_map(of).flatten().collect();
     let Some((low, high)) = crate::maths::bounds(faces.iter().flatten().copied()) else { return false };
     (0..roads.rows.len()).any(|i| {
         let Some(next) = roads.next(i) else { return false };
@@ -1503,7 +1533,11 @@ fn busiest(b: &Baked, r: &Recipe, roads: &Roads, air: &Air) -> (usize, Option<us
     const VIEW: usize = ROUND / 3;
     /// A camera every so far, and as far behind its pod or beside the road at most.
     const EVERY: f32 = 250.0;
-    let boxes: Vec<[f32; 6]> = b.track.reached().into_iter().filter_map(|id| b.track.mesh(id)).filter(|m| m.seen.is_some()).map(|m| m.bounds).collect();
+    let boxes: Vec<[f32; 6]> = b.track.reached().into_iter().filter_map(|id| {
+        let own = b.track.mesh(id).filter(|m| m.seen.is_some())?.bounds;
+        let (low, high) = bounds(corners_of(&own).map(|c| b.poses.get(&id).map_or(c, |p| placed(p, c))))?;
+        Some([low[0], low[1], low[2], high[0], high[1], high[2]])
+    }).collect();
     let far = |row: &Row| r.point(row.stretch).and_then(|p| p.bed.air.as_ref()).unwrap_or(air).far;
     let mut places: Vec<(V3, f32, Option<usize>)> = b.flight.points.iter().map(|p| (p.position, air.far, None)).collect();
     for way in &roads.ways {
