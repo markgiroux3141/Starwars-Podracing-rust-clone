@@ -10,7 +10,7 @@ use editor::document::{Document, Saved};
 use editor::bake::Shelf;
 use editor::game::Game;
 use editor::maths::{add, cross, dot, length, placed, sub, times, unit, V3};
-use editor::recipe::{Recipe, Source, Thing};
+use editor::recipe::{Air, Named, Recipe, Source, Strip, Thing};
 use editor::own::{Own, Saved as Kept};
 use editor::scene::{solid_triangles, Scene, What};
 use runtime::{Machine, Pad};
@@ -266,6 +266,48 @@ fn a_track_with_scenery() {
         let own = |at: [f32; 2], size: f32| Thing { source: Source::File("hut.glb".into()), at, up: 0.0, turn: 120.0, size, solid: true };
         r.things.extend([own([260.0, 330.0], 3.0), own([-80.0, 480.0], 1.0)]);
     });
+}
+
+/// All kinds of ground in strips and patches, a tunnel, light and fog by stretch, a river that runs.
+#[test]
+fn a_track_with_strips_and_tunnels() {
+    goes_round("own-strips", |r| {
+        let strip = |across: [f32; 2], along: [f32; 2], bit: u32| Strip { across, along, ground: 1 << bit, coat: Some(Named { runs: [0.0, 0.7], ..r.coats[1] }) };
+        r.points[1].bed.strips = vec![strip([-0.3, 0.3], [0.2, 0.8], 2), strip([-1.0, -0.7], [0.0, 1.0], 13)];
+        r.points[2].bed.strips = vec![strip([0.5, 1.0], [0.0, 1.0], 3), strip([-1.0, -0.6], [0.3, 0.9], 5)];
+        r.points[3].bed.strips = vec![strip([-0.9, 0.0], [0.25, 0.75], 12), strip([0.6, 1.0], [0.0, 0.5], 14)];
+        let dark = Air { fog: Some([20, 15, 10]), far: 1200.0, light: [90, 80, 70], shade: [40; 3], echo: true };
+        for (k, roof) in [(6, 90.0), (7, 140.0), (8, 100.0)] {
+            r.points[k].bed.roof = roof;
+            r.points[k].bed.air = Some(dark.clone());
+        }
+        r.points[11].bed.ground = 1 << 8 | 1 << 16 | 1 << 29;
+    });
+}
+
+/// The player's pod drives over a patch of lava on a track of one's own: it notices it there and nowhere else.
+#[test]
+fn a_patch_of_lava() {
+    const LAVA: u32 = 1 << 18;
+    let assets = root().join("assets");
+    if !assets::folder::is_there(&assets).unwrap_or(false) {
+        eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
+        return;
+    }
+    let custom = root().join("target/test-editor/own-lava");
+    let _ = std::fs::remove_dir_all(&custom);
+    std::fs::create_dir_all(&custom).unwrap();
+    let (mut game, mut shelf) = (Game::open(&assets, &custom).unwrap(), Shelf::default());
+    let mut own = Own::new(&game, &mut shelf, 0, 0).unwrap();
+    let coat = own.doc.now.coats[1];
+    own.doc.now.points[0].bed.strips = vec![Strip { across: [-1.0, 1.0], along: [0.5, 0.8], ground: 1 << 13, coat: Some(coat) }];
+    assert!(matches!(own.save(&mut game, &mut shelf).unwrap(), Kept::InGame));
+    let d = drive(&custom, 0, "own-lava", 6);
+    // (The first stretch is straight: 700 ahead. On what ground a pod is it notices a moment later, some 60 at its fastest.)
+    let (on, off): (Vec<_>, Vec<_>) = d.places.iter().zip(&d.ground).filter(|p| p.0[1] > -200.0).partition(|p| *p.1 & LAVA != 0);
+    println!("lava from {:?} to {:?}", on.first(), on.last());
+    assert!(on.len() >= 4 && on.iter().all(|p| (340.0..640.0).contains(&p.0[1])), "{on:?}");
+    assert!(off.iter().all(|p| !(420.0..550.0).contains(&p.0[1])), "{off:?}");
 }
 
 fn goes_round(name: &str, change: impl FnOnce(&mut Recipe)) {

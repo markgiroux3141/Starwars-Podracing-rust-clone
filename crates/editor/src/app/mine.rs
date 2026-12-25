@@ -7,15 +7,15 @@ use editor::change::{Look, State};
 use editor::coats::ROLES;
 use editor::document::Document;
 use editor::draw::Camera;
-use editor::ground;
 use editor::maths::{add, bounds, V3};
 use editor::own::{self, Own, Saved};
-use editor::recipe::{Knot, Named, Outcome, Recipe, GROUNDS, MOST_LEAN};
+use editor::recipe::{Knot, Named, Outcome, Recipe, MOST_LEAN};
 use editor::scene::What;
 
+use super::beds::{Dress, Of};
 use super::{App, WARN};
 
-const BAD: Color32 = Color32::from_rgb(255, 120, 100);
+pub(super) const BAD: Color32 = Color32::from_rgb(255, 120, 100);
 
 pub(super) const HOW: &str = "Click on a white point or on the road, then drag it. Shift+drag: up and down. On the right: width, walls and ground from there on. Right mouse button: look around; W A S D: fly.";
 
@@ -319,21 +319,7 @@ impl App {
                 ui.end_row();
             }
         });
-        egui::CollapsingHeader::new("Ground from here to the next point").default_open(true).show(ui, |ui| {
-            for bit in GROUNDS {
-                let kind = ground::KINDS.iter().find(|k| k.bit == bit).unwrap();
-                let many = points.iter().filter(|&&k| now.point(k).is_some_and(|p| p.ground >> bit & 1 != 0)).count();
-                let mut on = many == points.len();
-                let some = many != 0 && !on;
-                if ui.add(egui::Checkbox::new(&mut on, kind.what).indeterminate(some)).changed() {
-                    for &k in points {
-                        let ground = &mut now.point_mut(k).unwrap().ground;
-                        *ground = *ground & !(1 << bit) | u32::from(on) << bit;
-                    }
-                    *name = "kind of ground";
-                }
-            }
-        });
+        self.own_beds(ui, &points.iter().map(|&k| Of::Point(k)).collect::<Vec<_>>(), now, name);
         let mut wanted = None;
         ui.horizontal_wrapped(|ui| {
             if points.len() == 1 {
@@ -400,16 +386,7 @@ impl App {
                 ui.end_row();
             }
         });
-        egui::CollapsingHeader::new("Ground from the round to its first point").show(ui, |ui| {
-            for bit in GROUNDS {
-                let kind = ground::KINDS.iter().find(|k| k.bit == bit).unwrap();
-                let mut on = now.sides[s].ground >> bit & 1 != 0;
-                if ui.checkbox(&mut on, kind.what).changed() {
-                    now.sides[s].ground ^= 1 << bit;
-                    *name = "kind of ground";
-                }
-            }
-        });
+        egui::CollapsingHeader::new("From the round to its first point").show(ui, |ui| self.own_beds(ui, &[Of::Side(s)], now, name));
         let all: Vec<usize> = (now.first(s)..).take(now.sides[s].points.len()).collect();
         ui.horizontal_wrapped(|ui| {
             if ui.button("Choose all its points").clicked() {
@@ -484,7 +461,7 @@ impl App {
             let mut like = now.coats[0].track;
             if tracks(ui, "like", &mut like) {
                 if let Ok(c) = self.shelf.coats(&self.game, like) {
-                    now.coats = c.usual().map(|texture| Named { track: like, texture, size: 1.0 });
+                    now.coats = c.usual().map(|texture| Named::new(like, texture));
                     now.sky = like;
                     *name = "dress";
                 }
@@ -496,6 +473,9 @@ impl App {
             }
             ui.end_row();
         });
+        if let Ok(w) = self.shelf.weather(&self.game, now.sky) {
+            super::beds::air(ui, "Light and fog of its own", "Else they are as at the start of the track whose sky it has.", &mut now.air, &w.air, name);
+        }
         if let Some(who) = own::who_has(&self.game, now.place).filter(|w| self.own.as_ref().is_some_and(|o| o.folder.as_ref() != Some(&w.folder))) {
             ui.label(RichText::new(format!("{} has this place now; it would go out of the game (but is kept).", who.name)).weak());
         }
@@ -505,7 +485,7 @@ impl App {
                 let look = self.shelf.coats(&self.game, c.track).ok().and_then(|all| all.get(c.texture).map(|c| c.look.clone()));
                 if let Some(look) = look {
                     if self.picture(ui, &look, 40.0).on_hover_text("Click to choose another").clicked() {
-                        self.role = Some(role);
+                        self.role = Some(Dress::Whole(role));
                         self.gallery = None;
                     }
                 }
@@ -516,6 +496,7 @@ impl App {
                         c.size = size / 100.0;
                         *name = "texture's size";
                     }
+                    super::beds::runs(ui, &mut c.runs, name);
                 });
             });
         }
@@ -550,11 +531,12 @@ impl App {
 
     /// Textures for a part of the track.
     pub(super) fn own_gallery(&mut self, ctx: &egui::Context) {
-        let Some(role) = self.role else { return };
+        let Some(role) = self.role.clone() else { return };
         let Some(own) = &self.own else { return };
-        let track = own.doc.now.coats[role as usize].track;
+        let Some(now) = role.of(&own.doc.now) else { return self.role = None };
+        let track = now.track;
         let (mut open, mut wanted, mut all) = (true, None, self.all_coats);
-        let title = format!("Texture for the {}", role.name());
+        let title = format!("Texture for {}", role.name());
         egui::Window::new(title).id("coats".into()).open(&mut open).default_size([560.0, 480.0]).default_pos([260.0, 120.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut all, false, format!("Of {}", self.game.places[track].first_name));
@@ -566,7 +548,7 @@ impl App {
                     for (track, look) in &coats {
                         let t = &look.texture;
                         if self.picture(ui, look, 72.0).on_hover_text(format!("number {}, {} by {}", t.index, t.width, t.height)).clicked() {
-                            wanted = Some(Named { track: *track, texture: t.index, size: 1.0 });
+                            wanted = Some(Named { runs: now.runs, ..Named::new(*track, t.index) });
                         }
                     }
                 });
@@ -574,7 +556,7 @@ impl App {
         });
         self.all_coats = all;
         if let Some(c) = wanted {
-            self.own_step("texture", |r, _| Ok(r.coats[role as usize] = c));
+            self.own_step("texture", |r, _| Ok(role.put(r, c)));
         }
         if !open {
             self.role = None;

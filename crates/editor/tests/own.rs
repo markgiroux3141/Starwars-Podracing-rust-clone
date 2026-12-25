@@ -8,7 +8,7 @@ use editor::bake::{bake, weight, Baked, Shelf, ROOM};
 use editor::game::Game;
 use editor::maths::{add, cross, dot, sub, times, unit, V3};
 use editor::own::{self, Own, Saved};
-use editor::recipe::{Recipe, Source, Stretch, Thing, ABOVE};
+use editor::recipe::{Air, Named, Recipe, Source, Stretch, Strip, Thing, ABOVE};
 use editor::scene::{along, Scene};
 
 fn root() -> PathBuf {
@@ -180,7 +180,7 @@ fn what_cannot_be() {
     };
     let has = |p: &[editor::bake::Problem], text: &str, stops: bool| p.iter().any(|p| p.text.contains(text) && p.stops == stops);
     assert!(has(&said(&|r| r.points[4].at[0] = 40000.0), "Distance", true));
-    assert!(has(&said(&|r| r.points.iter_mut().for_each(|p| p.ground = 1 << 13)), "lava", true));
+    assert!(has(&said(&|r| r.points.iter_mut().for_each(|p| p.bed.ground = 1 << 13)), "lava", true));
     assert!(has(&said(&|r| r.points[3].at = r.points[2].at), "same place", true));
     assert!(has(&said(&|r| r.points[4].width = 2500.0), "too tight", false));
     assert!(has(&said(&|r| r.points[4].at[2] = 900.0), "steep", false));
@@ -234,7 +234,7 @@ fn into_the_game_and_out() {
 
     // One that can't be raced is kept, and what is in the game stays.
     let was = std::fs::read(custom.join("models/228.bin")).unwrap();
-    b.doc.change("lava", |r| Ok(r.points.iter_mut().for_each(|p| p.ground = 1 << 13))).unwrap();
+    b.doc.change("lava", |r| Ok(r.points.iter_mut().for_each(|p| p.bed.ground = 1 << 13))).unwrap();
     assert!(matches!(b.save(&mut game, &mut shelf).unwrap(), Saved::Kept(_)));
     assert_eq!(std::fs::read(custom.join("models/228.bin")).unwrap(), was);
 
@@ -414,6 +414,196 @@ fn all_there_is_to_put_down() {
     }
     println!("{n} things with {faces} faces");
     assert!(n > 3000);
+}
+
+/// No gap between the faces of the road, its walls and its banks: every edge but those at the foot has another face on its other side.
+fn no_gaps(b: &Baked) {
+    let open = gaps(b);
+    assert!(open.is_empty(), "{} gaps, one {:?}", open.len(), open[0]);
+}
+
+fn gaps(b: &Baked) -> Vec<[[i16; 3]; 2]> {
+    let mut edges: std::collections::HashMap<[[i16; 3]; 2], i32> = Default::default();
+    for &m in b.stretch.keys() {
+        for t in b.track.mesh(m).unwrap().points.as_ref().unwrap().chunks(3) {
+            for k in 0..3 {
+                let (from, to) = (t[k], t[(k + 1) % 3]);
+                *edges.entry(if from < to { [from, to] } else { [to, from] }).or_default() += if from < to { 1 } else { -1 };
+            }
+        }
+    }
+    // (Of a bank's foot the land is on the other side: it goes along the road there, never across it.)
+    edges.into_iter().filter(|e| e.1 != 0).map(|e| e.0).filter(|e| e.iter().all(|p| on_the_road(b, p.map(f32::from)))).collect()
+}
+
+/// Within 90 of the middle of a road that is at least 200 wide.
+fn on_the_road(b: &Baked, p: V3) -> bool {
+    let next = |k: usize| b.path.points[k].next.iter().map(move |&n| (k, n as usize));
+    (0..b.path.points.len()).flat_map(next).any(|(k, n)| (0..60).any(|i| {
+        let q = along(&b.path, k, n, i as f32 / 60.0);
+        (q[0] - p[0]).hypot(q[1] - p[1]) < 88.0 && (q[2] - ABOVE - p[2]).abs() < 40.0
+    }))
+}
+
+fn kinds_at(b: &Baked, s: &Scene, p: V3) -> Option<u32> {
+    let all = through(s, p);
+    let road = all.iter().filter(|f| f.1[2] > 0.5 && (f.0 + ABOVE - p[2]).abs() < 12.0 && b.stretch.contains_key(&s.pieces[f.2 as usize].mesh)).max_by(|a, b| a.0.total_cmp(&b.0))?;
+    b.track.mesh(s.pieces[road.2 as usize].mesh).and_then(|m| b.track.surface(m.surface?)).map(|s| s.kinds())
+}
+
+/// Strips and patches: each is where it was wanted, what lies around it is as before, and there are no gaps.
+#[test]
+fn strips_and_patches() {
+    let Some(game) = game("strips") else { return };
+    let mut shelf = Shelf::default();
+    let mut r = round(&game, &mut shelf, 0);
+    let strip = |across: [f32; 2], along: [f32; 2], bit: u32| Strip { across, along, ground: 1 << bit, coat: None };
+    let other = shelf.coats(&game, 15).unwrap().usual()[0];
+    r.points[2].bed.strips = vec![strip([-0.5, 0.1], [0.0, 1.0], 2), strip([0.33, 1.0], [0.3, 0.62], 13)];
+    // (The next stretch is cut elsewhere, and there one lies over the other; it is turned and leans.)
+    r.points[3].bed.ground = 1 << 9;
+    r.points[3].bed.strips = vec![strip([-0.77, -0.13], [0.0, 0.5], 3), Strip { coat: Some(Named { runs: [0.0, 0.5], ..Named::new(15, other) }), ..strip([-0.3, 0.4], [0.2, 1.0], 13) }];
+    r.points[13].bed.strips = vec![strip([-1.0, 0.0], [0.5, 1.0], 5)];
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    assert!(b.problems.is_empty(), "{:?}", b.problems);
+    let s = scene(&game, &b);
+    road_lies_under(&r, &b, &s);
+    no_gaps(&b);
+    // (And would one be found? A strip taken out leaves some.)
+    let mut holed = b.clone();
+    let fast = *b.stretch.keys().find(|&&m| b.track.mesh(m).and_then(|m| b.track.surface(m.surface?)).is_some_and(|s| s.kinds() == 1 << 2)).unwrap();
+    holed.stretch.remove(&fast);
+    assert!(gaps(&holed).len() > 8);
+    let mut seen = std::collections::HashSet::new();
+    for way in r.ways().iter().flatten() {
+        let (here, next) = (r.point(way.from).unwrap(), r.point(way.to).unwrap());
+        for i in 0..50 {
+            let t = (i as f32 + 0.5) / 50.0;
+            let [p, ahead] = [t, t + 0.01].map(|t| along(&b.path, way.from, way.to, t));
+            let right = unit(cross(sub(ahead, p), [0.0, 0.0, 1.0]));
+            let soft = t * t * (3.0 - 2.0 * t);
+            let half = (here.width + (next.width - here.width) * soft) / 2.0;
+            let lean = (here.lean + (next.lean - here.lean) * soft).to_radians();
+            for j in 0..24 {
+                let x = (j as f32 + 0.5) / 12.0 - 1.0;
+                let close = |v: f32, [a, b]: [f32; 2], by: f32| (v - a).abs() < by || (v - b).abs() < by;
+                // (Not right at its edges: rows are straight from one to the next, the way isn't.)
+                if r.bed(way).strips.iter().any(|s| close(x, s.across, 0.06) || close(t, s.along, 0.03)) {
+                    continue;
+                }
+                let wanted = r.bed(way).strips.iter().rfind(|s| (s.across[0]..s.across[1]).contains(&x) && (s.along[0]..s.along[1]).contains(&t)).map_or(r.bed(way).ground, |s| s.ground);
+                let q = add(p, add(times(right, x * half * lean.cos()), [0.0, 0.0, -x * half * lean.sin()]));
+                assert_eq!(kinds_at(&b, &s, q), Some(wanted), "{way:?} {t} {x}");
+                seen.insert(wanted);
+            }
+        }
+    }
+    assert_eq!(seen.len(), 6, "{seen:?}");
+    // The texture that runs has what makes it run; the same one standing still is another.
+    let running: Vec<_> = b.track.items.iter().filter_map(|i| if let assets::track::Item::Anim(a) = &**i { Some(a) } else { None }).filter(|a| a.kind() == 12).collect();
+    assert_eq!((running.len(), &running[0].times[..]), (1, &[0.0, 2.0][..]));
+    let (model, mask) = b.track.write(Layout::Packed).unwrap();
+    assert_eq!(Track::read(&model, &mask).unwrap().write(Layout::Packed).unwrap(), (model, mask));
+
+    // Side roads can have them too, also where they come out of the round.
+    r.branch(6).unwrap();
+    r.sides[0].bed.strips = vec![strip([-0.4, 0.45], [0.1, 0.9], 2)];
+    r.points[6].bed.strips = vec![strip([-0.2, 0.7], [0.1, 0.9], 3)];
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    road_lies_under(&r, &b, &scene(&game, &b));
+}
+
+/// A tunnel over three stretches, higher and lower: a roof over all of the road and none before and after it, seen from both sides,
+/// and its mouths are open.
+#[test]
+fn a_tunnel() {
+    let Some(game) = game("tunnel") else { return };
+    let mut shelf = Shelf::default();
+    let mut r = round(&game, &mut shelf, 0);
+    let bare = bake(&r, &game, &mut shelf).unwrap();
+    (r.points[2].bed.roof, r.points[3].bed.roof, r.points[4].bed.roof) = (90.0, 160.0, 90.0);
+    r.points[3].walls = [0.0, 70.0];
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    assert!(b.problems.is_empty(), "{:?}", b.problems);
+    let s = scene(&game, &b);
+    road_lies_under(&r, &b, &s);
+    no_gaps(&b);
+    for way in r.ways().iter().flatten() {
+        let high = [way.from, way.to].map(|k| r.points[k].bed.roof);
+        for i in 0..20 {
+            let t = (i as f32 + 0.5) / 20.0;
+            let [p, ahead] = [t, t + 0.05].map(|t| along(&b.path, way.from, way.to, t));
+            let right = unit(cross(sub(ahead, p), [0.0, 0.0, 1.0]));
+            for x in [-0.8, -0.4, 0.0, 0.4, 0.8] {
+                // (Over the road as it leans there.)
+                let soft = t * t * (3.0 - 2.0 * t);
+                let lean = (r.points[way.from].lean + (r.points[way.to].lean - r.points[way.from].lean) * soft).to_radians();
+                let aside = x * r.points[way.from].width.min(r.points[way.to].width) / 2.0;
+                let q = add(p, add(times(right, aside * lean.cos()), [0.0, 0.0, -aside * lean.sin()]));
+                let over: Vec<_> = through(&s, q).into_iter().filter(|f| f.0 > q[2] + 25.0).collect();
+                if high[0] == 0.0 {
+                    assert!(over.is_empty(), "a roof at {way:?} {t} {x}");
+                    continue;
+                }
+                let [below, above] = [-0.2, 0.2].map(|n: f32| over.iter().filter(|f| f.1[2] * n.signum() > 0.0).map(|f| f.0 + ABOVE - p[2]).collect::<Vec<_>>());
+                assert!(below.len() == 1 && above.len() == 1 && above[0] > below[0] + 3.0, "{way:?} {t} {x}: {over:?}");
+                if x == 0.0 {
+                    let next = if high[1] > 0.0 { high[1] } else { high[0] };
+                    assert!((high[0].min(next) - 3.0..high[0].max(next) + 3.0).contains(&below[0]), "{way:?} {t}: {below:?} high");
+                }
+            }
+            assert!(!wall_between(&s, add(p, [0.0, 0.0, 10.0]), add(ahead, [0.0, 0.0, 10.0])), "something across {way:?} at {t}");
+        }
+    }
+    // It is dark in there.
+    let light = |b: &Baked| {
+        let s = scene(&game, b);
+        let of = |t: &&editor::scene::Triangle| b.stretch.get(&s.pieces[t.piece as usize].mesh) == Some(&3) && t.places.iter().all(|p| (p[2] - r.points[3].at[2]).abs() < 40.0);
+        let all: Vec<f32> = s.seen.iter().filter(of).flat_map(|t| t.colours.map(|c| c[1])).collect();
+        all.iter().sum::<f32>() / all.len() as f32
+    };
+    assert!(light(&b) < 0.7 * light(&bare), "{} {}", light(&b), light(&bare));
+
+    // Where the way parts there is none, and that is said.
+    r.branch(3).unwrap();
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    assert!(b.problems.iter().any(|p| p.text.contains("tunnel") && !p.stops), "{:?}", b.problems);
+    road_lies_under(&r, &b, &scene(&game, &b));
+}
+
+/// Light, fog and echo: all of the road says them, the start at once; those of a stretch hold there only.
+#[test]
+fn light_and_fog() {
+    let Some(game) = game("light") else { return };
+    let mut shelf = Shelf::default();
+    // Every original has some to begin with.
+    for sky in 0..game.places.len() {
+        let w = shelf.weather(&game, sky).unwrap();
+        assert!(w.air.far >= 2000.0 && w.air.light != [0; 3] && !w.air.echo, "{sky}: {w:?}");
+    }
+    let mut r = round(&game, &mut shelf, 9);
+    let own = Air { fog: Some([10, 200, 30]), far: 1200.0, light: [250, 1, 2], shade: [3, 4, 5], echo: true };
+    r.points[5].bed.air = Some(own.clone());
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    let s = scene(&game, &b);
+    let bytes = |k: usize, t: f32| -> Vec<u8> {
+        let p = along(&b.path, k, (k + 1) % r.points.len(), t);
+        let f = through(&s, p).into_iter().filter(|f| f.1[2] > 0.5).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        let m = b.track.mesh(s.pieces[f.2 as usize].mesh).unwrap();
+        b.track.surface(m.surface.unwrap()).unwrap().words.iter().flat_map(|w| w.to_be_bytes()).collect()
+    };
+    let there = bytes(5, 0.5);
+    assert_eq!((&there[2..6], &there[6..10], &there[0xC..0x12], there[0x31]), (&[3, 10, 200, 30][..], &[3, 0xE4, 4, 0xB0][..], &[3, 4, 5, 250, 1, 2][..], 1));
+    let usual = shelf.weather(&game, 9).unwrap().air;
+    for k in (0..r.points.len()).filter(|&k| k != 5) {
+        let w = bytes(k, 0.5);
+        assert_eq!((w[0xC..0x12].to_vec(), w[0x31], w[0xB] & 0x10 != 0), ([usual.shade, usual.light].concat(), 0, k == 0 || k == 13), "{k}");
+    }
+    // One for the whole track.
+    r.air = Some(Air { fog: None, ..own });
+    let b = bake(&r, &game, &mut shelf).unwrap();
+    let fogs: Vec<bool> = b.track.items.iter().filter_map(|i| if let assets::track::Item::Surface(s) = &**i { Some(s.words[1] & 0xFFFF != 0) } else { None }).collect();
+    assert!(fogs.contains(&true) && fogs.contains(&false));
 }
 
 /// Things stand on the ground: on the land, on the road, across the road; turned, larger, higher; and when the road is changed.

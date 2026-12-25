@@ -1,5 +1,6 @@
 //! The window.
 
+mod beds;
 mod mine;
 mod things;
 
@@ -12,7 +13,6 @@ use eframe::egui::{self, Color32, DragValue, Key, Modifiers, PointerButton, Rich
 
 use editor::bake::Shelf;
 use editor::change::{self, Look, Move, State};
-use editor::coats::Role;
 use editor::describe;
 use editor::document::{Document, Saved};
 use editor::draw::{self, Camera, Canvas, Layers};
@@ -64,7 +64,7 @@ pub struct App {
     shelf: Shelf,
     mine: Vec<own::Entry>,
     /// The part of the track that a texture is being chosen for, and whether from all tracks.
-    role: Option<Role>,
+    role: Option<beds::Dress>,
     all_coats: bool,
     /// Scenery to choose from, and the little pictures of it.
     store: Option<things::Store>,
@@ -1051,6 +1051,7 @@ mod tests {
     use super::*;
     use eframe::egui::{vec2, Event, Pos2, RawInput, Rect};
     use editor::maths::length;
+    use editor::{ground, recipe::Bed};
     use std::path::Path;
 
     struct Desk {
@@ -1058,6 +1059,17 @@ mod tests {
         ctx: egui::Context,
         time: f64,
         held: Modifiers,
+        size: Vec2,
+        /// The words of the last picture and where they stand.
+        words: Vec<(String, Rect)>,
+    }
+
+    fn words(shape: &egui::Shape, seen: Rect, all: &mut Vec<(String, Rect)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| words(s, seen, all)),
+            egui::Shape::Text(t) if seen.contains_rect(t.visual_bounding_rect()) => all.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+            _ => {}
+        }
     }
 
     impl Desk {
@@ -1072,16 +1084,18 @@ mod tests {
             std::fs::create_dir_all(&custom).unwrap();
             let game = Game::open(&root.join("assets"), &custom).unwrap();
             let doc = Document::open(&game, 0).unwrap();
-            let mut desk = Desk { app: App::new(game, doc), ctx: egui::Context::default(), time: 0.0, held: Modifiers::NONE };
+            let mut desk = Desk { app: App::new(game, doc), ctx: egui::Context::default(), time: 0.0, held: Modifiers::NONE, size: vec2(1500.0, 900.0), words: vec![] };
             (0..3).for_each(|_| desk.picture(vec![]));
             Some(desk)
         }
 
         fn picture(&mut self, events: Vec<Event>) {
             self.time += 1.0 / 60.0;
-            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1500.0, 900.0))), time: Some(self.time), modifiers: self.held, events, ..Default::default() };
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), modifiers: self.held, events, ..Default::default() };
             let app = &mut self.app;
-            let _ = self.ctx.run_ui(input, |ui| app.whole(ui));
+            let out = self.ctx.run_ui(input, |ui| app.whole(ui));
+            self.words.clear();
+            out.shapes.iter().for_each(|s| words(&s.shape, s.clip_rect, &mut self.words));
         }
 
         fn button(&mut self, at: Pos2, pressed: bool) {
@@ -1095,6 +1109,13 @@ mod tests {
             self.picture(vec![]);
             // (Or the next click would be a double one.)
             self.time += 1.0;
+        }
+
+        /// Clicks on the first of these words in the window.
+        fn press(&mut self, text: &str) {
+            (0..3).for_each(|_| self.picture(vec![]));
+            let at = self.words.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("no '{text}' in the window: {:?}", self.words.iter().map(|w| &w.0).collect::<Vec<_>>())).1.center();
+            self.click(at);
         }
 
         fn drag(&mut self, from: Pos2, by: Vec2) {
@@ -1360,6 +1381,56 @@ mod tests {
         assert_eq!(own(&desk), first);
         desk.app.own_branch(0);
         assert!(desk.app.note.1 && own(&desk) == first, "a side road from the start");
+    }
+
+    /// What holds on a stretch, set in the panel: a strip and its looks, a kind of ground, a tunnel; and each taken back.
+    #[test]
+    fn stretch_by_hand() {
+        let Some(mut desk) = Desk::new("window-stretch") else { return };
+        // (Tall enough for the whole panel.)
+        desk.size = vec2(1500.0, 2400.0);
+        desk.app.new_track();
+        let bed = |d: &Desk| d.app.own.as_ref().unwrap().doc.now.points[3].bed.clone();
+        desk.app.choose(vec![What::Point(3)]);
+        let plain = bed(&desk);
+
+        desk.press("Strips and patches (0)");
+        desk.press("+ Strip");
+        let strip = bed(&desk).strips[0].clone();
+        assert_eq!((bed(&desk).strips.len(), strip.ground, strip.coat.is_some()), (1, 0, true));
+        assert!(desk.app.own.as_ref().unwrap().doc.now.points.iter().enumerate().all(|(k, p)| k == 3 || p.bed == plain), "other stretches got it too");
+        desk.press("Looks like the road");
+        assert!(bed(&desk).strips[0].coat.is_none());
+        desk.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(bed(&desk).strips, [strip.clone()]);
+
+        // (The stretch's own kinds are folded up; if they were not, the strip's would stand below them.)
+        desk.press("Its ground: ordinary");
+        let lava = ground::KINDS.iter().find(|k| k.bit == 14).unwrap().what;
+        (0..3).for_each(|_| desk.picture(vec![]));
+        let of_strip = desk.words.iter().filter(|w| w.0 == lava).map(|w| w.1.center()).max_by(|a, b| a.y.total_cmp(&b.y)).expect("the kinds of ground");
+        desk.click(of_strip);
+        assert_eq!((bed(&desk).strips[0].ground, bed(&desk).ground), (1 << 14, plain.ground));
+
+        desk.app.role = Some(beds::Dress::Strip(vec![beds::Of::Point(3)], 0));
+        (0..5).for_each(|_| desk.picture(vec![]));
+        assert!(desk.words.iter().any(|w| w.0 == "Texture for the strip"), "the gallery");
+        desk.app.role = None;
+
+        let before = bed(&desk);
+        desk.press("A tunnel");
+        let now = bed(&desk);
+        assert!(now.roof > 0.0 && now.air.as_ref().is_some_and(|a| a.echo) && now.ground >> 11 & 1 == 1, "{now:?}");
+        assert!(desk.app.own.as_ref().unwrap().baked.problems.is_empty(), "{:?}", desk.app.own.as_ref().unwrap().baked.problems);
+        desk.press("A tunnel");
+        assert_eq!(bed(&desk), before);
+        desk.press("Delete the strip");
+        assert_eq!(bed(&desk), plain);
+        // (Lava, tunnel, no tunnel, no strip: four steps after the strip came.)
+        (0..4).for_each(|_| desk.key(Key::Z, Modifiers::COMMAND));
+        assert_eq!(bed(&desk), Bed { strips: vec![strip], ..plain.clone() });
+        desk.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(bed(&desk), plain);
     }
 
     /// A track of one's own: made, a point dragged, taken back, a point more, saved, another opened, and out of the game again.

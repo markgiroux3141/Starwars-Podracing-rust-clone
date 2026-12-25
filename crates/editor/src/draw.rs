@@ -283,7 +283,8 @@ fn fill(f: &Flat, rgb: &mut [[u8; 3]], near: &mut [f32], what: &mut [u32], width
                 for k in 0..4 {
                     colour[k] *= image.rgba[dot + k] as f32 / 255.0;
                 }
-                if colour[3] < if paint.clear { 0.02 } else { 0.4 } {
+                // (Otherwise the game paints dots that would be clear in their colour.)
+                if paint.clear && colour[3] < 0.02 {
                     continue;
                 }
             }

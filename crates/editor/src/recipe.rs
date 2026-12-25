@@ -22,9 +22,50 @@ pub struct Knot {
     pub lean: f32,
     /// How high the walls are, on the left and on the right; 0: none.
     pub walls: [f32; 2],
+    pub bed: Bed,
+}
+
+/// What holds from a point to the next.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bed {
     /// Kinds of ground, by bit ([`ground::KINDS`]).
     pub ground: u32,
+    /// Parts of the road that are something else; a later one lies over an earlier.
+    pub strips: Vec<Strip>,
+    /// A tunnel, so high over the middle of the road; 0: none.
+    pub roof: f32,
+    /// Light, fog and echo of its own; none: the track's.
+    pub air: Option<Air>,
 }
+
+/// A strip or a patch of the road.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Strip {
+    /// From where to where across the road: -1 is its left edge, 1 its right.
+    pub across: [f32; 2],
+    /// From where to where along it: 0 is this point, 1 the next.
+    pub along: [f32; 2],
+    /// Its kinds of ground (not those of the road around it).
+    pub ground: u32,
+    /// None: looks like the road.
+    pub coat: Option<Named>,
+}
+
+/// What the ground says of light and sight.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Air {
+    /// Far things take this colour.
+    pub fog: Option<[u8; 3]>,
+    /// Nothing is drawn beyond.
+    pub far: f32,
+    /// The light on the pods from one side, and from everywhere.
+    pub light: [u8; 3],
+    pub shade: [u8; 3],
+    pub echo: bool,
+}
+
+/// How far one can see, at least and at most, as in the originals.
+pub const FAR: [f32; 2] = [500.0, 5000.0];
 
 /// A texture, by its number and a track that shows how it is used.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +74,58 @@ pub struct Named {
     pub texture: u32,
     /// As many times as large as there.
     pub size: f32,
+    /// It runs: so many pictures a second to the right and ahead.
+    pub runs: [f32; 2],
+}
+
+impl Named {
+    pub fn new(track: usize, texture: u32) -> Named {
+        Named { track, texture, size: 1.0, runs: [0.0; 2] }
+    }
+}
+
+/// The fastest a texture can run: beyond, one sees it jump instead.
+pub const FASTEST: f32 = 8.0;
+
+/// As narrow and as short as a strip can be, in parts of the road.
+pub const THINNEST: f32 = 0.02;
+/// As high and as low as a tunnel can be.
+pub const ROOF: [f32; 2] = [50.0, 600.0];
+
+impl Strip {
+    /// In order, in the road, and not too thin.
+    pub fn tidy(&mut self) {
+        for ([a, b], [low, high]) in [(&mut self.across, [-1.0, 1.0]), (&mut self.along, [0.0, 1.0])] {
+            if *a > *b {
+                std::mem::swap(a, b);
+            }
+            *a = a.clamp(low, high - THINNEST);
+            *b = b.clamp(*a + THINNEST, high);
+        }
+    }
+
+    /// Seen from the other end.
+    fn turned(&self) -> Strip {
+        let [[l, r], [a, b]] = [self.across, self.along];
+        Strip { across: [-r, -l], along: [1.0 - b, 1.0 - a], coat: self.coat.map(|c| Named { runs: c.runs.map(|v| 0.0 - v), ..c }), ..self.clone() }
+    }
+}
+
+impl Bed {
+    fn turned(&self) -> Bed {
+        Bed { strips: self.strips.iter().map(Strip::turned).collect(), ..self.clone() }
+    }
+
+    /// The two halves, when a new point comes between.
+    fn halves(&self) -> [Bed; 2] {
+        [0.0, 1.0].map(|first| {
+            let part = |s: &Strip| {
+                let [a, b] = s.along.map(|t| (2.0 * t - first).clamp(0.0, 1.0));
+                (b - a >= THINNEST).then(|| Strip { along: [a, b], ..s.clone() })
+            };
+            Bed { strips: self.strips.iter().filter_map(part).collect(), ..self.clone() }
+        })
+    }
 }
 
 /// A side road: it leaves the round at one of its points and comes back at a later one. Never over the start.
@@ -40,8 +133,8 @@ pub struct Named {
 pub struct Side {
     pub from: usize,
     pub to: usize,
-    /// Kinds of ground from the round to its first point.
-    pub ground: u32,
+    /// From the round to its first point.
+    pub bed: Bed,
     /// At least one.
     pub points: Vec<Knot>,
 }
@@ -51,7 +144,6 @@ pub struct Side {
 pub struct Stretch {
     pub from: usize,
     pub to: usize,
-    pub ground: u32,
     /// The point it is chosen by: the one it comes from, or of a side road's beginning the first of its own.
     pub of: usize,
 }
@@ -91,6 +183,8 @@ pub struct Recipe {
     pub coats: [Named; 4],
     /// How high the hills are, away from the road.
     pub hills: f32,
+    /// None: as in the original whose sky it has.
+    pub air: Option<Air>,
     /// A round: the first follows the last. The race starts at the first.
     pub points: Vec<Knot>,
     /// Their points have the numbers after those of the round, one side road after the other.
@@ -98,8 +192,8 @@ pub struct Recipe {
     pub things: Vec<Thing>,
 }
 
-/// The kinds of ground a stretch can have. (The others need more than ground: a flight, a fall, a place for the snow.)
-pub const GROUNDS: [u32; 12] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 15, 17];
+/// The kinds of ground a stretch can have. (The others are for flying without weight: that needs more than ground.)
+pub const GROUNDS: [u32; 17] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 17, 12, 13, 14, 16, 11, 29];
 
 /// The race's path is this high above the road, as most of the originals'.
 pub const ABOVE: f32 = 8.0;
@@ -126,8 +220,8 @@ impl Recipe {
             ([570.0, -1370.0, 0.0], 200.0, 12.0),
             ([70.0, -740.0, 0.0], 220.0, 4.0),
         ];
-        let points = ROUND.map(|(at, width, lean)| Knot { at, width, lean, walls: [36.0; 2], ground: 0 }).to_vec();
-        Recipe { name: name.into(), place, sky, coats: usual.map(|texture| Named { track: sky, texture, size: 1.0 }), hills: 160.0, points, sides: vec![], things: vec![] }
+        let points = ROUND.map(|(at, width, lean)| Knot { at, width, lean, walls: [36.0; 2], bed: Bed::default() }).to_vec();
+        Recipe { name: name.into(), place, sky, coats: usual.map(|texture| Named::new(sky, texture)), hills: 160.0, air: None, points, sides: vec![], things: vec![] }
     }
 
     fn step(&self, k: usize, by: isize) -> usize {
@@ -189,14 +283,31 @@ impl Recipe {
         }
     }
 
+    /// What holds on a stretch.
+    pub fn bed(&self, s: &Stretch) -> &Bed {
+        match self.beside(s.of) {
+            Some((side, _)) if s.from != s.of => &self.sides[side].bed,
+            _ => &self.point(s.of).unwrap().bed,
+        }
+    }
+
+    pub fn beds(&self) -> impl Iterator<Item = &Bed> {
+        self.all().map(|p| &p.bed).chain(self.sides.iter().map(|s| &s.bed))
+    }
+
+    /// All textures it names but those of the things: the four of the whole track first.
+    pub fn named(&self) -> impl Iterator<Item = &Named> {
+        self.coats.iter().chain(self.beds().flat_map(|b| &b.strips).filter_map(|s| s.coat.as_ref()))
+    }
+
     /// The round and the side roads, each as its stretches.
     pub fn ways(&self) -> Vec<Vec<Stretch>> {
         let n = self.points.len();
-        let mut out = vec![(0..n).map(|k| Stretch { from: k, to: self.step(k, 1), ground: self.points[k].ground, of: k }).collect::<Vec<_>>()];
+        let mut out = vec![(0..n).map(|k| Stretch { from: k, to: self.step(k, 1), of: k }).collect::<Vec<_>>()];
         for (s, side) in self.sides.iter().enumerate() {
             let first = self.first(s);
-            let mut way = vec![Stretch { from: side.from, to: first, ground: side.ground, of: first }];
-            way.extend(side.points.iter().enumerate().map(|(i, p)| Stretch { from: first + i, to: self.beside_it(first + i)[1], ground: p.ground, of: first + i }));
+            let mut way = vec![Stretch { from: side.from, to: first, of: first }];
+            way.extend((0..side.points.len()).map(|i| Stretch { from: first + i, to: self.beside_it(first + i)[1], of: first + i }));
             out.push(way);
         }
         out
@@ -260,8 +371,10 @@ impl Recipe {
         let b = self.point(next).unwrap();
         let half = |x: f32, y: f32| (x + y) / 2.0;
         let ([_, out], [into, _]) = (self.handles(k), self.handles(next));
+        let [before, after] = a.bed.halves();
         let at = std::array::from_fn(|j| (a.at[j] + 3.0 * out[j] + 3.0 * into[j] + b.at[j]) / 8.0);
-        let new = Knot { at, width: half(a.width, b.width), lean: half(a.lean, b.lean), walls: std::array::from_fn(|s| half(a.walls[s], b.walls[s])), ground: a.ground };
+        let new = Knot { at, width: half(a.width, b.width), lean: half(a.lean, b.lean), walls: std::array::from_fn(|s| half(a.walls[s], b.walls[s])), bed: after };
+        self.point_mut(k).unwrap().bed = before;
         match self.beside(k) {
             Some((s, i)) => self.sides[s].points.insert(i + 1, new),
             None => {
@@ -353,7 +466,7 @@ impl Recipe {
         };
         let (left, right) = (beside(-1.0), beside(1.0));
         let points = if room(&left) > room(&right) { left } else { right };
-        self.sides.push(Side { from: k, to, ground: 0, points });
+        self.sides.push(Side { from: k, to, bed: Bed::default(), points });
         self.check()?;
         Ok(self.first(self.sides.len() - 1))
     }
@@ -374,22 +487,22 @@ impl Recipe {
     /// The same way, driven the other way round.
     pub fn turn_round(&mut self) {
         // (What holds from a point to the next belongs to the other of the two then.)
-        let grounds: Vec<u32> = self.points.iter().map(|p| p.ground).collect();
+        let beds: Vec<Bed> = self.points.iter().map(|p| p.bed.turned()).collect();
         let n = self.points.len();
         self.points[1..].reverse();
         for (k, p) in self.points.iter_mut().enumerate() {
             p.walls.reverse();
             p.lean = -p.lean;
-            p.ground = grounds[n - 1 - k];
+            p.bed = beds[n - 1 - k].clone();
         }
         for s in &mut self.sides {
             (s.from, s.to) = (n - s.to, n - s.from);
-            let grounds: Vec<u32> = std::iter::once(s.ground).chain(s.points.iter().map(|p| p.ground)).rev().collect();
-            s.ground = grounds[0];
+            let mut beds = s.points.iter().rev().map(|p| p.bed.turned()).chain([s.bed.turned()]).collect::<Vec<_>>().into_iter();
+            s.bed = beds.next().unwrap();
             s.points.reverse();
-            for (p, ground) in s.points.iter_mut().zip(&grounds[1..]) {
+            for (p, bed) in s.points.iter_mut().zip(beds) {
                 p.walls.reverse();
-                (p.lean, p.ground) = (-p.lean, *ground);
+                (p.lean, p.bed) = (-p.lean, bed);
             }
         }
     }
@@ -419,22 +532,25 @@ impl Recipe {
         );
         for (role, c) in ROLES.iter().zip(&self.coats) {
             let end = if *role as usize + 1 < ROLES.len() { "," } else { "" };
-            writeln!(t, "    \"{}\": {{\"track\": {}, \"texture\": {}, \"size\": {:?}}}{end}", role.name(), c.track, c.texture, c.size).unwrap();
+            writeln!(t, "    \"{}\": {}{end}", role.name(), coat_text(c)).unwrap();
         }
-        let kinds = |bits: u32| ground::names(bits).iter().map(|k| k.name).collect::<Vec<_>>();
         let points = |t: &mut String, all: &[Knot], indent: &str| {
             for (k, p) in all.iter().enumerate() {
                 let end = if k + 1 < all.len() { "," } else { "" };
-                writeln!(t, "{indent}{{\"at\": {:?}, \"width\": {:?}, \"lean\": {:?}, \"walls\": {:?}, \"ground\": {:?}}}{end}", p.at, p.width, p.lean, p.walls, kinds(p.ground)).unwrap();
+                writeln!(t, "{indent}{{\"at\": {:?}, \"width\": {:?}, \"lean\": {:?}, \"walls\": {:?}, {}}}{end}", p.at, p.width, p.lean, p.walls, bed_text(&p.bed)).unwrap();
             }
         };
-        t += "  },\n  \"points\": [\n";
+        t += "  },\n";
+        if let Some(a) = &self.air {
+            writeln!(t, "  \"air\": {},", air_text(a)).unwrap();
+        }
+        t += "  \"points\": [\n";
         points(&mut t, &self.points, "    ");
         t += "  ]";
         if !self.sides.is_empty() {
             t += ",\n  \"side_roads\": [\n";
             for (k, s) in self.sides.iter().enumerate() {
-                writeln!(t, "    {{\"from\": {}, \"to\": {}, \"ground\": {:?}, \"points\": [", s.from, s.to, kinds(s.ground)).unwrap();
+                writeln!(t, "    {{\"from\": {}, \"to\": {}, {}, \"points\": [", s.from, s.to, bed_text(&s.bed)).unwrap();
                 points(&mut t, &s.points, "      ");
                 t += if k + 1 < self.sides.len() { "    ]},\n" } else { "    ]}\n" };
             }
@@ -460,28 +576,12 @@ impl Recipe {
         if v["version"] != 1 {
             return Err("it isn't a track of version 1".into());
         }
-        let number = |v: &Value, name: &str| v[name].as_f64().map(|n| n as f32).filter(|n| n.is_finite()).ok_or_else(|| format!("\"{name}\" isn't a number"));
-        let whole = |v: &Value, name: &str| v[name].as_u64().ok_or_else(|| format!("\"{name}\" isn't a whole number"));
-        fn row<const N: usize>(v: &Value, name: &str) -> Outcome<[f32; N]> {
-            let all: Vec<f32> = v[name].as_array().into_iter().flatten().filter_map(Value::as_f64).map(|n| n as f32).filter(|n| n.is_finite()).collect();
-            all.try_into().map_err(|_| format!("\"{name}\" isn't {N} numbers"))
-        }
-        let mut coats = [Named { track: 0, texture: 0, size: 1.0 }; 4];
+        let mut coats = [Named::new(0, 0); 4];
         for role in ROLES {
-            let c = &v["textures"][role.name()];
-            coats[role as usize] = Named { track: whole(c, "track")? as usize, texture: whole(c, "texture")? as u32, size: number(c, "size")? };
+            coats[role as usize] = coat_of(&v["textures"][role.name()])?;
         }
-        let ground = |p: &Value| -> Outcome<u32> {
-            let mut ground = 0;
-            for name in p["ground"].as_array().into_iter().flatten() {
-                let kind = ground::KINDS.iter().find(|k| name.as_str() == Some(k.name)).ok_or_else(|| format!("{name} is no kind of ground"))?;
-                ground |= 1 << kind.bit;
-            }
-            Ok(ground)
-        };
         let point = |p: &Value| {
-            let ground = ground(p)?;
-            Ok(Knot { at: row(p, "at")?, width: number(p, "width")?, lean: number(p, "lean")?, walls: row(p, "walls")?, ground })
+            Ok(Knot { at: row(p, "at")?, width: number(p, "width")?, lean: number(p, "lean")?, walls: row(p, "walls")?, bed: bed_of(p)? })
         };
         let row_of = |v: &Value| v["points"].as_array().into_iter().flatten().enumerate().map(|(k, p)| point(p).map_err(|e: String| format!("point {k}: {e}"))).collect::<Outcome<Vec<_>>>();
         let points = row_of(&v)?;
@@ -489,7 +589,7 @@ impl Recipe {
             return Err(format!("it has fewer than {FEWEST} points"));
         }
         let name = v["name"].as_str().ok_or("it has no name")?.to_string();
-        let side = |s: &Value| Ok(Side { from: whole(s, "from")? as usize, to: whole(s, "to")? as usize, ground: ground(s)?, points: row_of(s)? });
+        let side = |s: &Value| Ok(Side { from: whole(s, "from")? as usize, to: whole(s, "to")? as usize, bed: bed_of(s)?, points: row_of(s)? });
         let sides = v["side_roads"].as_array().into_iter().flatten().enumerate().map(|(k, s)| side(s).map_err(|e: String| format!("side road {k}: {e}"))).collect::<Outcome<Vec<_>>>()?;
         let thing = |s: &Value| {
             let source = match s["file"].as_str() {
@@ -500,10 +600,96 @@ impl Recipe {
             Ok(Thing { source, at: row(s, "at")?, up: number(s, "up")?, turn: number(s, "turn")?, size: number(s, "size")?, solid })
         };
         let things = v["scenery"].as_array().into_iter().flatten().enumerate().map(|(k, s)| thing(s).map_err(|e: String| format!("scenery {k}: {e}"))).collect::<Outcome<Vec<_>>>()?;
-        let r = Recipe { name, place: whole(&v, "place")? as usize, sky: whole(&v, "sky")? as usize, coats, hills: number(&v, "hills")?, points, sides, things };
+        let r = Recipe { name, place: whole(&v, "place")? as usize, sky: whole(&v, "sky")? as usize, coats, hills: number(&v, "hills")?, air: air_of(&v["air"])?, points, sides, things };
         r.check()?;
         Ok(r)
     }
+}
+
+fn number(v: &Value, name: &str) -> Outcome<f32> {
+    v[name].as_f64().map(|n| n as f32).filter(|n| n.is_finite()).ok_or_else(|| format!("\"{name}\" isn't a number"))
+}
+
+fn whole(v: &Value, name: &str) -> Outcome<u64> {
+    v[name].as_u64().ok_or_else(|| format!("\"{name}\" isn't a whole number"))
+}
+
+fn row<const N: usize>(v: &Value, name: &str) -> Outcome<[f32; N]> {
+    let all: Vec<f32> = v[name].as_array().into_iter().flatten().filter_map(Value::as_f64).map(|n| n as f32).filter(|n| n.is_finite()).collect();
+    all.try_into().map_err(|_| format!("\"{name}\" isn't {N} numbers"))
+}
+
+fn colour(v: &Value, name: &str) -> Outcome<[u8; 3]> {
+    let all: Vec<u8> = v[name].as_array().into_iter().flatten().filter_map(Value::as_u64).filter_map(|n| n.try_into().ok()).collect();
+    all.try_into().map_err(|_| format!("\"{name}\" isn't three numbers from 0 to 255"))
+}
+
+/// (What isn't said is as in the tracks written before there was such a thing.)
+fn coat_text(c: &Named) -> String {
+    let runs = if c.runs == [0.0; 2] { String::new() } else { format!(", \"runs\": {:?}", c.runs) };
+    format!("{{\"track\": {}, \"texture\": {}, \"size\": {:?}{runs}}}", c.track, c.texture, c.size)
+}
+
+fn coat_of(v: &Value) -> Outcome<Named> {
+    let runs = if v["runs"].is_null() { [0.0; 2] } else { row(v, "runs")? };
+    Ok(Named { track: whole(v, "track")? as usize, texture: whole(v, "texture")? as u32, size: number(v, "size")?, runs: runs.map(|r| r.clamp(-FASTEST, FASTEST)) })
+}
+
+fn ground_text(bits: u32) -> String {
+    format!("\"ground\": {:?}", ground::names(bits).iter().map(|k| k.name).collect::<Vec<_>>())
+}
+
+fn ground_of(v: &Value) -> Outcome<u32> {
+    let mut ground = 0;
+    for name in v["ground"].as_array().into_iter().flatten() {
+        let kind = ground::KINDS.iter().find(|k| name.as_str() == Some(k.name)).ok_or_else(|| format!("{name} is no kind of ground"))?;
+        ground |= 1 << kind.bit;
+    }
+    Ok(ground)
+}
+
+fn bed_text(b: &Bed) -> String {
+    let mut t = ground_text(b.ground);
+    if !b.strips.is_empty() {
+        let strip = |s: &Strip| {
+            let coat = s.coat.as_ref().map_or(String::new(), |c| format!(", \"texture\": {}", coat_text(c)));
+            format!("{{\"across\": {:?}, \"along\": {:?}, {}{coat}}}", s.across, s.along, ground_text(s.ground))
+        };
+        write!(t, ", \"strips\": [{}]", b.strips.iter().map(strip).collect::<Vec<_>>().join(", ")).unwrap();
+    }
+    if b.roof > 0.0 {
+        write!(t, ", \"roof\": {:?}", b.roof).unwrap();
+    }
+    if let Some(a) = &b.air {
+        write!(t, ", \"air\": {}", air_text(a)).unwrap();
+    }
+    t
+}
+
+fn bed_of(v: &Value) -> Outcome<Bed> {
+    let strip = |s: &Value| {
+        let coat = if s["texture"].is_null() { None } else { Some(coat_of(&s["texture"])?) };
+        let mut strip = Strip { across: row(s, "across")?, along: row(s, "along")?, ground: ground_of(s)?, coat };
+        strip.tidy();
+        Ok(strip)
+    };
+    let strips = v["strips"].as_array().into_iter().flatten().map(strip).collect::<Outcome<Vec<_>>>()?;
+    let roof = if v["roof"].is_null() { 0.0 } else { number(v, "roof")?.clamp(ROOF[0], ROOF[1]) };
+    Ok(Bed { ground: ground_of(v)?, strips, roof, air: air_of(&v["air"])? })
+}
+
+fn air_text(a: &Air) -> String {
+    let fog = a.fog.map_or(String::new(), |c| format!("\"fog\": {c:?}, "));
+    format!("{{{fog}\"far\": {:?}, \"light\": {:?}, \"shade\": {:?}, \"echo\": {}}}", a.far, a.light, a.shade, a.echo)
+}
+
+fn air_of(v: &Value) -> Outcome<Option<Air>> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let fog = if v["fog"].is_null() { None } else { Some(colour(v, "fog")?) };
+    let echo = v["echo"].as_bool().ok_or("\"echo\" is neither true nor false")?;
+    Ok(Some(Air { fog, far: number(v, "far")?.clamp(FAR[0], FAR[1]), light: colour(v, "light")?, shade: colour(v, "shade")?, echo }))
 }
 
 /// The first word of a path whose stretches are bent by handles (its upper half is 1; NOTES.md, "Splines").
@@ -518,7 +704,12 @@ mod tests {
     #[test]
     fn kept_and_read_again() {
         let mut r = Recipe::new("A \"round\"", 0, 3, [1, 2, 3, 4]);
-        r.points[2].ground = 1 << 2 | 1 << 5;
+        r.points[2].bed.ground = 1 << 2 | 1 << 5;
+        let lava = Strip { across: [-0.5, 0.25], along: [0.0, 0.75], ground: 1 << 13, coat: Some(Named { runs: [0.0, -1.5], ..Named::new(15, 7) }) };
+        let air = Air { fog: Some([1, 2, 255]), far: 1500.0, light: [9, 8, 7], shade: [0; 3], echo: true };
+        r.points[4].bed = Bed { ground: 0, strips: vec![lava.clone(), Strip { coat: None, ..lava }], roof: 90.0, air: Some(air.clone()) };
+        r.air = Some(Air { fog: None, echo: false, ..air });
+        r.coats[3].runs = [0.5, 0.0];
         r.points[3].at = [0.1, -1.0e-7, 12345.678];
         let rock = Thing { source: Source::Original { track: 3, middle: [1.5, 2.0, -3.0], size: [40.0, 50.0, 60.0] }, at: [100.0, -20.5], up: -4.0, turn: 90.0, size: 1.25, solid: true };
         r.things = vec![rock.clone(), Thing { source: Source::File("my \"rock\".glb".into()), solid: false, ..rock }];
@@ -547,6 +738,30 @@ mod tests {
         assert_eq!(twice, r);
     }
 
+    /// Strips stay where they are on the road when a point comes between, and when the track is turned round.
+    #[test]
+    fn strips() {
+        let mut r = Recipe::new("round", 0, 0, [0; 4]);
+        let strip = |a: f32, b: f32| Strip { across: [-1.0, 0.5], along: [a, b], ground: 4, coat: Some(Named { runs: [1.0, 0.0], ..Named::new(0, 1) }) };
+        r.points[3].bed.strips = vec![strip(0.0, 1.0), strip(0.25, 0.5), strip(0.4, 0.75)];
+        r.points[3].bed.roof = 80.0;
+        let was = r.clone();
+        r.insert(3).unwrap();
+        let along = |r: &Recipe, k: usize| r.points[k].bed.strips.iter().map(|s| s.along).collect::<Vec<_>>();
+        assert_eq!((along(&r, 3), along(&r, 4)), (vec![[0.0, 1.0], [0.5, 1.0], [0.8, 1.0]], vec![[0.0, 1.0], [0.0, 0.5]]));
+        assert_eq!([3, 4].map(|k| r.points[k].bed.roof), [80.0; 2]);
+
+        let mut r = was.clone();
+        r.turn_round();
+        let k = r.points.len() - 4;
+        assert_eq!(along(&r, k), [[0.0, 1.0], [0.5, 0.75], [0.25, 0.6]]);
+        assert_eq!((r.points[k].bed.strips[0].across, r.points[k].bed.strips[0].coat.unwrap().runs), ([-0.5, 1.0], [-1.0, 0.0]));
+
+        let mut odd = Strip { across: [3.0, 0.999], along: [0.5, 0.5], ..strip(0.0, 1.0) };
+        odd.tidy();
+        assert!(odd.across[0] >= -1.0 && odd.across[1] <= 1.0 && odd.across[1] - odd.across[0] > 0.01 && odd.along[1] - odd.along[0] > 0.01, "{odd:?}");
+    }
+
     /// Side roads go along with whatever happens to the round.
     #[test]
     fn side_roads() {
@@ -557,7 +772,7 @@ mod tests {
         assert!(r.clone().branch(2).is_err());
         assert_eq!(r.branch(n - 2), Ok(n + 3));
         assert_eq!((r.sides[0].from, r.sides[0].to, r.sides[1].from, r.sides[1].to, r.count()), (2, 6, n - 2, n - 1, n + 4));
-        (r.sides[0].ground, r.sides[0].points[1].ground) = (4, 8);
+        (r.sides[0].bed.ground, r.sides[0].points[1].bed.ground) = (4, 8);
         assert_eq!(Recipe::of(&r.text()).unwrap(), r);
 
         // The numbers in the path: as the originals have them.

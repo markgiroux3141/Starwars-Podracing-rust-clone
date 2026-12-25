@@ -7,6 +7,9 @@
 //! A side road is made as the round is. Near a fork the two lie in one another: there the side road takes the round's height, what of
 //! it lies wholly in the round is left out, and neither has a wall or a bank where the other's road is.
 //!
+//! Strips and patches are cut out of the road: across at their edges, along by a row where they begin and end. A tunnel is an arch
+//! from the top of one wall to that of the other, with a second one over it that is seen from outside.
+//!
 //! The road is cut into pieces no longer than a stretch: at the start of a race the game notes for each piece of ground which part of
 //! the path runs over it, and finds a pod's place on the way by the piece below it (`func_8007F098`, `func_800807E0`).
 
@@ -20,7 +23,7 @@ use crate::change::Look;
 use crate::coats::{Coat, Coats, Role, ROLES};
 use crate::game::Game;
 use crate::maths::{add, cross, dot, length, sub, times, unit, V3};
-use crate::recipe::{Knot, Outcome, Recipe, Source, Stretch, Thing, ABOVE, BENT};
+use crate::recipe::{Air, Bed, Knot, Named, Outcome, Recipe, Source, Stretch, Thing, ABOVE, BENT, FAR};
 use crate::scene::{along, solid_triangles};
 use crate::scenery::{self, Prop, Shared, Stamp};
 
@@ -80,6 +83,11 @@ const WALL_OUT: f32 = 0.15;
 const BELOW: f32 = 34.0;
 /// Land around the outermost roads.
 const MARGIN: f32 = 1700.0;
+
+/// A tunnel's outside is this far over its inside.
+const SHELL: f32 = 16.0;
+/// The arch's faces side by side.
+const ARCH: usize = 6;
 
 /// The road's faces side by side.
 const PARTS: usize = 4;
@@ -157,6 +165,25 @@ impl Row {
         [-1.0, 1.0][s]
     }
 
+    /// A place on the road, from its left edge (0) to its right (1).
+    fn across(&self, u: f32) -> V3 {
+        let (k, f) = span_of(u);
+        if f == 0.0 { self.road[k] } else { add(self.road[k], times(sub(self.road[k + 1], self.road[k]), f)) }
+    }
+
+    /// The arch of a tunnel that is so high over the middle, from the top of the left wall to that of the right; and so far over it.
+    fn arch(&self, roof: f32, over: f32) -> [V3; ARCH + 1] {
+        let tops = [self.top(0), self.top(1)];
+        let up = (self.road[PARTS / 2][2] + roof - (tops[0][2] + tops[1][2]) / 2.0).max(12.0);
+        std::array::from_fn(|k| {
+            let u = k as f32 / ARCH as f32;
+            let p = add(tops[0], times(sub(tops[1], tops[0]), u));
+            // (The outside begins where the walls end: no gap there.)
+            let bow = (u * std::f32::consts::PI).sin().max(0.0);
+            [p[0], p[1], p[2] + up * bow.powf(0.7) + if k == 0 || k == ARCH { 0.0 } else { over }]
+        })
+    }
+
     fn edge(&self, s: usize) -> V3 {
         self.road[s * PARTS]
     }
@@ -174,6 +201,14 @@ impl Row {
     fn lowest(&self) -> f32 {
         self.edge(0)[2].min(self.edge(1)[2])
     }
+}
+
+/// Of a place across the road (0 to 1): the face it is on, and how far across that.
+fn span_of(u: f32) -> (usize, f32) {
+    let x = u * PARTS as f32;
+    let k = (x as usize).min(PARTS - 1);
+    // (An edge is one: no rounding there.)
+    if (x - x.round()).abs() < 1e-4 && x.round() as usize <= k { (k, 0.0) } else { (k, x - k as f32) }
 }
 
 fn soft(t: f32) -> f32 {
@@ -212,7 +247,18 @@ impl Roads {
             let long: f32 = (0..16).map(|i| length(sub(at(i + 1), at(i)))).sum();
             ((long / STEP).ceil() as usize).clamp(4, 40)
         };
-        let mut at: Vec<Vec<Vec<f32>>> = ways.iter().map(|w| w.iter().map(|s| (0..steps(s)).map(|i| i as f32 / steps(s) as f32).collect()).collect()).collect();
+        // (And a row where a strip begins or ends.)
+        let rows = |s: &Stretch| {
+            let mut all: Vec<f32> = (0..steps(s)).map(|i| i as f32 / steps(s) as f32).collect();
+            for t in r.bed(s).strips.iter().flat_map(|s| s.along) {
+                if t < 0.995 && all.iter().all(|a| (a - t).abs() > 0.005) {
+                    all.push(t);
+                }
+            }
+            all.sort_by(f32::total_cmp);
+            all
+        };
+        let mut at: Vec<Vec<Vec<f32>>> = ways.iter().map(|w| w.iter().map(rows).collect()).collect();
         let mut out = Roads::with(r, path, &ways, &at);
         if ways.len() == 1 {
             return out;
@@ -398,7 +444,9 @@ impl Roads {
     }
 
     /// Where stretches come over or into one another.
-    fn crossings(&mut self, problems: &mut Vec<Problem>) {
+    fn crossings(&mut self, r: &Recipe, problems: &mut Vec<Problem>) {
+        let ways = r.ways();
+        let roof = |row: &Row| r.bed(&ways[row.way][row.part]).roof;
         let mut over = vec![false; self.rows.len()];
         let mut said: Vec<usize> = vec![];
         for i in 0..self.rows.len() {
@@ -424,9 +472,11 @@ impl Roads {
                 if up > BELOW {
                     over[k] = true;
                 }
-                if up < 90.0 && !said.contains(&high.stretch) {
+                // (Over a tunnel: over its outside.)
+                let need = if roof(low) > 0.0 { roof(low) + SHELL + 24.0 } else { 90.0 };
+                if up < need && !said.contains(&high.stretch) {
                     said.push(high.stretch);
-                    let text = if up > BELOW { format!("It goes over another stretch, but only {up:.0} above it: a pod needs 90.") } else { "It runs into another stretch.".into() };
+                    let text = if up > BELOW { format!("It goes over another stretch, but only {up:.0} above it: it has to be {need:.0}.") } else { "It runs into another stretch.".into() };
                     problems.push(Problem { at: Some(high.stretch), thing: None, text, stops: false });
                 }
             }
@@ -557,16 +607,42 @@ struct Cloth<'a> {
     st: [f32; 2],
 }
 
-fn cloth<'a>(track: &mut Track, coat: &'a Coat, size: f32) -> Cloth<'a> {
+/// A texture that runs: each step is one picture, so it must be the same again after one, not turned over.
+fn running(look: &Look, runs: [f32; 2]) -> Look {
+    let mut l = look.clone();
+    for k in (0..2).filter(|&k| runs[k] != 0.0) {
+        for t in l.texture.tiles.iter_mut().flatten() {
+            t[0] &= !(1 << (4 - 4 * k));
+        }
+    }
+    l
+}
+
+/// What makes a texture run, as in the originals: from 0 to 1 or back in the time one picture takes, again and again.
+fn runs(track: &mut Track, material: Id, runs: [f32; 2]) -> Vec<Id> {
+    let run = |(k, &v): (usize, &f32)| {
+        let long = 1.0 / v.abs();
+        let mut words = [0; 75];
+        for at in [0xF4, 0xF8, 0xFC, 0x108, 0x10C] {
+            words[at / 4] = long.to_bits();
+        }
+        (words[0x100 / 4], words[0x110 / 4], words[0x128 / 4]) = (0x1100_001B + k as u32, 1.0f32.to_bits(), 1);
+        let values = Values::Numbers(if v > 0.0 { vec![0.0, 1.0] } else { vec![1.0, 0.0] });
+        track.add(Item::Anim(Anim { words, times: vec![0.0, long], values, target: Some(material.into()) }))
+    };
+    runs.iter().enumerate().filter(|r| *r.1 != 0.0).map(run).collect()
+}
+
+fn cloth<'a>(track: &mut Track, coat: &'a Coat, named: &Named) -> Cloth<'a> {
     /// The bits of a material's first word for normals instead of colours, and for one side only (`change::texture`).
     const LIT: u32 = 1;
     const ONE_SIDE: u32 = 8;
-    let l = &coat.look;
+    let l = &running(&coat.look, named.runs);
     let t = &l.texture;
     let material = material_of(track, &Look { words: l.words & !LIT | ONE_SIDE, ..l.clone() });
     let scale = [t.words[0] >> 16, t.words[0] & 0xFFFF].map(|s| s.max(1) as f32);
     let masks = t.tiles[0].map_or([6, 6], |w| [w[1] >> 24 & 0xF, w[1] >> 16 & 0xF]);
-    Cloth { coat, material, dot: coat.dot * size.clamp(0.05, 50.0), again: masks.map(|m| 2.0 * (1u32 << m) as f32), st: scale.map(|s| 32.0 * 65536.0 / s) }
+    Cloth { coat, material, dot: coat.dot * named.size.clamp(0.05, 50.0), again: masks.map(|m| 2.0 * (1u32 << m) as f32), st: scale.map(|s| 32.0 * 65536.0 / s) }
 }
 
 /// A material with this look.
@@ -599,14 +675,14 @@ fn whole(p: V3) -> [i16; 3] {
 struct Work {
     track: Track,
     root: Vec<Option<Id>>,
-    surfaces: HashMap<u32, Id>,
+    surfaces: HashMap<[u32; 15], Id>,
     faces: usize,
     meshes: usize,
 }
 
 impl Work {
     /// A piece that is seen and solid.
-    fn mesh(&mut self, faces: &Faces4, cloth: &Cloth, ground: u32) -> Option<Id> {
+    fn mesh(&mut self, faces: &Faces4, cloth: &Cloth, ground: [u32; 15]) -> Option<Id> {
         // (Of the picture's repeats the ones around 0, since the numbers of a vertex don't go far.)
         let shift: [f32; 2] = std::array::from_fn(|k| {
             let all = faces.0.iter().flatten().map(|c| c.dots[k]);
@@ -637,13 +713,7 @@ impl Work {
         }
         self.faces += corners.len();
         self.meshes += 1;
-        let surface = (ground != 0).then(|| {
-            *self.surfaces.entry(ground).or_insert_with(|| {
-                let mut words = [0; 15];
-                words[0x2C / 4] = ground;
-                self.track.add(Item::Surface(Surface { words, trigger: None }))
-            })
-        });
+        let surface = (ground != PLAIN).then(|| *self.surfaces.entry(ground).or_insert_with(|| self.track.add(Item::Surface(Surface { words: ground, trigger: None }))));
         let mut mesh = Mesh {
             material: Some(cloth.material),
             surface,
@@ -777,9 +847,59 @@ fn looked_at(track: &mut Track, [from, to]: [V3; 2]) -> Id {
 /// A track, and one of its textures.
 pub type Choice = (usize, Look);
 
+/// Ground that does nothing.
+const PLAIN: [u32; 15] = [0; 15];
+
+/// Light and fog as an original begins with them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Weather {
+    pub air: Air,
+    /// Where the light comes from, twice, as its ground says it.
+    sun: [u32; 6],
+    /// The bits that say how to read that.
+    bits: u32,
+}
+
+impl Weather {
+    fn of(game: &Game, track: usize) -> Outcome<Weather> {
+        let (t, path) = game.original(track)?;
+        let start = path.points.first().ok_or("it has no path")?.position;
+        let half = |w: u32| (w as u16 as i16) as f32;
+        let bytes = |s: &Surface, at: usize| [0, 1, 2].map(|k| (s.words[(at + k) / 4] >> (24 - 8 * ((at + k) % 4))) as u8);
+        let all: Vec<(&Mesh, &Surface)> = t.reached().into_iter().filter_map(|id| t.mesh(id)).filter(|m| m.points.is_some()).filter_map(|m| Some((m, t.surface(m.surface?)?))).collect();
+        // The ground of the start has the bit for "at once"; of several the nearest.
+        let far = |m: &Mesh| (0..2).map(|k| (m.bounds[k] - start[k]).max(start[k] - m.bounds[k + 3]).max(0.0)).fold(0.0, f32::max);
+        let of = |bits: u32| all.iter().filter(|(_, s)| s.words[2] & bits != 0 && s.words[0] & 0x300 == 0x300).min_by(|a, b| far(a.0).total_cmp(&far(b.0)));
+        let Some((_, s)) = of(0x10).or(of(0xF)) else { return Err(format!("{} has no light of its own", game.places[track].first_name)) };
+        let farthest = all.iter().filter(|(_, s)| s.words[0] & 0x200 != 0).map(|(_, s)| half(s.words[2] >> 16)).fold(FAR[0], f32::max).min(FAR[1]);
+        let fog = (half(s.words[1]) > 0.0).then(|| bytes(s, 3));
+        let air = Air { fog, far: farthest, light: bytes(s, 0xF), shade: bytes(s, 0xC), echo: false };
+        Ok(Weather { air, sun: std::array::from_fn(|k| s.words[5 + k]), bits: s.words[2] & 0xF })
+    }
+
+    /// What ground says that has these kinds and this air; at the start all of it holds at once.
+    fn ground(&self, kinds: u32, air: &Air, start: bool) -> [u32; 15] {
+        /// Where the fog begins, of 1000 (`func_80040CE8`).
+        const FOG: u32 = 996;
+        let word = |b: [u8; 4]| u32::from_be_bytes(b);
+        let ([r, g, b], [s, t, u], [x, y, z]) = (air.fog.unwrap_or_default(), air.shade, air.light);
+        let mut w = [0; 15];
+        w[0] = word([0, 0, 3, r]);
+        w[1] = word([g, b, 0, 0]) | if air.fog.is_some() { FOG } else { 0 };
+        w[2] = (air.far as u32) << 16 | self.bits | if start { 0x10 } else { 0 };
+        w[3] = word([s, t, u, x]);
+        w[4] = word([y, z, 0, 0]);
+        w[5..11].copy_from_slice(&self.sun);
+        w[0x2C / 4] = kinds;
+        w[0x30 / 4] = u32::from(air.echo) << 16;
+        w
+    }
+}
+
 /// Textures and skies that were looked for once.
 #[derive(Default)]
 pub struct Shelf {
+    weather: HashMap<usize, Weather>,
     coats: HashMap<usize, Arc<Coats>>,
     skies: HashMap<usize, Arc<Track>>,
     props: HashMap<usize, Arc<Vec<Arc<Prop>>>>,
@@ -850,6 +970,15 @@ impl Shelf {
         names.into_iter().any(|n| self.files.get(n).is_some_and(|f| f.0 != scenery::stamp(game, n)))
     }
 
+    pub fn weather(&mut self, game: &Game, track: usize) -> Outcome<Weather> {
+        if let Some(w) = self.weather.get(&track) {
+            return Ok(w.clone());
+        }
+        let w = Weather::of(game, track)?;
+        self.weather.insert(track, w.clone());
+        Ok(w)
+    }
+
     fn sky(&mut self, game: &Game, track: usize) -> Outcome<Arc<Track>> {
         if let Some(t) = self.skies.get(&track) {
             return Ok(t.clone());
@@ -868,26 +997,79 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     let mut problems = vec![];
     r.check()?;
     let mut roads = Roads::new(r, &path);
-    roads.crossings(&mut problems);
+    roads.crossings(r, &mut problems);
     let (rows, round) = (&roads.rows, roads.round);
     let land = Land::new(rows, r.hills.clamp(0.0, 2000.0));
-    let grounds: Vec<Vec<u32>> = r.ways().iter().map(|w| w.iter().map(|s| s.ground).collect()).collect();
+    let ways = r.ways();
+    let bed = |row: &Row| -> &Bed { r.bed(&ways[row.way][row.part]) };
+    let weather = shelf.weather(game, r.sky)?;
+    let air = r.air.as_ref().unwrap_or(&weather.air);
 
     let mut w = Work { track: Track::default(), root: vec![], surfaces: HashMap::new(), faces: 0, meshes: 0 };
-    let mut coats = vec![];
-    for role in ROLES {
-        let c = r.coats[role as usize];
-        let coat = shelf.coats(game, c.track)?.get(c.texture).cloned();
-        coats.push(coat.ok_or_else(|| format!("There is no texture {} for the {} in track {}.", c.texture, role.name(), c.track))?);
+    // The four of the whole track, and what strips have besides.
+    let mut named: Vec<Named> = r.coats.to_vec();
+    for c in r.named().skip(ROLES.len()) {
+        if !named[ROLES.len()..].contains(c) {
+            named.push(*c);
+        }
     }
-    let mut cloths: Vec<Cloth> = vec![];
-    for (c, named) in coats.iter().zip(&r.coats) {
-        cloths.push(cloth(&mut w.track, c, named.size));
+    let mut coats = vec![];
+    for (k, c) in named.iter().enumerate() {
+        let coat = shelf.coats(game, c.track)?.get(c.texture).cloned();
+        coats.push(coat.ok_or_else(|| format!("There is no texture {} for the {} in track {}.", c.texture, ROLES.get(k).map_or("strip", |r| r.name()), c.track))?);
+    }
+    let (mut cloths, mut anims): (Vec<Cloth>, Vec<Id>) = (vec![], vec![]);
+    for (c, named) in coats.iter().zip(&named) {
+        let c = cloth(&mut w.track, c, named);
+        anims.extend(runs(&mut w.track, c.material, named.runs));
+        cloths.push(c);
     }
     // Along the way each picture fits a whole number of times, so that there is no seam at the start.
     let along: Vec<f32> = cloths.iter().map(|c| round / ((round / (c.dot * c.again[1])).round().max(1.0) * c.again[1])).collect();
     // No piece longer than its vertices' numbers go.
-    let longest = (cloths[..3].iter().zip(&along)).map(|(c, dot)| (60000.0 / c.st[1] - 2.0 * c.again[1]) * dot).fold(700.0, f32::min);
+    let longest = (cloths.iter().zip(&along).enumerate()).filter(|(k, _)| *k != Role::Land as usize).map(|(_, c)| c).map(|(c, dot)| (60000.0 / c.st[1] - 2.0 * c.again[1]) * dot).fold(700.0, f32::min);
+
+    // Tunnels: each row's stretch has one from it to the next row (not where two roads are one).
+    let mut without: Vec<usize> = vec![];
+    let roofed: Vec<bool> = (0..rows.len())
+        .map(|i| {
+            let Some(next) = roads.next(i) else { return false };
+            let free = !rows[i].open.iter().chain(&rows[next].open).any(|&o| o);
+            let wanted = bed(&rows[i]).roof > 0.0;
+            if wanted && !free && !without.contains(&rows[i].stretch) {
+                without.push(rows[i].stretch);
+            }
+            wanted && free
+        })
+        .collect();
+    problems.extend(without.into_iter().map(|k| Problem { at: Some(k), thing: None, text: "Where a side road leaves or comes back there can't be a tunnel: it is left out there.".into(), stops: false }));
+    let before: Vec<Option<usize>> = (0..rows.len()).map(|i| if i > roads.ways[rows[i].way].start { Some(i - 1) } else { (rows[i].way == 0).then(|| roads.ways[0].end - 1) }).collect();
+    // It is dark in there.
+    let dim: Vec<f32> = (0..rows.len()).map(|i| match (roofed[i], before[i].is_some_and(|b| roofed[b])) {
+        (true, true) => 0.5,
+        (false, false) => 1.0,
+        _ => 0.8,
+    }).collect();
+    // Where a row is cut across: at the strips' edges of the stretches before and after it.
+    let cuts = |row: &Row| {
+        let mut all: Vec<f32> = (0..=PARTS).map(|k| k as f32 / PARTS as f32).collect();
+        for u in bed(row).strips.iter().flat_map(|s| s.across).map(|x| (x + 1.0) / 2.0) {
+            if all.iter().all(|a| (a - u).abs() > 0.008) {
+                all.push(u);
+            }
+        }
+        all.sort_by(f32::total_cmp);
+        all
+    };
+    let of_row: Vec<Vec<f32>> = (0..rows.len())
+        .map(|i| {
+            let mut all = cuts(&rows[i]);
+            all.extend(before[i].iter().flat_map(|&b| cuts(&rows[b])));
+            all.sort_by(f32::total_cmp);
+            all.dedup();
+            all
+        })
+        .collect();
 
     let (mut stretch, mut paved) = (HashMap::new(), HashSet::new());
     let mut from = 0;
@@ -907,9 +1089,10 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             // (The third span of a bank is the face below a bridge.)
             _ => n > 1 || !(a.open[n] || b.open[n]),
         };
+        let here = bed(&rows[from]);
+        let corner = |c: usize, i: usize, (at, light, across): (V3, f32, f32)| Corner { at, dots: [across / cloths[c].dot, far(i) / along[c]], light };
         let part = |role: Role, spans: &dyn Fn(&Row) -> Vec<Across>| {
-            let c = &cloths[role as usize];
-            let corner = |i: usize, (at, light, across): (V3, f32, f32)| Corner { at, dots: [across / c.dot, far(i) / along[role as usize]], light };
+            let corner = |i: usize, (at, light, across): (V3, f32, f32)| corner(role as usize, i, (at, light * if role == Role::Wall { dim[if i < end { i } else { 0 }] } else { 1.0 }, across));
             let mut faces = Faces4::default();
             for i in from..last {
                 let next = &rows[roads.next(i).unwrap()];
@@ -928,11 +1111,45 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             let l = light(unit(cross(sub(b, a), row.ahead)));
             [(a, l * dark[0], across), (b, l * dark[1], across + length(sub(b, a)))]
         };
-        let road = part(Role::Road, &|row| {
+        // A place across the road, for the face whose part `k` of the road it is on.
+        let on_road = |row: &Row, k: usize, u: f32| -> (V3, f32, f32) {
             // (A little darker at the foot of a wall.)
             let dark = |k: usize| if k == 0 && row.walls[0] > 5.0 && !row.open[0] || k == PARTS && row.walls[1] > 5.0 && !row.open[1] { 0.78 } else { 1.0 };
-            (0..PARTS).map(|k| span(row, row.road[k], row.road[k + 1], (k as f32 / PARTS as f32 * 2.0 - 1.0) * row.half, [dark(k), dark(k + 1)])).collect()
-        });
+            let [(_, a, left), (_, b, right)] = span(row, row.road[k], row.road[k + 1], (k as f32 / PARTS as f32 * 2.0 - 1.0) * row.half, [dark(k), dark(k + 1)]);
+            let f = u * PARTS as f32 - k as f32;
+            (row.across(u), a + (b - a) * f, left + (right - left) * f)
+        };
+        // The road first, then the strips that show.
+        let mut road: Vec<Faces4> = std::iter::repeat_with(Faces4::default).take(1 + here.strips.len()).collect();
+        let cut = cuts(&rows[from]);
+        let of_strip = |s: Option<usize>| s.and_then(|s| here.strips[s].coat.as_ref()).map_or(Role::Road as usize, |c| named.iter().skip(ROLES.len()).position(|n| n == c).unwrap() + ROLES.len());
+        for i in from..last {
+            let n = roads.next(i).unwrap();
+            let next = &rows[n];
+            let end = if next.way == way && next.part == rows[i].part && next.t > rows[i].t { next.t } else { 1.0 };
+            let t = (rows[i].t + end) / 2.0;
+            for u in cut.windows(2) {
+                let middle = (u[0] + u[1]) / 2.0;
+                let k = ((middle * PARTS as f32) as usize).min(PARTS - 1);
+                if !there(Role::Road, k, &rows[i], next) {
+                    continue;
+                }
+                let strip = here.strips.iter().rposition(|s| (s.across[0]..s.across[1]).contains(&(middle * 2.0 - 1.0)) && (s.along[0]..s.along[1]).contains(&t));
+                let c = of_strip(strip);
+                // Both rows may be cut more often than this stretch wants it: for the stretches before and after it.
+                let row = |i: usize| of_row[i].iter().copied().filter(|x| (u[0]..=u[1]).contains(x)).collect::<Vec<_>>();
+                let (a, b) = (row(i), row(n));
+                let near = |x: usize| { let (at, light, across) = on_road(&rows[i], k, a[x]); corner(c, i, (at, light * dim[i], across)) };
+                let away = |x: usize| { let (at, light, across) = on_road(next, k, b[x]); corner(c, i + 1, (at, light * dim[n], across)) };
+                let (mut x, mut y) = (0, 0);
+                while x + 1 < a.len() || y + 1 < b.len() {
+                    let ahead = [a.get(x + 1), b.get(y + 1)].map(|v| v.copied().unwrap_or(f32::MAX));
+                    let (x1, y1) = (x + usize::from(ahead[0] <= ahead[1]), y + usize::from(ahead[1] <= ahead[0]));
+                    road[strip.map_or(0, |s| s + 1)].0.push([near(x), near(x1), away(y1), away(y)]);
+                    (x, y) = (x1, y1);
+                }
+            }
+        }
         // (Not from the picture's very edge: some have dots of another colour there.)
         let in_from = 2.0 * cloths[Role::Wall as usize].dot;
         let walls = part(Role::Wall, &|row| vec![span(row, row.top(0), row.edge(0), in_from, [1.1, 0.8]), span(row, row.edge(1), row.top(1), in_from, [0.8, 1.1])]);
@@ -951,9 +1168,55 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             let below = if row.bridge { (right, left) } else { (right, right) };
             vec![span(row, left, row.top(0), 0.0, [0.85, 1.0]), span(row, row.top(1), right, 0.0, [1.0, 0.85]), span(row, below.0, below.1, 0.0, [0.7, 0.7])]
         });
-        let made = [(road, Role::Road, grounds[way][rows[from].part]), (walls, Role::Wall, 0), (banks, Role::Bank, 0)].map(|(f, role, ground)| w.mesh(&f, &cloths[role as usize], ground));
-        paved.extend(made[0]);
-        let made: Vec<Id> = made.into_iter().flatten().collect();
+        // The tunnel: inside, outside, and the face around each of its mouths.
+        let (mut inside, mut outside) = (Faces4::default(), Faces4::default());
+        // (It goes over into the height of the next stretch's.)
+        let after = ways[way].get(rows[from].part + 1).or(ways[way].first().filter(|_| way == 0)).map_or(0.0, |s| r.bed(s).roof);
+        let roof = |t: f32| if after > 0.0 { here.roof + (after - here.roof) * soft(t) } else { here.roof };
+        for i in (from..last).filter(|&i| roofed[i]) {
+            let n = roads.next(i).unwrap();
+            let end = if n > i && rows[n].part == rows[i].part { rows[n].t } else { 1.0 };
+            let ends = [(i, i, rows[i].t), (n, i + 1, end)];
+            let long = |i: usize, over: f32| {
+                let (row, _, t) = ends[i];
+                let mut across = -rows[row].half;
+                let arch = rows[row].arch(roof(t), over);
+                std::array::from_fn::<_, { ARCH + 1 }, _>(|k| {
+                    across += if k > 0 { length(sub(arch[k], arch[k - 1])) } else { 0.0 };
+                    (arch[k], across)
+                })
+            };
+            let [a, b] = [0, 1].map(|i| long(i, 0.0));
+            let [over_a, over_b] = [0, 1].map(|i| long(i, SHELL));
+            let (wall, bank) = (Role::Wall as usize, Role::Bank as usize);
+            let shown = |(at, across): (V3, f32), e: usize, light: f32| corner(wall, ends[e].1, (at, light * dim[ends[e].0], across));
+            for k in 0..ARCH {
+                inside.0.push([shown(a[k + 1], 0, 0.85), shown(a[k], 0, 0.85), shown(b[k], 1, 0.85), shown(b[k + 1], 1, 0.85)]);
+                let l = light(unit(cross(sub(over_a[k + 1].0, over_a[k].0), rows[i].ahead)));
+                let c = |(at, across): (V3, f32), e: usize| corner(bank, ends[e].1, (at, l, across));
+                outside.0.push([c(over_a[k], 0), c(over_a[k + 1], 0), c(over_b[k + 1], 1), c(over_b[k], 1)]);
+                for (e, open) in [!before[i].is_some_and(|b| roofed[b]), !roofed[n]].into_iter().enumerate().filter(|m| m.1) {
+                    let (low, high) = if e == 0 { (a, over_a) } else { (b, over_b) };
+                    debug_assert!(open);
+                    let face = |(at, across): (V3, f32)| Corner { at, dots: [across / cloths[bank].dot, at[2] / cloths[bank].dot], light: 0.8 };
+                    let f = [low[k], low[k + 1], high[k + 1], high[k]].map(face);
+                    outside.0.push(if e == 0 { f } else { [f[1], f[0], f[3], f[2]] });
+                }
+            }
+        }
+        let air = here.air.as_ref().unwrap_or(air);
+        // (The pods wait on the last stretch of the round.)
+        let start = way == 0 && (rows[from].part == 0 || rows[from].part + 1 == ways[0].len());
+        let ground = |kinds: u32| weather.ground(kinds, air, start);
+        let mut made: Vec<Id> = vec![];
+        for (s, faces) in road.iter().enumerate() {
+            let strip = s.checked_sub(1);
+            made.extend(w.mesh(faces, &cloths[of_strip(strip)], ground(strip.map_or(here.ground, |s| here.strips[s].ground))));
+        }
+        paved.extend(made.iter().copied());
+        for (faces, role) in [(walls, Role::Wall), (banks, Role::Bank), (inside, Role::Wall), (outside, Role::Bank)] {
+            made.extend(w.mesh(&faces, &cloths[role as usize], PLAIN));
+        }
         stretch.extend(made.iter().map(|&m| (m, k)));
         w.group(&made);
         from = to;
@@ -972,7 +1235,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                     }));
                 }
             }
-            let mesh = w.mesh(&faces, c, 0);
+            let mesh = w.mesh(&faces, c, PLAIN);
             w.group(mesh.as_slice());
         }
     }
@@ -1006,6 +1269,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
 
     let (flight, looked) = flight(&rows[0], &land);
     let target = looked_at(&mut w.track, looked);
+    w.track.anims.get_or_insert_default().extend(anims);
     w.root.insert(0, Some(target));
     let root = Node { flags: [u32::MAX; 2], halves: [0; 2], word: 0, children: std::mem::take(&mut w.root), shape: Shape::Plain };
     let root = w.track.add(Item::Node(root));
@@ -1158,10 +1422,17 @@ fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, (meshes, faces): (usize, 
     if off {
         say(Some(0), false, "The racers wait up to 190 behind the first point, four in a row: the road has to be straight, level and 100 wide there.".into());
     }
-    // (`func_80070BBC`: a wrecked pod looks for ground without lava along the way, and never stops looking.)
-    let safe = ways[0].iter().filter(|p| p.ground & 1 << 13 == 0).count();
-    if safe == 0 {
-        say(None, true, "All of the road is lava: a wrecked pod has nowhere to start again.".into());
+    // (`func_80070BBC`: a wrecked pod looks along the way, a tenth of a stretch at a time, for ground without these, with nobody near,
+    // and never stops looking.)
+    const LOST: u32 = 1 << 13 | 1 << 14 | 1 << 16;
+    let safe = |b: &Bed| (0..10).any(|i| {
+        let t = i as f32 / 10.0 + 0.01;
+        let strip = b.strips.iter().rfind(|s| (s.across[0]..s.across[1]).contains(&0.0) && (s.along[0]..s.along[1]).contains(&t));
+        strip.map_or(b.ground, |s| s.ground) & LOST == 0
+    });
+    let many = ways[0].iter().filter(|s| safe(r.bed(s))).count();
+    if many < 3.min(ways[0].len()) {
+        say(None, true, "Nearly all of the road is lava, a fall or \"a pod isn't put back here\": a wrecked pod has nowhere to start again.".into());
     }
     let far = rows.iter().flat_map(|r| r.at).map(f32::abs).fold(0.0, f32::max) + MARGIN;
     let bytes = weight(&b.track).unwrap_or(usize::MAX);
