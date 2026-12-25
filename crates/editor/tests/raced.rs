@@ -10,7 +10,7 @@ use editor::document::{Document, Saved};
 use editor::bake::Shelf;
 use editor::game::Game;
 use editor::maths::{add, cross, dot, length, placed, sub, times, unit, V3};
-use editor::recipe::{Air, Named, Recipe, Source, Strip, Thing};
+use editor::recipe::{Air, Knot, Named, Recipe, Source, Strip, Thing};
 use editor::own::{Own, Saved as Kept};
 use editor::scene::{solid_triangles, Scene, What};
 use runtime::{Machine, Pad};
@@ -310,6 +310,26 @@ fn a_patch_of_lava() {
     assert!(off.iter().all(|p| !(420.0..550.0).contains(&p.0[1])), "{off:?}");
 }
 
+/// As long as the largest originals: a road along the way of the Spice Mine Run (68000 round; read from assets/).
+#[test]
+fn a_long_track() {
+    let assets = root().join("assets");
+    if !assets::folder::is_there(&assets).unwrap_or(false) {
+        eprintln!("SKIPPED: no assets/ (run `cargo xtask extract`)");
+        return;
+    }
+    let (_, path) = Game::open(&assets, &root().join("target/no-changes")).unwrap().original(17).unwrap();
+    goes_round("own-long", |r| {
+        let mut way = vec![0usize];
+        while let Some(&next) = path.points[*way.last().unwrap()].next.first().filter(|&&n| n != 0) {
+            way.push(next.into());
+        }
+        let usual = r.points[1].clone();
+        r.points = way.iter().map(|&k| Knot { at: path.points[k].position, width: 200.0, ..usual.clone() }).collect();
+        r.lean_into_bends();
+    });
+}
+
 fn goes_round(name: &str, change: impl FnOnce(&mut Recipe)) {
     let assets = root().join("assets");
     if !assets::folder::is_there(&assets).unwrap_or(false) {
@@ -357,9 +377,10 @@ fn goes_round(name: &str, change: impl FnOnce(&mut Recipe)) {
         })
     };
     let (mut most, mut pictures) = (0, 0);
+    let longest = 60 + (own.baked.lap / 350.0) as usize;
     let mut passed = vec![false; own.doc.now.count()];
     while round().iter().any(|r| r.0 == 0) {
-        assert!(pictures < 90 * 60, "not all are round after 90 seconds: {:?}", round());
+        assert!(pictures < longest * 60, "not all are round after {longest} seconds: {:?}", round());
         machine.run(1).unwrap();
         pictures += 1;
         machine.look(|r, _| {

@@ -678,7 +678,8 @@ Read with a throwaway reader over the 25 tracks: 93 to 99.9% of each file's byte
 - **The road must be one piece for each stretch.** When a track is loaded the game notes for ten places of each stretch the mesh below the path (`0x8011DCF8`, mesh `+0x3C`); a pod is found on the path again by the ground below it (`func_800807E0`). A mesh below two parts of the path far from each other gets a bit that makes it count for neither.
 - **Start and grid:** point 0 is the line; the posts and the sign are put there by the code (`func_8005FA38`); the grid is 100 behind it (`func_8005F33C`), so the road before point 0 should be straight and wide for some 250.
 - **A lost pod** is put back on ground without the bits `0x16000` (lava, fall, not here), with nobody within 900 (`func_80070BBC`). If there is none it looks for ever: the editor doesn't let a track be only of such ground.
-- **How much a picture can have:** two lists of `0x13880` bytes, 10,000 commands each, and nothing checks it. The originals come to 3000 to 5935 at most, at the start. A mesh costs up to 14. The editor lets a track have 6000 (all of it in view at once) and leaves 4000 for the pods and the rest: with the first loop 1806 are reckoned and 4808 were the most in a race. Faces have no limit of their own.
+- **How much a picture can have:** two lists of `0x13880` bytes, 10,000 commands each, and nothing checks it. The pods, their smoke and the display take up to 5464 of them (first half minute of all 25 originals, all pods in view), the originals' pieces 214 to 1046. A piece costs up to 17. **The game leaves out what isn't in view**: by a group's box and then each piece's, beside, behind, or farther than one sees there (`func_80036A1C`). So a track's length doesn't count, only its fullest place: the editor looks round from a camera every 250 (`bake.rs`, `busiest`) and leaves the pods 6000.
+- **Length:** a road along the Spice Mine Run's way, 68000 round, is raced by all twelve in 208 s, with 2.7 MB free. Roads along all 25 originals' ways fit, up to 92,700 round; baking takes 70 ms at most.
 - **Memory:** 2.67 to 3.48 MB are free in a race on the originals; the first loop leaves 3.4.
 - **The flight before the race** moves the header's node 3, 4 or 5 (by course): that node needs one animation of its place, and the path is a spline of its own by the track's number (10 points, open).
 - **What goes by the track's number and so can't be chosen yet:** the flight's spline, fog (`fog_of`), how good the other racers are (`0x800A5A2C`), which way they take at some forks (`fork_known`, planets 1, 3, 4), sounds along the way, music, snow, the zones' grid of tracks 2 and 11 (`0x800A5B5C`), moving things (`SCENE_MODELS`; they stay hidden). None of it disturbs a plain loop: it was raced in all 25 places, each with its own textures and sky.
@@ -769,7 +770,7 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 | No weight (ZOn, ZOff) | 19, 20, 21 | no: needs a tube to fly in, and what the path does there |
 | Snow or rain not falling in a place (NSnw), mirrors (Mirr), Side | 7, 9, 5 tracks | yes; whether one sees anything in a mirror isn't looked at yet |
 | Light and fog of a place's own, echo | all; echo 16 | yes, for the whole track and by stretch |
-| Zones: parts of a track that are only there from some places | all | no: all of a new track is always there, and that is what sets its size |
+| Zones: parts of a track that are only there from some places | all | not needed: all of a new track is always there, and it can be as long as the longest original |
 | Textures that run (water, lava) | 20 tracks | yes, on the road, strips, walls, banks and land; not on scenery |
 | Things that move and turn | all move something, 23 turn something | no |
 | Triggers | 21 (all but 9, 10, 11, 16) | no; can be copied and moved in an original |
@@ -787,7 +788,7 @@ The aim: a new track can have everything an original has. Counted by `cargo run 
 - *A model of the planet's put there, nothing else found:* 208 (0, 1), 211 (13, 14, 15, 17, 18), 308 (6, 7, 8), 310 (17, 18).
 - *Not known:* 107 (20), 301 (22), 503 (15).
 
-**The order that seems best** for the rest: zones made by the program itself (larger tracks); triggers from a list of ready ones, each seen in a race first; things that move; no weight last.
+**The order that seems best** for the rest: triggers from a list of ready ones, each seen in a race first; things that move; no weight last.
 
 ## Upstream projects (checked 2026-09-28)
 

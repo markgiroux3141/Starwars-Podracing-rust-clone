@@ -68,10 +68,10 @@ pub struct Baked {
 pub const MOST_STRETCHES: usize = 250;
 /// Bytes for the model and its textures, as measured: what a race with 12 pods leaves free of the heap, and a tenth kept.
 pub const ROOM: usize = 3_100_000;
-/// A picture's list of commands has 10000 (`0x13880` bytes, `func_80087198`); the pods, their smoke and the display took up to 4000 of
-/// them on the originals. A piece takes about [`COMMANDS`].
-pub const LIST: usize = 6000;
-const COMMANDS: usize = 14;
+/// A picture's list of commands has 10000 (`0x13880` bytes, `func_80087198`), and nothing stops the game from writing more. The pods,
+/// their smoke and the display took up to 5464 of them in the first half minute on the originals. A piece takes up to [`COMMANDS`].
+pub const LIST: usize = 4000;
+const COMMANDS: usize = 17;
 /// The files keep places as whole numbers up to 32767.
 const FARTHEST: f32 = 32000.0;
 
@@ -676,8 +676,6 @@ struct Work {
     track: Track,
     root: Vec<Option<Id>>,
     surfaces: HashMap<[u32; 15], Id>,
-    faces: usize,
-    meshes: usize,
 }
 
 impl Work {
@@ -711,8 +709,6 @@ impl Work {
         if corners.is_empty() {
             return None;
         }
-        self.faces += corners.len();
-        self.meshes += 1;
         let surface = (ground != PLAIN).then(|| *self.surfaces.entry(ground).or_insert_with(|| self.track.add(Item::Surface(Surface { words: ground, trigger: None }))));
         let mut mesh = Mesh {
             material: Some(cloth.material),
@@ -1005,7 +1001,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     let weather = shelf.weather(game, r.sky)?;
     let air = r.air.as_ref().unwrap_or(&weather.air);
 
-    let mut w = Work { track: Track::default(), root: vec![], surfaces: HashMap::new(), faces: 0, meshes: 0 };
+    let mut w = Work { track: Track::default(), root: vec![], surfaces: HashMap::new() };
     // The four of the whole track, and what strips have besides.
     let mut named: Vec<Named> = r.coats.to_vec();
     for c in r.named().skip(ROLES.len()) {
@@ -1260,8 +1256,6 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             if in_the_way(&w.track, &made, &roads) {
                 say("It stands in the way: the racers will run into it.".into());
             }
-            w.faces += prop.faces;
-            w.meshes += made.len();
             w.group(&made);
             things.extend(made.iter().map(|&m| (m, k)));
         }
@@ -1279,7 +1273,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     w.track.heads = vec![Some(root), Some(root), sky, Some(target), Some(target), Some(target)];
 
     let mut b = Baked { track: w.track, path, flight, stretch, things, feet, problems, gauges: vec![], lap: round };
-    look_over(&mut b, r, &roads, (w.meshes, w.faces));
+    look_over(&mut b, r, &roads, air);
     Ok(b)
 }
 
@@ -1379,8 +1373,52 @@ pub fn weight(track: &Track) -> Outcome<usize> {
     Ok(model.len() + textures.iter().map(|t| t.1).sum::<usize>())
 }
 
+/// The most pieces in view at once, and the stretch where that is. The game leaves out what is beside, behind or farther away than
+/// one sees there, by the pieces' boxes (`func_80036A1C`); the widest a player's camera sees is 120 degrees (`func_80052A08`).
+fn busiest(b: &Baked, r: &Recipe, roads: &Roads, air: &Air) -> (usize, Option<usize>) {
+    /// Directions to look in, and how many of them side by side are in view.
+    const ROUND: usize = 24;
+    const VIEW: usize = ROUND / 3;
+    /// A camera every so far, and as far behind its pod or beside the road at most.
+    const EVERY: f32 = 250.0;
+    let boxes: Vec<[f32; 6]> = b.track.reached().into_iter().filter_map(|id| b.track.mesh(id)).filter(|m| m.seen.is_some()).map(|m| m.bounds).collect();
+    let far = |row: &Row| r.point(row.stretch).and_then(|p| p.bed.air.as_ref()).unwrap_or(air).far;
+    let mut places: Vec<(V3, f32, Option<usize>)> = b.flight.points.iter().map(|p| (p.position, air.far, None)).collect();
+    for way in &roads.ways {
+        let mut last = f32::MIN;
+        for i in way.clone() {
+            let row = &roads.rows[i];
+            if row.far - last >= EVERY {
+                // (Just before a tunnel one still sees as far as outside.)
+                let near = roads.rows[way.clone()].iter().filter(|q| (q.far - row.far).abs() < EVERY).map(far).fold(0.0, f32::max);
+                places.push((row.at, near, Some(row.stretch)));
+                last = row.far;
+            }
+        }
+    }
+    let one = |&(at, far, stretch): &(V3, f32, Option<usize>)| {
+        let mut round = [0usize; ROUND];
+        for b in &boxes {
+            let [x, y] = [0, 1].map(|k| ((b[k] + b[k + 3]) / 2.0 - at[k], (b[k + 3] - b[k]) / 2.0)).map(|(d, half)| (d, half + 0.4 * EVERY));
+            let (away, half) = (x.0.hypot(y.0), x.1.hypot(y.1));
+            if (x.0.abs() - x.1).max(0.0).hypot((y.0.abs() - y.1).max(0.0)) > far {
+                continue;
+            }
+            // From where to where it is on the round, and all views it is in with a part of it.
+            let wide = if half < away { (half / away).asin() } else { std::f32::consts::PI };
+            let step = std::f32::consts::TAU / ROUND as f32;
+            let mid = y.0.atan2(x.0);
+            let (low, high) = (((mid - wide) / step).floor() as i32, ((mid + wide) / step).floor() as i32);
+            let first = low - VIEW as i32;
+            (0..((high - first + 1) as usize).min(ROUND)).for_each(|k| round[(first + k as i32).rem_euclid(ROUND as i32) as usize] += 1);
+        }
+        (round.into_iter().max().unwrap_or(0), stretch)
+    };
+    places.iter().map(one).max_by_key(|p| p.0).unwrap_or((0, None))
+}
+
 /// Problems and gauges.
-fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, (meshes, faces): (usize, usize)) {
+fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, air: &Air) {
     let rows = &roads.rows;
     let mut say = |at: Option<usize>, stops: bool, text: String| b.problems.push(Problem { at, thing: None, text, stops });
     let n = r.count();
@@ -1434,18 +1472,18 @@ fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, (meshes, faces): (usize, 
     if many < 3.min(ways[0].len()) {
         say(None, true, "Nearly all of the road is lava, a fall or \"a pod isn't put back here\": a wrecked pod has nowhere to start again.".into());
     }
+    let (meshes, crowded) = busiest(b, r, roads, air);
     let far = rows.iter().flat_map(|r| r.at).map(f32::abs).fold(0.0, f32::max) + MARGIN;
     let bytes = weight(&b.track).unwrap_or(usize::MAX);
     b.gauges = vec![
         Gauge { name: "Points", used: (n + r.sides.len()) as f32, room: MOST_STRETCHES as f32, what: "that is how many the game counts laps with; a side road counts one more" },
         Gauge { name: "Memory", used: bytes as f32 / 1024.0, room: ROOM as f32 / 1024.0, what: "KB for the model and its textures" },
-        Gauge { name: "Picture", used: (meshes * COMMANDS) as f32, room: LIST as f32, what: "commands to draw all of it at once; the pods need the rest of the 10000" },
+        Gauge { name: "Picture", used: (meshes * COMMANDS) as f32, room: LIST as f32, what: "commands to draw what is in view at the fullest place; the pods need the rest of the 10000. Seeing less far there helps (light and fog)" },
         Gauge { name: "Distance", used: far, room: FARTHEST, what: "from the middle of the world to the farthest edge of the land" },
-        Gauge { name: "Faces", used: faces as f32, room: 16000.0, what: "as many as the largest original has; more only makes the drawing slower" },
     ];
     for g in &b.gauges {
-        if g.used > g.room && g.name != "Faces" {
-            b.problems.push(Problem { at: None, thing: None, text: format!("{}: {:.0} of {:.0} ({}).", g.name, g.used, g.room, g.what), stops: true });
+        if g.used > g.room {
+            b.problems.push(Problem { at: crowded.filter(|_| g.name == "Picture"), thing: None, text: format!("{}: {:.0} of {:.0} ({}).", g.name, g.used, g.room, g.what), stops: true });
         }
     }
     b.problems.sort_by_key(|p| !p.stops);
