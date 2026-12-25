@@ -68,6 +68,8 @@ pub struct App {
     /// The part of the track that a texture is being chosen for, and whether from all tracks.
     role: Option<beds::Dress>,
     all_coats: bool,
+    /// A new track along an original is to be without its scenery.
+    bare: bool,
     /// Scenery to choose from, and the little pictures of it.
     store: Option<things::Store>,
     small_things: HashMap<String, TextureHandle>,
@@ -148,6 +150,7 @@ impl App {
             shelf: Shelf::default(),
             role: None,
             all_coats: false,
+            bare: false,
             store: None,
             small_things: HashMap::new(),
             looked: Instant::now(),
@@ -1406,7 +1409,17 @@ mod tests {
         desk.click(at);
         let own = desk.app.own.as_ref().expect("the new track");
         assert_eq!((own.doc.now.sky, own.doc.now.place, own.folder.is_none()), (9, 0, true));
-        assert!(own.doc.now.points.len() > 30 && desk.app.unsaved());
+        assert!(own.doc.now.points.len() > 30 && own.doc.now.things.len() > 20 && desk.app.unsaved());
+
+        // The same without its scenery.
+        desk.press("+ New track along ...");
+        desk.press("with its scenery");
+        (0..3).for_each(|_| desk.picture(vec![]));
+        let at = desk.words.iter().rfind(|w| w.0 == "Scrapper's Run").unwrap().1.center();
+        desk.click(at);
+        desk.press("Throw them away");
+        let bare = &desk.app.own.as_ref().unwrap().doc.now;
+        assert!(bare.things.is_empty() && bare.points.len() > 30);
     }
 
     /// The planet's own things from the store, and what happens to a thing, chosen in the panel.
@@ -1534,6 +1547,28 @@ mod tests {
         desk.press("The road lies under it");
         assert!(bed(&desk).strips[0].bare);
         (0..2).for_each(|_| desk.key(Key::Z, Modifiers::COMMAND));
+
+        // Looks of its own: a texture chosen for the road here, turned, and taken back.
+        desk.press("Looks like the whole track");
+        (0..2).for_each(|_| desk.picture(vec![]));
+        assert!(desk.words.iter().any(|w| w.0 == "Road here") && !desk.words.iter().any(|w| w.0 == "As the whole track"));
+        let role = beds::Dress::Stretch(vec![beds::Of::Point(3)], editor::coats::Role::Road);
+        desk.app.role = Some(role.clone());
+        (0..5).for_each(|_| desk.picture(vec![]));
+        assert!(desk.words.iter().any(|w| w.0 == "Texture for the road here"), "the gallery");
+        desk.app.role = None;
+        let there = desk.app.shelf.coats(&desk.app.game, 17).unwrap().usual()[1];
+        desk.app.own_step("texture", |r, _| Ok(role.put(r, editor::recipe::Named::new(17, there))));
+        assert_eq!(bed(&desk).coats.map(|c| c.map(|c| c.texture)), [Some(there), None, None]);
+        (0..3).for_each(|_| desk.picture(vec![]));
+        // (The whole track's own can be turned too.)
+        let here = desk.words.iter().find(|w| w.0 == "Road here").unwrap().1.center();
+        let turn = desk.words.iter().filter(|w| w.0 == "turned 0°").map(|w| w.1.center()).min_by(|a, b| a.distance(here).total_cmp(&b.distance(here))).unwrap();
+        desk.click(turn);
+        assert_eq!(bed(&desk).coats[0].unwrap().turns, 1);
+        desk.press("As the whole track");
+        assert_eq!(bed(&desk).coats, [None; 3]);
+        (0..3).for_each(|_| desk.key(Key::Z, Modifiers::COMMAND));
 
         let before = bed(&desk);
         desk.press("A tunnel");

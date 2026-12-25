@@ -50,6 +50,8 @@ pub struct Game {
 
 /// No texture in the files has such a number.
 pub const OWN: u32 = 10_000;
+/// What some materials of the originals have for a texture: none (the game then has no picture for it, `func_800304AC`).
+pub const NO_TEXTURE: u32 = 0xFF_FFFF;
 
 type Outcome<T> = Result<T, String>;
 

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::bake::{bake, Baked, Shelf};
 use crate::document::{told, write, Document, OldFiles};
-use crate::game::{model_name, spline_name, Game, OWN, TRACK_LIST};
+use crate::game::{model_name, spline_name, Game, NO_TEXTURE, OWN, TRACK_LIST};
 use crate::recipe::{Outcome, Recipe, Source};
 use crate::scenery;
 
@@ -59,7 +59,7 @@ pub fn list(game: &Game) -> Vec<Entry> {
 fn read(game: &Game, name: &str) -> Outcome<Recipe> {
     let file = folder(game, name).join(FILE);
     let recipe = std::fs::read_to_string(&file).map_err(told(&file)).and_then(|t| Recipe::of(&t).map_err(told(&file)))?;
-    let known = [recipe.place, recipe.sky].iter().chain(recipe.coats.iter().map(|c| &c.track)).chain(recipe.things.iter().filter_map(|t| if let Source::Original { track, .. } = &t.source { Some(track) } else { None })).all(|&t| t < game.places.len());
+    let known = [recipe.place, recipe.sky].iter().chain(recipe.named().map(|c| &c.track)).chain(recipe.things.iter().filter_map(|t| if let Source::Original { track, .. } = &t.source { Some(track) } else { None })).all(|&t| t < game.places.len());
     if known { Ok(recipe) } else { Err(format!("{}: there are only {} tracks", file.display(), game.places.len())) }
 }
 
@@ -116,9 +116,12 @@ impl Own {
         Own::unsaved(game, shelf, recipe)
     }
 
-    /// One along the way of an original, not saved yet.
-    pub fn along(game: &Game, shelf: &mut Shelf, place: usize, like: usize) -> Outcome<Own> {
-        let recipe = Recipe::along(game, shelf, like, &free_name(game), place)?;
+    /// One along the way of an original, with its scenery if wished, not saved yet.
+    pub fn along(game: &Game, shelf: &mut Shelf, place: usize, like: usize, scenery: bool) -> Outcome<Own> {
+        let mut recipe = Recipe::along(game, shelf, like, &free_name(game), place)?;
+        if scenery {
+            recipe = recipe.with_scenery(game, shelf, like)?;
+        }
         Own::unsaved(game, shelf, recipe)
     }
 
@@ -286,7 +289,7 @@ fn own_textures(game: &Game) -> Vec<usize> {
 /// Textures of one's own get numbers behind the originals', and what their files are to be. A file that is there already and the same
 /// is used again. Or why they can't.
 fn number_textures(game: &Game, track: &mut Track, place: usize) -> Outcome<Result<Vec<(usize, Vec<u8>)>, String>> {
-    let mut wanted: Vec<u32> = track.reached().into_iter().filter_map(|id| track.texture(id)).map(|t| t.index).filter(|&n| n >= OWN).collect();
+    let mut wanted: Vec<u32> = track.reached().into_iter().filter_map(|id| track.texture(id)).map(|t| t.index).filter(|&n| n >= OWN && n != NO_TEXTURE).collect();
     wanted.sort();
     wanted.dedup();
     if wanted.is_empty() {

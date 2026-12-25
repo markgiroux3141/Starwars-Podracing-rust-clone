@@ -513,7 +513,9 @@ fn along_an_original(like: usize) {
         return;
     }
     let game = Game::open(&assets, &root().join("target/no-changes")).unwrap();
-    let made = Recipe::along(&game, &mut Shelf::default(), like, "Along", 0).unwrap();
+    let mut shelf = Shelf::default();
+    let made = Recipe::along(&game, &mut shelf, like, "Along", 0).unwrap().with_scenery(&game, &mut shelf, like).unwrap();
+    assert!(made.things.len() > 10, "{}", made.things.len());
     goes_round(&format!("own-along-{like}"), |r| *r = made);
 }
 

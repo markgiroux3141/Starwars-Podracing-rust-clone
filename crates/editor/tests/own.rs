@@ -581,6 +581,69 @@ fn seen_through() {
         r.coats[role] = Named::new(13, water.texture.index);
         assert!(bake(&r, &game, &mut shelf).is_err());
     }
+    // Nor that of one stretch.
+    for role in 0..3 {
+        let mut r = r.clone();
+        r.points[9].bed.coats[role] = Some(Named::new(13, water.texture.index));
+        assert!(bake(&r, &game, &mut shelf).is_err());
+    }
+}
+
+/// A stretch can look different from the rest of the track, and a picture be turned: each part of it has its texture there and only
+/// there, with its left to right and its top to bottom going where they should, on both walls alike.
+#[test]
+fn a_stretch_that_looks_different() {
+    let Some(game) = game("looks") else { return };
+    let mut shelf = Shelf::default();
+    let plain = round(&game, &mut shelf, 0);
+    let others = shelf.coats(&game, 17).unwrap().usual();
+    let texture = |b: &Baked, m: Id| b.track.mesh(m).and_then(|m| b.track.texture(b.track.material(m.material?)?.texture?)).map(|t| t.index);
+    for turns in 0..4u8 {
+        let mut r = plain.clone();
+        r.points[4].bed.coats = [others[0], others[1], others[2]].map(|t| Some(Named { turns, ..Named::new(17, t) }));
+        r.points[4].bed.coats[2].as_mut().unwrap().runs = [0.0, 1.0];
+        // (A strip that looks like the road looks like the road here.)
+        r.points[4].bed.strips = vec![Strip { across: [-0.4, 0.2], along: [0.0, 1.0], ground: 1 << 2, coat: None, bare: false }];
+        let r = Recipe::of(&r.text()).unwrap();
+        let b = bake(&r, &game, &mut shelf).unwrap();
+        assert!(b.problems.is_empty(), "{:?}", b.problems);
+        no_gaps(&b);
+        let s = scene(&game, &b);
+        road_lies_under(&r, &b, &s);
+        for (&m, &k) in &b.stretch {
+            let Some(t) = texture(&b, m).filter(|_| b.track.mesh(m).unwrap().seen.is_some()) else { continue };
+            assert_eq!(others[..3].contains(&t), k == 4, "{t} on stretch {k}");
+        }
+        let mut looked = [0; 3];
+        for f in &s.seen {
+            let Some(t) = b.stretch.get(&s.pieces[f.piece as usize].mesh).filter(|k| **k == 4).and_then(|_| texture(&b, s.pieces[f.piece as usize].mesh)) else { continue };
+            let [p, q, c] = f.places;
+            let n = unit(cross(sub(q, p), sub(c, p)));
+            let middle = times(add(add(p, q), c), 1.0 / 3.0);
+            let near = (0..40).map(|i| i as f32 / 40.0).min_by(|&a, &c| length(sub(along(&b.path, 4, 5, a), middle)).total_cmp(&length(sub(along(&b.path, 4, 5, c), middle)))).unwrap();
+            let ahead = unit(sub(along(&b.path, 4, 5, near + 0.02), along(&b.path, 4, 5, near)));
+            // Which way in space the picture's left to right and top to bottom go on this face.
+            let area = dot(cross(sub(q, p), sub(c, p)), n);
+            let way = |k: usize| {
+                let [a, b, d] = [f.st[0][k], f.st[1][k], f.st[2][k]];
+                unit(times(add(add(times(cross(n, sub(c, q)), a), times(cross(n, sub(p, c)), b)), times(cross(n, sub(q, p)), d)), 1.0 / area))
+            };
+            let (right, down) = (way(0), way(1));
+            let role = others.iter().position(|&o| o == t).unwrap();
+            // (Of a bank only that it is there: it goes down to the land, which lies as it does.)
+            if role < 2 {
+                let across = if role == 0 { unit(cross(ahead, [0.0, 0.0, 1.0])) } else { [0.0, 0.0, -1.0] };
+                let back = |v: V3| times(v, -1.0);
+                let [r, d] = [[across, ahead], [ahead, back(across)], [back(across), back(ahead)], [back(ahead), across]][turns as usize];
+                assert!(dot(right, r) > 0.85 && dot(down, d) > 0.85, "{turns} {role}: {right:?} {down:?}, not {r:?} {d:?}");
+            }
+            looked[role] += 1;
+        }
+        assert!(looked.iter().all(|&l| l > 4), "{looked:?}");
+        // What makes the bank's run ahead: the picture's top to bottom, or its left to right when it is turned; or back.
+        let anims: Vec<_> = b.track.items.iter().filter_map(|i| if let assets::track::Item::Anim(a) = &**i { Some(a) } else { None }).map(|a| a.kind()).filter(|k| [11, 12].contains(k)).collect();
+        assert_eq!(anims, [if turns % 2 == 0 { 12 } else { 11 }], "{turns}");
+    }
 }
 
 /// How high the solid faces are at a place, the highest first.
@@ -1458,6 +1521,15 @@ fn along_the_originals() {
             }
         }
         let long = |way: &[V3]| (0..way.len()).map(|i| length(sub(way[(i + 1) % way.len()], way[i]))).sum::<f32>();
+        // What it looks like: most of the original's road has the texture that is there.
+        assert!(r.beds().any(|b| b.coats.iter().any(Option::is_some)) && r.named().all(|c| c.track == n), "{n}");
+        // With its things: none has a problem, the road is the same, and there is room left.
+        let with = r.clone().with_scenery(&game, &mut shelf, n).unwrap();
+        assert_eq!(Recipe { things: vec![], air: None, ..with.clone() }, Recipe { air: None, ..r.clone() });
+        let c = bake(&with, &game, &mut shelf).unwrap();
+        assert!(!with.things.is_empty() && !c.problems.iter().any(|p| p.stops || p.thing.is_some()), "{n}: {:?}", c.problems);
+        assert!(c.gauges.iter().all(|g| g.used <= 0.9 * g.room), "{n}: {:?}", c.gauges);
+
         assert!((long(&new) / long(&old) - 1.0).abs() < 0.02, "{n}: {} instead of {}", long(&new), long(&old));
         let mut off: Vec<f32> = old.iter().map(|p| new.iter().map(|q| length(sub(*p, *q))).fold(f32::MAX, f32::min)).collect();
         off.sort_by(f32::total_cmp);
@@ -1469,6 +1541,22 @@ fn along_the_originals() {
     let sides: usize = std::thread::scope(|s| (0..5).map(|p| s.spawn(move || (p..25).step_by(5).map(one).sum::<usize>())).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).sum());
     println!("{sides} side roads in all");
     assert!(sides > 40);
+}
+
+/// Some things of the originals have a material without a picture (the number 0xFFFFFF for its texture): they are no textures of one's
+/// own, and a track with them can be saved.
+#[test]
+fn things_without_a_picture() {
+    let Some(mut game) = game("no-picture") else { return };
+    let mut shelf = Shelf::default();
+    let r = Recipe::along(&game, &mut shelf, 7, "None", 0).unwrap().with_scenery(&game, &mut shelf, 7).unwrap();
+    let mut own = Own::new(&game, &mut shelf, 0, 0).unwrap();
+    own.doc.now = r;
+    own.again(&game, &mut shelf).unwrap();
+    let none = |t: &Track| t.reached().into_iter().filter_map(|id| t.texture(id)).filter(|t| t.index == editor::game::NO_TEXTURE).count();
+    assert!(none(&own.baked.track) > 0, "none of these things is one of those");
+    assert_eq!(own.save(&mut game, &mut shelf).unwrap(), Saved::InGame);
+    assert!(!game.custom.join("textures").exists());
 }
 
 /// A side road that goes down and runs right under the round is a road of its own there: ground at both heights, all along.

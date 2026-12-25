@@ -37,6 +37,8 @@ impl Of {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Dress {
     Whole(Role),
+    /// This part of all of these.
+    Stretch(Vec<Of>, Role),
     /// A strip of all of these.
     Strip(Vec<Of>, usize),
 }
@@ -45,14 +47,16 @@ impl Dress {
     pub(super) fn name(&self) -> String {
         match self {
             Dress::Whole(role) => format!("the {}", role.name()),
+            Dress::Stretch(_, role) => format!("the {} here", role.name()),
             Dress::Strip(..) => "the strip".into(),
         }
     }
 
-    /// What it has now; None if it isn't there any more. (A strip that looks like the road: the road's.)
+    /// What it has now; None if it isn't there any more. (What looks like the track or the road: theirs.)
     pub(super) fn of(&self, r: &Recipe) -> Option<Named> {
         match self {
             Dress::Whole(role) => Some(r.coats[*role as usize]),
+            Dress::Stretch(of, role) => of.iter().find_map(|of| of.bed(r)).map(|b| b.coats[*role as usize].unwrap_or(r.coats[*role as usize])),
             Dress::Strip(of, s) => of.iter().find_map(|of| of.bed(r)?.strips.get(*s)).map(|s| s.coat.unwrap_or(r.coats[Role::Road as usize])),
         }
     }
@@ -60,6 +64,13 @@ impl Dress {
     pub(super) fn put(&self, r: &mut Recipe, c: Named) {
         match self {
             Dress::Whole(role) => r.coats[*role as usize] = c,
+            Dress::Stretch(of, role) => {
+                for of in of {
+                    if let Some(b) = of.bed_mut(r) {
+                        b.coats[*role as usize] = Some(c);
+                    }
+                }
+            }
             Dress::Strip(of, s) => {
                 for of in of {
                     if let Some(strip) = of.bed_mut(r).and_then(|b| b.strips.get_mut(*s)) {
@@ -75,10 +86,21 @@ fn percent(v: &mut f32) -> DragValue<'_> {
     DragValue::new(v).speed(0.5).max_decimals(0).suffix(" %")
 }
 
-/// How a texture runs.
-pub(super) fn runs(ui: &mut egui::Ui, runs: &mut [f32; 2], name: &mut &'static str) {
+/// How a texture lies there: how large, which way, and how it runs.
+pub(super) fn laid(ui: &mut egui::Ui, c: &mut Named, name: &mut &'static str) {
     ui.horizontal(|ui| {
-        for (v, (text, hint)) in runs.iter_mut().zip([("ahead ", "It runs along the road, like a river: so many pictures a second. Below 0: towards the pods."), ("right ", "It runs across the road: so many pictures a second. Below 0: to the left.")].into_iter().rev()) {
+        let mut size = c.size * 100.0;
+        if ui.add(percent(&mut size).range(10.0..=1000.0).prefix("size ")).on_hover_text("As many times as large as in the original").changed() {
+            c.size = size / 100.0;
+            *name = "texture's size";
+        }
+        if ui.button(format!("turned {}°", 90 * u32::from(c.turns))).on_hover_text("Click to turn the picture by a quarter: rails across the road go along it then").clicked() {
+            c.turns = (c.turns + 1) % 4;
+            *name = "turn a texture";
+        }
+    });
+    ui.horizontal(|ui| {
+        for (v, (text, hint)) in c.runs.iter_mut().zip([("ahead ", "It runs along the road, like a river: so many pictures a second. Below 0: towards the pods."), ("right ", "It runs across the road: so many pictures a second. Below 0: to the left.")].into_iter().rev()) {
             if ui.add(DragValue::new(v).speed(0.02).max_decimals(2).range(-FASTEST..=FASTEST).prefix(format!("runs {text}"))).on_hover_text(hint).changed() {
                 // (So slow that it stands still for minutes: it stands still.)
                 *v = if v.abs() < 0.02 { 0.0 } else { *v };
@@ -182,6 +204,13 @@ impl App {
             }
         });
 
+        let many = first.coats.iter().flatten().count();
+        egui::CollapsingHeader::new(if many == 0 { "Looks like the whole track".into() } else { format!("Textures of its own ({many})") }).id_salt("looks").show(ui, |ui| {
+            for role in [Role::Road, Role::Wall, Role::Bank] {
+                self.own_look(ui, of, role, first.coats[role as usize], now, name);
+            }
+        });
+
         let outside = now.air.clone().or_else(|| self.shelf.weather(&self.game, now.sky).ok().map(|w| w.air));
         let Some(outside) = outside else { return };
         let mut bed = first.clone();
@@ -232,12 +261,39 @@ impl App {
         }
     }
 
+    /// The texture one part of these stretches has.
+    fn own_look(&mut self, ui: &mut egui::Ui, of: &[Of], role: Role, was: Option<Named>, now: &mut Recipe, name: &mut &'static str) {
+        let shown = was.unwrap_or(now.coats[role as usize]);
+        let mut to = was;
+        ui.push_id(role.name(), |ui| ui.horizontal(|ui| {
+            let look = self.shelf.coats(&self.game, shown.track).ok().and_then(|all| all.get(shown.texture).map(|c| c.look.clone()));
+            if let Some(look) = look {
+                if self.picture(ui, &look, 40.0).on_hover_text("Click to choose another for here").clicked() {
+                    self.role = Some(Dress::Stretch(of.to_vec(), role));
+                    self.gallery = None;
+                }
+            }
+            ui.vertical(|ui| {
+                ui.label(["Road here", "Walls here", "Banks here"][role as usize]);
+                let Some(c) = &mut to else { return };
+                laid(ui, c, name);
+                if ui.button("As the whole track").clicked() {
+                    to = None;
+                    *name = "texture";
+                }
+            });
+        }));
+        if to != was {
+            of.iter().for_each(|o| if let Some(b) = o.bed_mut(now) { b.coats[role as usize] = to });
+        }
+    }
+
     fn own_strip(&mut self, ui: &mut egui::Ui, of: &[Of], s: usize, was: &Strip, now: &mut Recipe, name: &mut &'static str) {
         let mut strip = was.clone();
         let mut change: Option<&'static str> = None;
         ui.push_id(s, |ui| {
             ui.horizontal(|ui| {
-                let shown = strip.coat.unwrap_or(now.coats[Role::Road as usize]);
+                let shown = strip.coat.or(of.first().and_then(|o| o.bed(now)?.coats[Role::Road as usize])).unwrap_or(now.coats[Role::Road as usize]);
                 let look = self.shelf.coats(&self.game, shown.track).ok().and_then(|all| all.get(shown.texture).map(|c| c.look.clone()));
                 if let Some(look) = look {
                     if self.picture(ui, &look, 40.0).on_hover_text("Click to choose another").clicked() {
@@ -264,13 +320,8 @@ impl App {
                 });
             });
             if let Some(c) = &mut strip.coat {
-                let mut size = c.size * 100.0;
-                if ui.add(percent(&mut size).range(10.0..=1000.0).prefix("size ")).changed() {
-                    c.size = size / 100.0;
-                    change = Some("texture's size");
-                }
                 let mut said = "";
-                runs(ui, &mut c.runs, &mut said);
+                laid(ui, c, &mut said);
                 if !said.is_empty() {
                     change = Some(said);
                 }

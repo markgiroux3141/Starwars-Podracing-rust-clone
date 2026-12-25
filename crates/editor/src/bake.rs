@@ -89,6 +89,8 @@ pub struct Baked {
     pub shown: Option<Track>,
     pub problems: Vec<Problem>,
     pub gauges: Vec<Gauge>,
+    /// Where the most is in view at once, and how far one sees there.
+    pub fullest: (V3, f32),
     /// How long a lap is.
     pub lap: f32,
 }
@@ -823,10 +825,11 @@ struct Cloth<'a> {
     material: Id,
     /// How large a dot is here.
     dot: f32,
-    /// The picture is the same again after so many dots, turned over or not.
+    /// The picture is the same again after so many dots across and along the road, turned over or not.
     again: [f32; 2],
-    /// A vertex's numbers for a dot.
+    /// A vertex's numbers for a dot, across and along.
     st: [f32; 2],
+    named: Named,
 }
 
 /// A texture that runs: each step is one picture, so it must be the same again after one, not turned over.
@@ -855,12 +858,13 @@ fn cloth<'a>(track: &mut Track, coat: &'a Coat, named: &Named) -> Cloth<'a> {
     /// The bits of a material's first word for normals instead of colours, and for one side only (`change::texture`).
     const LIT: u32 = 1;
     const ONE_SIDE: u32 = 8;
-    let l = &running(&coat.look, named.runs);
+    let l = &running(&coat.look, named.lies(named.runs));
+    let lies = |[s, t]: [f32; 2]| if named.turns % 2 == 1 { [t, s] } else { [s, t] };
     let t = &l.texture;
     let material = material_of(track, &Look { words: l.words & !LIT | ONE_SIDE, ..l.clone() });
     let scale = [t.words[0] >> 16, t.words[0] & 0xFFFF].map(|s| s.max(1) as f32);
     let masks = t.tiles[0].map_or([6, 6], |w| [w[1] >> 24 & 0xF, w[1] >> 16 & 0xF]);
-    Cloth { coat, material, dot: coat.dot * named.size.clamp(0.05, 50.0), again: masks.map(|m| 2.0 * (1u32 << m) as f32), st: scale.map(|s| 32.0 * 65536.0 / s) }
+    Cloth { coat, material, dot: coat.dot * named.size.clamp(0.05, 50.0), again: lies(masks.map(|m| 2.0 * (1u32 << m) as f32)), st: lies(scale.map(|s| 32.0 * 65536.0 / s)), named: *named }
 }
 
 /// A material with this look.
@@ -925,10 +929,11 @@ impl Work {
         for f in &faces.0 {
             let v = f.map(|c| {
                 let colour = cloth.coat.colour.map(|k| (k * c.light * 255.0).round().clamp(0.0, 255.0) as u8);
+                let st = cloth.named.lies(std::array::from_fn(|k| (c.dots[k] - shift[k]) * cloth.st[k]));
                 Vertex {
                     place: whole(c.at),
                     flag: 0,
-                    st: std::array::from_fn(|k| ((c.dots[k] - shift[k]) * cloth.st[k]).round().clamp(-32768.0, 32767.0) as i16),
+                    st: st.map(|v| v.round().clamp(-32768.0, 32767.0) as i16),
                     colour: [colour[0], colour[1], colour[2], 255],
                 }
             });
@@ -1249,7 +1254,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     let air = r.air.as_ref().unwrap_or(&weather.air);
 
     let mut w = Work { track: Track::default(), root: vec![], surfaces: HashMap::new() };
-    // The four of the whole track, and what strips have besides.
+    // The four of the whole track, and what stretches and strips have besides.
     let mut named: Vec<Named> = r.coats.to_vec();
     for c in r.named().skip(ROLES.len()) {
         if !named[ROLES.len()..].contains(c) {
@@ -1258,19 +1263,21 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     }
     let mut coats = vec![];
     for (k, c) in named.iter().enumerate() {
-        let coat = shelf.coats(game, c.track)?.get(c.texture).cloned().filter(|coat| k >= ROLES.len() || !see_through(&coat.look));
-        coats.push(coat.ok_or_else(|| format!("There is no texture {} for the {} in track {}.", c.texture, ROLES.get(k).map_or("strip", |r| r.name()), c.track))?);
+        let coat = shelf.coats(game, c.track)?.get(c.texture).cloned().filter(|coat| (k >= ROLES.len() && !r.beds().any(|b| b.coats.contains(&Some(*c)))) || !see_through(&coat.look));
+        coats.push(coat.ok_or_else(|| format!("There is no texture {} for the {} in track {}.", c.texture, ROLES.get(k).map_or("strip or the stretch", |r| r.name()), c.track))?);
     }
     let (mut cloths, mut anims): (Vec<Cloth>, Vec<Id>) = (vec![], vec![]);
     for (c, named) in coats.iter().zip(&named) {
         let c = cloth(&mut w.track, c, named);
-        anims.extend(runs(&mut w.track, c.material, named.runs));
+        anims.extend(runs(&mut w.track, c.material, named.lies(named.runs)));
         cloths.push(c);
     }
     // Along the way each picture fits a whole number of times, so that there is no seam at the start.
     let along: Vec<f32> = cloths.iter().map(|c| round / ((round / (c.dot * c.again[1])).round().max(1.0) * c.again[1])).collect();
     // No piece longer than its vertices' numbers go.
-    let longest = (cloths.iter().zip(&along).enumerate()).filter(|(k, _)| *k != Role::Land as usize).map(|(_, c)| c).map(|(c, dot)| (60000.0 / c.st[1] - 2.0 * c.again[1]) * dot).fold(700.0, f32::min);
+    let long: Vec<f32> = cloths.iter().zip(&along).map(|(c, dot)| (60000.0 / c.st[1] - 2.0 * c.again[1]) * dot).collect();
+    let besides = |c: &Named| named.iter().skip(ROLES.len()).position(|n| n == c).unwrap() + ROLES.len();
+    let worn = |b: &Bed, role: Role| b.coats[role as usize].as_ref().map_or(role as usize, besides);
 
     // Tunnels: each row's stretch has one from it to the next row (not where two roads are one).
     let mut without: Vec<usize> = vec![];
@@ -1321,6 +1328,9 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     while from < rows.len() {
         let (k, way) = (rows[from].stretch, rows[from].way);
         let end = roads.ways[way].end;
+        let here = bed(&rows[from]);
+        let [paves, walls_in, banks_in] = [Role::Road, Role::Wall, Role::Bank].map(|role| worn(here, role));
+        let longest = [paves, walls_in, banks_in].into_iter().chain(here.strips.iter().filter_map(|s| s.coat.as_ref()).map(besides)).map(|c| long[c]).fold(700.0, f32::min);
         let mut to = from + 1;
         while to < end && rows[to].part == rows[from].part && rows[to].flight == rows[from].flight && rows[to].far - rows[from].far < longest {
             to += 1;
@@ -1334,10 +1344,10 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             // (The third span of a bank is the face below a bridge.)
             _ => n > 1 || !(a.open[n] || b.open[n]),
         };
-        let here = bed(&rows[from]);
         let corner = |c: usize, i: usize, (at, light, across): (V3, f32, f32)| Corner { at, dots: [across / cloths[c].dot, far(i) / along[c]], light };
         let part = |role: Role, spans: &dyn Fn(&Row) -> Vec<Across>| {
-            let corner = |i: usize, (at, light, across): (V3, f32, f32)| corner(role as usize, i, (at, light * if role == Role::Wall { dim[if i < end { i } else { 0 }] } else { 1.0 }, across));
+            let cloth = if role == Role::Wall { walls_in } else { banks_in };
+            let corner = |i: usize, (at, light, across): (V3, f32, f32)| corner(cloth, i, (at, light * if role == Role::Wall { dim[if i < end { i } else { 0 }] } else { 1.0 }, across));
             let mut faces = Faces4::default();
             for i in from..last {
                 let next = &rows[roads.next(i).unwrap()];
@@ -1369,7 +1379,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
         // (The road under what is seen through.)
         let mut below = Faces4::default();
         let cut = cuts(&rows[from]);
-        let of_strip = |s: Option<usize>| s.and_then(|s| here.strips[s].coat.as_ref()).map_or(Role::Road as usize, |c| named.iter().skip(ROLES.len()).position(|n| n == c).unwrap() + ROLES.len());
+        let of_strip = |s: Option<usize>| s.and_then(|s| here.strips[s].coat.as_ref()).map_or(paves, besides);
         for i in from..last {
             let n = roads.next(i).unwrap();
             let next = &rows[n];
@@ -1396,7 +1406,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
                     road[strip.map_or(0, |s| s + 1)].0.push([near(c, x), near(c, x1), away(c, y1), away(c, y)]);
                     if wet {
                         const LOWER: f32 = 2.0;
-                        let c = Role::Road as usize;
+                        let c = paves;
                         below.0.push([near(c, x), near(c, x1), away(c, y1), away(c, y)].map(|c| Corner { at: sub(c.at, [0.0, 0.0, LOWER]), ..c }));
                     }
                     (x, y) = (x1, y1);
@@ -1407,12 +1417,15 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
         let mut under = Faces4::default();
         for i in (from..last).filter(|&i| rows[i].flight & NOT_BACK != 0) {
             let (a, b) = (&rows[i], &rows[roads.next(i).unwrap()]);
-            let c = |at: V3| corner(Role::Road as usize, i, (at, 1.0, 0.0));
+            let c = |at: V3| corner(paves, i, (at, 1.0, 0.0));
             under.0.extend((0..PARTS).map(|k| [c(a.under[k]), c(a.under[k + 1]), c(b.under[k + 1]), c(b.under[k])]));
         }
-        // (Not from the picture's very edge: some have dots of another colour there.)
-        let in_from = 2.0 * cloths[Role::Wall as usize].dot;
-        let walls = part(Role::Wall, &|row| vec![span(row, row.top(0), row.edge(0), in_from, [1.1, 0.8]), span(row, row.edge(1), row.top(1), in_from, [0.8, 1.1])]);
+        // (From the top down on both sides; not from the picture's very edge: some have dots of another colour there.)
+        let in_from = 2.0 * cloths[walls_in].dot;
+        let walls = part(Role::Wall, &|row| {
+            let [foot, top] = span(row, row.edge(1), row.top(1), 0.0, [0.8, 1.1]);
+            vec![span(row, row.top(0), row.edge(0), in_from, [1.1, 0.8]), [(foot.0, foot.1, in_from + top.2), (top.0, top.1, in_from)]]
+        });
         let tube = rows[from].flight != 0;
         let banks = if tube { Faces4::default() } else { part(Role::Bank, &|row| {
             let foot = |s: usize| {
@@ -1449,7 +1462,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             };
             let [a, b] = [0, 1].map(|i| long(i, 0.0));
             let [over_a, over_b] = [0, 1].map(|i| long(i, SHELL));
-            let (wall, bank) = (Role::Wall as usize, Role::Bank as usize);
+            let (wall, bank) = (walls_in, banks_in);
             let shown = |(at, across): (V3, f32), e: usize, light: f32| corner(wall, ends[e].1, (at, light * dim[ends[e].0], across));
             // A face at a mouth, between the inside and the outside: from there one looks at it.
             let mut mouth = |e: usize, low: [V3; 2], high: [V3; 2]| {
@@ -1509,12 +1522,12 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
             to.extend(w.mesh(faces, cloth, ground(strip.map_or(here.ground, |s| here.strips[s].ground) | rows[from].flight)));
         }
         paved.extend(made.iter().chain(&clear).copied());
-        made.extend(w.seen(&below, &cloths[Role::Road as usize]));
-        made.extend(w.felt(&under, &cloths[Role::Road as usize], ground(here.ground | rows[from].flight)));
+        made.extend(w.seen(&below, &cloths[paves]));
+        made.extend(w.felt(&under, &cloths[paves], ground(here.ground | rows[from].flight)));
         for (faces, role) in [(walls, Role::Wall), (banks, Role::Bank), (inside, Role::Wall), (outside, Role::Bank)] {
             // (All round a tube is what a pod can have below it.)
             let kinds = if tube && role == Role::Wall { ground(here.ground | rows[from].flight) } else { PLAIN };
-            made.extend(w.mesh(&faces, &cloths[role as usize], kinds));
+            made.extend(w.mesh(&faces, &cloths[if role == Role::Wall { walls_in } else { banks_in }], kinds));
         }
         stretch.extend(made.iter().chain(&clear).map(|&m| (m, k)));
         w.group(&made);
@@ -1670,7 +1683,7 @@ pub fn bake(r: &Recipe, game: &Game, shelf: &mut Shelf) -> Outcome<Baked> {
     // (The game takes the flight's node by the course: all are the same one here.)
     w.track.heads = vec![Some(root), Some(root), sky, Some(target), Some(target), Some(target)];
 
-    let mut b = Baked { track: w.track, path, flight, stretch, things, feet, poses, shown: None, problems, gauges: vec![], lap: round };
+    let mut b = Baked { track: w.track, path, flight, stretch, things, feet, poses, shown: None, problems, gauges: vec![], fullest: ([0.0; 3], 0.0), lap: round };
     look_over(&mut b, r, &roads, air);
     b.with_natives(natives);
     Ok(b)
@@ -1812,9 +1825,9 @@ pub fn weight(track: &Track) -> Outcome<usize> {
     Ok(model.len() + textures.iter().map(|t| t.1).sum::<usize>())
 }
 
-/// The most pieces in view at once, and the stretch where that is. The game leaves out what is beside, behind or farther away than
+/// The most pieces in view at once, the stretch where that is, the place, and how far one sees there. The game leaves out what is beside, behind or farther away than
 /// one sees there, by the pieces' boxes (`func_80036A1C`); the widest a player's camera sees is 120 degrees (`func_80052A08`).
-fn busiest(b: &Baked, r: &Recipe, roads: &Roads, air: &Air) -> (usize, Option<usize>) {
+fn busiest(b: &Baked, r: &Recipe, roads: &Roads, air: &Air) -> (usize, Option<usize>, (V3, f32)) {
     /// Directions to look in, and how many of them side by side are in view.
     const ROUND: usize = 24;
     const VIEW: usize = ROUND / 3;
@@ -1855,9 +1868,9 @@ fn busiest(b: &Baked, r: &Recipe, roads: &Roads, air: &Air) -> (usize, Option<us
             let first = low - VIEW as i32;
             (0..((high - first + 1) as usize).min(ROUND)).for_each(|k| round[(first + k as i32).rem_euclid(ROUND as i32) as usize] += 1);
         }
-        (round.into_iter().max().unwrap_or(0), stretch)
+        (round.into_iter().max().unwrap_or(0), stretch, (at, far))
     };
-    places.iter().map(one).max_by_key(|p| p.0).unwrap_or((0, None))
+    places.iter().map(one).max_by_key(|p| p.0).unwrap_or((0, None, ([0.0; 3], 0.0)))
 }
 
 /// Problems and gauges.
@@ -1923,7 +1936,8 @@ fn look_over(b: &mut Baked, r: &Recipe, roads: &Roads, air: &Air) {
     if many < 3.min(ways[0].len()) {
         say(None, true, Fault::Other, "Nearly all of the road is lava, a fall or \"a pod isn't put back here\": a wrecked pod has nowhere to start again.".into());
     }
-    let (meshes, crowded) = busiest(b, r, roads, air);
+    let (meshes, crowded, fullest) = busiest(b, r, roads, air);
+    b.fullest = fullest;
     let far = rows.iter().flat_map(|r| r.at).map(f32::abs).fold(0.0, f32::max) + MARGIN;
     let bytes = weight(&b.track).unwrap_or(usize::MAX);
     b.gauges = vec![

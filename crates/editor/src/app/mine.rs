@@ -46,7 +46,7 @@ impl App {
     pub(super) fn new_track(&mut self, like: Option<usize>) {
         // (The place it takes, and a simple one's look: those of the training course, which every player has.)
         let made = match like {
-            Some(k) => Own::along(&self.game, &mut self.shelf, 0, k),
+            Some(k) => Own::along(&self.game, &mut self.shelf, 0, k, !self.bare),
             None => Own::new(&self.game, &mut self.shelf, 0, 0),
         };
         match made {
@@ -229,7 +229,12 @@ impl App {
         if ui.button("+ New track").clicked() {
             wanted = Some(super::Leaving::New);
         }
-        let along = ui.menu_button("+ New track along ...", |ui| {
+        let mut scenery = !self.bare;
+        // (It stays open when the box is ticked.)
+        let stays = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let along = egui::containers::menu::MenuButton::new("+ New track along ...").config(stays).ui(ui, |ui| {
+            ui.checkbox(&mut scenery, "with its scenery").on_hover_text("Buildings, rocks and so on that stand on their own beside the road there, as many as there is room for");
+            ui.separator();
             egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
                 for (k, p) in self.game.places.iter().enumerate() {
                     if ui.button(&p.first_name).clicked() {
@@ -239,7 +244,8 @@ impl App {
                 }
             });
         });
-        along.response.on_hover_text("One that goes where an original goes, with its turns, hills, tunnels and side roads, to change as you like. Its scenery is not taken over");
+        along.0.on_hover_text("One that goes where an original goes, with its turns, hills, tunnels and side roads, to change as you like");
+        self.bare = !scenery;
         wanted
     }
 
@@ -509,12 +515,7 @@ impl App {
                 }
                 ui.vertical(|ui| {
                     ui.label(["Road", "Walls", "Banks", "Land"][role as usize]);
-                    let mut size = c.size * 100.0;
-                    if ui.add(DragValue::new(&mut size).speed(1.0).max_decimals(0).range(10.0..=1000.0).prefix("size ").suffix(" %")).changed() {
-                        c.size = size / 100.0;
-                        *name = "texture's size";
-                    }
-                    super::beds::runs(ui, &mut c.runs, name);
+                    super::beds::laid(ui, c, name);
                 });
             });
         }

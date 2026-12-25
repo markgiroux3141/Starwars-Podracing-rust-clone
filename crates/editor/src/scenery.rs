@@ -79,8 +79,24 @@ fn kept(kinds: u32) -> u32 {
     kinds & GROUNDS.iter().fold(1 << 16, |all, bit| all | 1 << bit)
 }
 
+/// A thing where an original has it.
+#[derive(Clone, Debug)]
+pub struct There {
+    /// Its shape: this one of the track's things ([`of_track`]), turned to the left by so many degrees.
+    pub prop: Arc<Prop>,
+    pub turn: f32,
+    /// The middle of its foot, and how far that is above the ground.
+    pub foot: V3,
+    pub up: f32,
+}
+
 /// The things of an original track that can be seen, each shape once.
 pub fn of_track(game: &Game, n: usize) -> Outcome<Vec<Arc<Prop>>> {
+    Ok(all_of_track(game, n)?.0)
+}
+
+/// The same, and every one of them where it stands. (Not those that are the same shape in another order: their turn isn't known.)
+pub fn all_of_track(game: &Game, n: usize) -> Outcome<(Vec<Arc<Prop>>, Vec<There>)> {
     let (track, path) = game.original(n)?;
     let state = State::new(track, path);
     let scene = Scene::new(&state.track, &state.spline, game.places[n].course, game);
@@ -89,6 +105,9 @@ pub fn of_track(game: &Game, n: usize) -> Outcome<Vec<Arc<Prop>>> {
     let mut out: Vec<Prop> = vec![];
     let mut shapes: Vec<Vec<(Option<u32>, usize, usize)>> = vec![];
     let mut wide: Vec<f32> = vec![];
+    // Of each shape its corners; which shape each thing has, how it is turned, its foot and how far that is up.
+    let mut corners_of: Vec<Vec<V3>> = vec![];
+    let mut there: Vec<(usize, f32, V3, f32)> = vec![];
     for ids in scene.things(&track) {
         let (mut parts, mut places, mut faces) = (vec![], vec![], 0);
         for &id in &ids {
@@ -115,26 +134,58 @@ pub fn of_track(game: &Game, n: usize) -> Outcome<Vec<Arc<Prop>>> {
         let middle = times(places.iter().fold([0.0; 3], |a, &b| add(a, b)), 1.0 / places.len() as f32);
         let reach = places.iter().map(|c| (c[0] - middle[0]).hypot(c[1] - middle[1])).fold(0.0, f32::max);
         let near = |a: f32, b: f32| (a - b).abs() <= 0.04 * a.max(b) + 2.0;
-        if (0..out.len()).any(|k| shapes[k] == shape && near(wide[k], reach) && near(out[k].high[2] - out[k].low[2], high[2] - low[2])) {
-            continue;
-        }
+        let same = (0..out.len()).find(|&k| shapes[k] == shape && near(wide[k], reach) && near(out[k].high[2] - out[k].low[2], high[2] - low[2]));
         let but: Vec<What> = ids.iter().map(|&id| What::Piece(id)).collect();
         let below = scene.under([(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, high[2]], &but);
         let tall = high[2] - low[2];
         let up = below.map_or(0.0, |(_, z)| low[2] - z).clamp(-0.7 * tall, 400.0).round();
+        if let Some(k) = same {
+            if let Some((turn, foot)) = turned(&corners_of[k], &places, out[k].foot()).filter(|_| scene.pieces.iter().any(|p| ids.contains(&p.mesh) && p.seen)) {
+                there.push((k, turn, foot, up));
+            }
+            continue;
+        }
         let source = Source::Original { track: n, middle: std::array::from_fn(|k| (low[k] + high[k]) / 2.0), size: sub(high, low) };
         let stands = foot_of(&places, low, high);
         out.push(Prop { source, body: Body::Original(track.clone(), parts), low, high, up, faces, stands });
+        there.push((out.len() - 1, 0.0, out[out.len() - 1].foot(), up));
         shapes.push(shape);
         wide.push(reach);
+        corners_of.push(places);
     }
     // (Bodies with many faces first, strips and single walls last.)
     let body = |p: &Prop| {
         let size = sub(p.high, p.low);
         p.faces as f32 * size.into_iter().fold(f32::MAX, f32::min) / size.into_iter().fold(1.0, f32::max)
     };
-    out.sort_by(|a, b| body(b).total_cmp(&body(a)));
-    Ok(out.into_iter().map(Arc::new).collect())
+    let mut out: Vec<(usize, Arc<Prop>)> = out.into_iter().map(Arc::new).enumerate().collect();
+    let there = there.into_iter().map(|(k, turn, foot, up)| There { prop: out[k].1.clone(), turn, foot, up }).collect();
+    out.sort_by(|a, b| body(&b.1).total_cmp(&body(&a.1)));
+    Ok((out.into_iter().map(|p| p.1).collect(), there))
+}
+
+/// How far to the left a shape is turned to be another, in degrees, and where a place of it is then. None if it isn't just that.
+fn turned(from: &[V3], to: &[V3], place: V3) -> Option<(f32, V3)> {
+    if from.len() != to.len() {
+        return None;
+    }
+    let middle = |all: &[V3]| times(all.iter().fold([0.0; 3], |a, &b| add(a, b)), 1.0 / all.len() as f32);
+    let (a, b) = (middle(from), middle(to));
+    let (mut on, mut across) = (0.0, 0.0);
+    for (&p, &q) in from.iter().zip(to) {
+        let (p, q) = (sub(p, a), sub(q, b));
+        on += p[0] * q[0] + p[1] * q[1];
+        across += p[0] * q[1] - p[1] * q[0];
+    }
+    let turn = across.atan2(on);
+    let (s, c) = turn.sin_cos();
+    let moved = |p: V3| {
+        let [x, y, z] = sub(p, a);
+        add(b, [x * c - y * s, x * s + y * c, z])
+    };
+    let reach = from.iter().map(|&p| length(sub(p, a))).fold(0.0, f32::max);
+    let fits = from.iter().zip(to).all(|(&p, &q)| length(sub(moved(p), q)) <= 0.05 * reach + 3.0);
+    fits.then(|| (turn.to_degrees(), moved(place)))
 }
 
 /// The outline of a thing's lowest corners, from the middle of the box around it.
